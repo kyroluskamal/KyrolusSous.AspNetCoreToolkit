@@ -62,7 +62,7 @@ public sealed class KyrolusHeaderLimitsTransformProvider : ITransformProvider
 
         context.AddRequestTransform(async transformContext =>
         {
-            if (transformContext.HttpContext.Response.HasStarted)
+            if (KyrolusCorrelationTransformProvider.IsShortCircuited(transformContext.HttpContext))
             {
                 return;
             }
@@ -70,9 +70,10 @@ public sealed class KyrolusHeaderLimitsTransformProvider : ITransformProvider
             var headers = transformContext.HttpContext.Request.Headers;
             if (headers.Count > maxCount)
             {
+                KyrolusCorrelationTransformProvider.MarkShortCircuited(transformContext.HttpContext);
                 transformContext.HttpContext.Response.StatusCode = StatusCodes.Status431RequestHeaderFieldsTooLarge;
                 transformContext.HttpContext.Response.ContentType = "application/problem+json";
-                await transformContext.HttpContext.Response.Body.WriteAsync(HeaderFieldsTooLargeBytes, transformContext.HttpContext.RequestAborted);
+                await transformContext.HttpContext.Response.Body.WriteAsync(HeaderFieldsTooLargeBytes, transformContext.HttpContext.RequestAborted).ConfigureAwait(false);
                 return;
             }
 
@@ -82,9 +83,10 @@ public sealed class KyrolusHeaderLimitsTransformProvider : ITransformProvider
                 totalLength += key.Length + val.ToString().Length;
                 if (totalLength > maxLength)
                 {
+                    KyrolusCorrelationTransformProvider.MarkShortCircuited(transformContext.HttpContext);
                     transformContext.HttpContext.Response.StatusCode = StatusCodes.Status431RequestHeaderFieldsTooLarge;
                     transformContext.HttpContext.Response.ContentType = "application/problem+json";
-                    await transformContext.HttpContext.Response.Body.WriteAsync(HeaderFieldsTooLargeBytes, transformContext.HttpContext.RequestAborted);
+                    await transformContext.HttpContext.Response.Body.WriteAsync(HeaderFieldsTooLargeBytes, transformContext.HttpContext.RequestAborted).ConfigureAwait(false);
                     return;
                 }
             }

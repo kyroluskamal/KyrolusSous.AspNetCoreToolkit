@@ -445,6 +445,11 @@ public sealed class KyrolusRouteBuilder
     /// <returns>The builder instance for fluent chaining.</returns>
     public KyrolusRouteBuilder WithTransform(KyrolusGatewayTransform transform)
     {
+        if (transform.Count == 0)
+        {
+            throw new ArgumentException("Transform dictionary cannot be empty.", nameof(transform));
+        }
+
         _transforms.Add(transform);
         return this;
     }
@@ -888,14 +893,11 @@ public sealed class KyrolusRouteBuilder
     /// <returns>The builder instance for fluent chaining.</returns>
     public KyrolusRouteBuilder WithMaxHeaderLimits(int maxCount, int maxTotalLengthBytes)
     {
-        if (maxCount > 0)
-        {
-            _metadata[KyrolusGatewayMetadataKeys.Headers.MaxCount] = maxCount.ToString();
-        }
-        if (maxTotalLengthBytes > 0)
-        {
-            _metadata[KyrolusGatewayMetadataKeys.Headers.MaxTotalLength] = maxTotalLengthBytes.ToString();
-        }
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxCount);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxTotalLengthBytes);
+
+        _metadata[KyrolusGatewayMetadataKeys.Headers.MaxCount] = maxCount.ToString(CultureInfo.InvariantCulture);
+        _metadata[KyrolusGatewayMetadataKeys.Headers.MaxTotalLength] = maxTotalLengthBytes.ToString(CultureInfo.InvariantCulture);
         return this;
     }
 
@@ -998,6 +1000,20 @@ public sealed class KyrolusRouteBuilder
     }
 
     /// <summary>
+    /// Enforces Edge API Key authentication on this route with explicit control over query string parameter fallback.
+    /// </summary>
+    /// <param name="headerName">The HTTP header name containing the API key.</param>
+    /// <param name="allowQueryParameter">Whether to permit passing the API key via URL query string. Set to <c>false</c> in strict enterprise environments.</param>
+    /// <param name="allowedKeys">Optional static allowlist of valid API keys for edge verification.</param>
+    /// <returns>The builder instance for fluent chaining.</returns>
+    public KyrolusRouteBuilder WithApiKeyRequired(string headerName, bool allowQueryParameter, params string[] allowedKeys)
+    {
+        WithApiKeyRequired(headerName, allowedKeys);
+        _metadata[KyrolusGatewayMetadataKeys.ApiKey.AllowQueryParameter] = allowQueryParameter ? TrueLiteral : FalseLiteral;
+        return this;
+    }
+
+    /// <summary>
     /// Configures edge response caching for idempotent requests (GET, HEAD) on this route.
     /// Caches successful upstream responses in memory to dramatically decrease latency and downstream load.
     /// </summary>
@@ -1063,6 +1079,7 @@ public sealed class KyrolusRouteBuilder
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(headerName);
         _metadata[KyrolusGatewayMetadataKeys.Weighted.Weight] = "1";
+        _metadata[KyrolusGatewayMetadataKeys.Weighted.CanaryHeader] = headerName.Trim();
         return this;
     }
 

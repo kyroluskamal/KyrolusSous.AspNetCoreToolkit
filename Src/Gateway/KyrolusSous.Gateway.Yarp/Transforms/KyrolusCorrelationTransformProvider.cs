@@ -14,7 +14,14 @@ namespace KyrolusSous.Gateway.Yarp.Transforms;
 public sealed class KyrolusCorrelationTransformProvider : ITransformProvider
 {
     private const string HeaderName = "X-Correlation-ID";
-    private const string CorrelationContextItemKey = "KyrolusCorrelationId";
+    internal const string CorrelationContextItemKey = "KyrolusCorrelationId";
+    internal const string ShortCircuitItemKey = "Kyrolus:ShortCircuited";
+
+    internal static bool IsShortCircuited(HttpContext httpContext) =>
+        httpContext.Response.HasStarted || httpContext.Items.ContainsKey(ShortCircuitItemKey);
+
+    internal static void MarkShortCircuited(HttpContext httpContext) =>
+        httpContext.Items[ShortCircuitItemKey] = true;
 
     /// <inheritdoc />
     public void ValidateRoute(TransformRouteValidationContext context) { }
@@ -28,11 +35,68 @@ public sealed class KyrolusCorrelationTransformProvider : ITransformProvider
     /// <param name="context">The transform builder context.</param>
     public void Apply(TransformBuilderContext context)
     {
+        var metadata = context.Route?.Metadata;
+        int? routeMaxRetries = metadata != null &&
+                              metadata.TryGetValue(KyrolusGatewayMetadataKeys.Retry.MaxRetries, out var maxRStr) &&
+                              int.TryParse(maxRStr, System.Globalization.CultureInfo.InvariantCulture, out var parsedMaxR) &&
+                              parsedMaxR >= 0
+            ? parsedMaxR
+            : null;
+
+        int? routeBackoffMs = metadata != null &&
+                              metadata.TryGetValue(KyrolusGatewayMetadataKeys.Retry.BackoffMs, out var backoffStr) &&
+                              int.TryParse(backoffStr, System.Globalization.CultureInfo.InvariantCulture, out var parsedBackoff) &&
+                              parsedBackoff >= 0
+            ? parsedBackoff
+            : null;
+
+        bool? routeIdempotentOnly = metadata != null &&
+                                    metadata.TryGetValue(KyrolusGatewayMetadataKeys.Retry.IdempotentOnly, out var idemStr) &&
+                                    bool.TryParse(idemStr, out var parsedIdem)
+            ? parsedIdem
+            : null;
+
+        HashSet<int>? routeRetryableCodes = null;
+        if (metadata != null &&
+            metadata.TryGetValue(KyrolusGatewayMetadataKeys.Retry.RetryableStatusCodes, out var codesStr) &&
+            !string.IsNullOrWhiteSpace(codesStr))
+        {
+            var parsedCodes = new HashSet<int>();
+            foreach (var part in codesStr.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                if (int.TryParse(part, System.Globalization.CultureInfo.InvariantCulture, out var code))
+                {
+                    parsedCodes.Add(code);
+                }
+            }
+            if (parsedCodes.Count > 0)
+            {
+                routeRetryableCodes = parsedCodes;
+            }
+        }
+
         context.AddRequestTransform(transformContext =>
         {
-            if (transformContext.HttpContext.Response.HasStarted)
+            if (IsShortCircuited(transformContext.HttpContext))
             {
                 return ValueTask.CompletedTask;
+            }
+
+            if (routeMaxRetries.HasValue)
+            {
+                transformContext.ProxyRequest.Options.Set(Resilience.KyrolusFailoverHttpMessageHandler.MaxRetriesOptionKey, routeMaxRetries.Value);
+            }
+            if (routeBackoffMs.HasValue)
+            {
+                transformContext.ProxyRequest.Options.Set(Resilience.KyrolusFailoverHttpMessageHandler.BackoffMsOptionKey, routeBackoffMs.Value);
+            }
+            if (routeIdempotentOnly.HasValue)
+            {
+                transformContext.ProxyRequest.Options.Set(Resilience.KyrolusFailoverHttpMessageHandler.IdempotentOnlyOptionKey, routeIdempotentOnly.Value);
+            }
+            if (routeRetryableCodes != null)
+            {
+                transformContext.ProxyRequest.Options.Set(Resilience.KyrolusFailoverHttpMessageHandler.RetryableStatusCodesOptionKey, routeRetryableCodes);
             }
 
             var rawHeader = transformContext.HttpContext.Request.Headers[HeaderName].ToString();
@@ -68,7 +132,7 @@ public sealed class KyrolusCorrelationTransformProvider : ITransformProvider
         });
     }
 
-    private static bool IsValidCorrelationId(string? value)
+    internal static bool IsValidCorrelationId(string? value)
     {
         if (string.IsNullOrWhiteSpace(value) || value.Length > 64)
         {

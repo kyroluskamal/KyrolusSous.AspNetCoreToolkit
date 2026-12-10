@@ -14,6 +14,11 @@ public sealed class KyrolusFailoverHttpMessageHandler : DelegatingHandler
         "GET", "HEAD", "OPTIONS", "PUT", "DELETE", "TRACE"
     };
 
+    internal static readonly HttpRequestOptionsKey<int> MaxRetriesOptionKey = new(KyrolusGatewayMetadataKeys.Retry.MaxRetries);
+    internal static readonly HttpRequestOptionsKey<int> BackoffMsOptionKey = new(KyrolusGatewayMetadataKeys.Retry.BackoffMs);
+    internal static readonly HttpRequestOptionsKey<bool> IdempotentOnlyOptionKey = new(KyrolusGatewayMetadataKeys.Retry.IdempotentOnly);
+    internal static readonly HttpRequestOptionsKey<HashSet<int>> RetryableStatusCodesOptionKey = new(KyrolusGatewayMetadataKeys.Retry.RetryableStatusCodes);
+
     /// <summary>
     /// Gets or sets the maximum number of retry attempts for failed requests. Defaults to <c>2</c>.
     /// </summary>
@@ -85,29 +90,39 @@ public sealed class KyrolusFailoverHttpMessageHandler : DelegatingHandler
     {
         ArgumentNullException.ThrowIfNull(request);
 
+        var effectiveMaxRetries = request.Options.TryGetValue(MaxRetriesOptionKey, out var rMax) ? rMax : MaxRetries;
+        var effectiveBackoffMs = request.Options.TryGetValue(BackoffMsOptionKey, out var rBackoff) ? rBackoff : BackoffMs;
+        var effectiveIdempotentOnly = request.Options.TryGetValue(IdempotentOnlyOptionKey, out var rIdem) ? rIdem : IdempotentOnly;
+        var effectiveRetryableCodes = request.Options.TryGetValue(RetryableStatusCodesOptionKey, out var rCodes) && rCodes is { Count: > 0 }
+            ? rCodes
+            : RetryableStatusCodes;
+
         var isIdempotent = IdempotentMethods.Contains(request.Method.Method);
-        if (IdempotentOnly && !isIdempotent)
+        if (effectiveMaxRetries <= 0 || (effectiveIdempotentOnly && !isIdempotent) || request.Content is not null)
         {
-            // Unsafe methods (POST, PATCH) bypass retry policy to avoid duplicate state mutations
-            return await base.SendAsync(request, cancellationToken);
+            // Unsafe methods (POST, PATCH) or requests with unbuffered body streams bypass retry policy
+            return await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
         }
 
         var attempts = 0;
         while (true)
         {
             attempts++;
+            using var attemptRequest = attempts == 1 ? null : CloneRequestWithoutContent(request);
+            var activeRequest = attemptRequest ?? request;
 
             try
             {
-                var response = await base.SendAsync(request, cancellationToken);
+                var response = await base.SendAsync(activeRequest, cancellationToken).ConfigureAwait(false);
 
-                if (attempts <= MaxRetries && RetryableStatusCodes.Contains((int)response.StatusCode))
+                if (attempts <= effectiveMaxRetries && effectiveRetryableCodes.Contains((int)response.StatusCode))
                 {
                     response.Dispose();
 
-                    if (BackoffMs > 0)
+                    if (effectiveBackoffMs > 0)
                     {
-                        await Task.Delay(BackoffMs * attempts, cancellationToken);
+                        var delayMs = ComputeExponentialBackoffMs(effectiveBackoffMs, attempts);
+                        await Task.Delay(delayMs, cancellationToken).ConfigureAwait(false);
                     }
 
                     continue;
@@ -115,13 +130,42 @@ public sealed class KyrolusFailoverHttpMessageHandler : DelegatingHandler
 
                 return response;
             }
-            catch (HttpRequestException) when (attempts <= MaxRetries)
+            catch (HttpRequestException) when (attempts <= effectiveMaxRetries)
             {
-                if (BackoffMs > 0)
+                if (effectiveBackoffMs > 0)
                 {
-                    await Task.Delay(BackoffMs * attempts, cancellationToken);
+                    var delayMs = ComputeExponentialBackoffMs(effectiveBackoffMs, attempts);
+                    await Task.Delay(delayMs, cancellationToken).ConfigureAwait(false);
                 }
             }
         }
+    }
+
+    private static int ComputeExponentialBackoffMs(int baseBackoffMs, int attempt)
+    {
+        var shift = Math.Clamp(attempt - 1, 0, 10);
+        var delay = (long)baseBackoffMs * (1L << shift);
+        return (int)Math.Min(delay, 30_000L);
+    }
+
+    private static HttpRequestMessage CloneRequestWithoutContent(HttpRequestMessage request)
+    {
+        var clone = new HttpRequestMessage(request.Method, request.RequestUri)
+        {
+            Version = request.Version,
+            VersionPolicy = request.VersionPolicy
+        };
+
+        foreach (var header in request.Headers)
+        {
+            clone.Headers.TryAddWithoutValidation(header.Key, header.Value);
+        }
+
+        foreach (var option in request.Options)
+        {
+            clone.Options.Set(new HttpRequestOptionsKey<object?>(option.Key), option.Value);
+        }
+
+        return clone;
     }
 }

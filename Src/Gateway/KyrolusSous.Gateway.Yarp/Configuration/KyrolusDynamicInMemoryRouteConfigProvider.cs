@@ -60,9 +60,15 @@ public sealed class KyrolusDynamicInMemoryRouteConfigProvider : IProxyConfigProv
     public void AddRoutes(IEnumerable<KyrolusGatewayRoute> routes)
     {
         ArgumentNullException.ThrowIfNull(routes);
+        var routeList = routes.ToList();
+        for (var i = 0; i < routeList.Count; i++)
+        {
+            ArgumentNullException.ThrowIfNull(routeList[i], nameof(routes));
+        }
+
         lock (_syncLock)
         {
-            foreach (var route in routes)
+            foreach (var route in routeList)
             {
                 _routes[route.RouteId] = route;
             }
@@ -119,9 +125,15 @@ public sealed class KyrolusDynamicInMemoryRouteConfigProvider : IProxyConfigProv
     public void AddClusters(IEnumerable<KyrolusGatewayCluster> clusters)
     {
         ArgumentNullException.ThrowIfNull(clusters);
+        var clusterList = clusters.ToList();
+        for (var i = 0; i < clusterList.Count; i++)
+        {
+            ArgumentNullException.ThrowIfNull(clusterList[i], nameof(clusters));
+        }
+
         lock (_syncLock)
         {
-            foreach (var cluster in clusters)
+            foreach (var cluster in clusterList)
             {
                 _clusters[cluster.ClusterId] = cluster;
             }
@@ -139,12 +151,15 @@ public sealed class KyrolusDynamicInMemoryRouteConfigProvider : IProxyConfigProv
     {
         ArgumentNullException.ThrowIfNull(section);
 
-        _changeTokenSubscription?.Dispose();
-        _changeTokenSubscription = ChangeToken.OnChange(
-            section.GetReloadToken,
-            () => ReloadFromConfiguration(section));
+        lock (_syncLock)
+        {
+            _changeTokenSubscription?.Dispose();
+            _changeTokenSubscription = ChangeToken.OnChange(
+                section.GetReloadToken,
+                () => ReloadFromConfiguration(section));
 
-        ReloadFromConfiguration(section);
+            ReloadFromConfiguration(section);
+        }
         return this;
     }
 
@@ -201,6 +216,7 @@ public sealed class KyrolusDynamicInMemoryRouteConfigProvider : IProxyConfigProv
     /// <returns>A read-only list of configured <see cref="KyrolusGatewayRoute"/> instances.</returns>
     public Task<IReadOnlyList<KyrolusGatewayRoute>> GetRoutesAsync(CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         lock (_syncLock)
         {
             return Task.FromResult<IReadOnlyList<KyrolusGatewayRoute>>(_routes.Values.ToList().AsReadOnly());
@@ -214,6 +230,7 @@ public sealed class KyrolusDynamicInMemoryRouteConfigProvider : IProxyConfigProv
     /// <returns>A read-only list of configured <see cref="KyrolusGatewayCluster"/> instances.</returns>
     public Task<IReadOnlyList<KyrolusGatewayCluster>> GetClustersAsync(CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         lock (_syncLock)
         {
             return Task.FromResult<IReadOnlyList<KyrolusGatewayCluster>>(_clusters.Values.ToList().AsReadOnly());
@@ -227,6 +244,7 @@ public sealed class KyrolusDynamicInMemoryRouteConfigProvider : IProxyConfigProv
     /// <returns>A task representing the asynchronous reload operation.</returns>
     public Task ReloadAsync(CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         lock (_syncLock)
         {
             SignalChange();
@@ -331,15 +349,22 @@ public sealed class KyrolusDynamicInMemoryRouteConfigProvider : IProxyConfigProv
 
     /// <inheritdoc />
     public Task<bool> RemoveRouteAsync(string routeId, CancellationToken cancellationToken = default)
-        => Task.FromResult(RemoveRoute(routeId));
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return Task.FromResult(RemoveRoute(routeId));
+    }
 
     /// <inheritdoc />
     public Task<bool> RemoveClusterAsync(string clusterId, CancellationToken cancellationToken = default)
-        => Task.FromResult(RemoveCluster(clusterId));
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return Task.FromResult(RemoveCluster(clusterId));
+    }
 
     /// <inheritdoc />
     public Task AddRouteAsync(KyrolusGatewayRoute route, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         AddRoute(route);
         return Task.CompletedTask;
     }
@@ -347,6 +372,7 @@ public sealed class KyrolusDynamicInMemoryRouteConfigProvider : IProxyConfigProv
     /// <inheritdoc />
     public Task AddClusterAsync(KyrolusGatewayCluster cluster, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         AddCluster(cluster);
         return Task.CompletedTask;
     }
@@ -354,6 +380,7 @@ public sealed class KyrolusDynamicInMemoryRouteConfigProvider : IProxyConfigProv
     /// <inheritdoc />
     public Task AddRoutesAsync(IEnumerable<KyrolusGatewayRoute> routes, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         AddRoutes(routes);
         return Task.CompletedTask;
     }
@@ -361,17 +388,22 @@ public sealed class KyrolusDynamicInMemoryRouteConfigProvider : IProxyConfigProv
     /// <inheritdoc />
     public Task AddClustersAsync(IEnumerable<KyrolusGatewayCluster> clusters, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         AddClusters(clusters);
         return Task.CompletedTask;
     }
 
     /// <inheritdoc />
     public Task<bool> RemoveDestinationAsync(string clusterId, string destinationId, CancellationToken cancellationToken = default)
-        => Task.FromResult(RemoveDestination(clusterId, destinationId));
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return Task.FromResult(RemoveDestination(clusterId, destinationId));
+    }
 
     /// <inheritdoc />
     public Task ClearAsync(CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         Clear();
         return Task.CompletedTask;
     }
@@ -637,7 +669,11 @@ public sealed class KyrolusDynamicInMemoryRouteConfigProvider : IProxyConfigProv
             var address = destSec["Address"];
             if (!string.IsNullOrWhiteSpace(address))
             {
-                destinations[destSec.Key] = new KyrolusGatewayDestination(address);
+                var weightRaw = destSec["Weight"] ?? destSec[$"Metadata:{KyrolusGatewayMetadataKeys.Weighted.Weight}"];
+                var weight = int.TryParse(weightRaw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedWeight) && parsedWeight > 0
+                    ? parsedWeight
+                    : 1;
+                destinations[destSec.Key] = new KyrolusGatewayDestination(address, weight);
             }
         }
         return destinations;
@@ -656,7 +692,7 @@ public sealed class KyrolusDynamicInMemoryRouteConfigProvider : IProxyConfigProv
         {
             active = new KyrolusActiveHealthCheckOptions
             {
-                Enabled = bool.TryParse(activeSec["Enabled"], out var en) && en,
+                Enabled = !bool.TryParse(activeSec["Enabled"], out var en) || en,
                 Interval = TimeSpan.TryParse(activeSec["Interval"], CultureInfo.InvariantCulture, out var iv) ? iv : null,
                 Timeout = TimeSpan.TryParse(activeSec["Timeout"], CultureInfo.InvariantCulture, out var to) ? to : null,
                 Policy = KyrolusActiveHealthCheckPolicy.From(activeSec["Policy"]) ?? KyrolusActiveHealthCheckPolicy.ConsecutiveFailures,
@@ -670,7 +706,7 @@ public sealed class KyrolusDynamicInMemoryRouteConfigProvider : IProxyConfigProv
         {
             passive = new KyrolusPassiveHealthCheckOptions
             {
-                Enabled = bool.TryParse(passiveSec["Enabled"], out var pen) && pen,
+                Enabled = !bool.TryParse(passiveSec["Enabled"], out var pen) || pen,
                 Policy = KyrolusPassiveHealthCheckPolicy.From(passiveSec["Policy"]) ?? KyrolusPassiveHealthCheckPolicy.TransportFailureRate,
                 ReactivationPeriod = TimeSpan.TryParse(passiveSec["ReactivationPeriod"], CultureInfo.InvariantCulture, out var rp) ? rp : null
             };
@@ -710,7 +746,7 @@ public sealed class KyrolusDynamicInMemoryRouteConfigProvider : IProxyConfigProv
 
         return new KyrolusSessionAffinityOptions
         {
-            Enabled = bool.TryParse(affinitySec["Enabled"], out var aen) && aen,
+            Enabled = !bool.TryParse(affinitySec["Enabled"], out var aen) || aen,
             Policy = affinitySec["Policy"],
             FailurePolicy = affinitySec["FailurePolicy"],
             AffinityKeyName = affinitySec["AffinityKeyName"],
@@ -865,7 +901,7 @@ public sealed class KyrolusDynamicInMemoryRouteConfigProvider : IProxyConfigProv
             .Select(c => c.Value)
             .OfType<string>()
             .Where(m => !string.IsNullOrWhiteSpace(m))
-            .Select(m => KyrolusHttpMethod.From(m)!.Value)
+            .Select(m => KyrolusHttpMethod.From(m) ?? throw new ArgumentException($"Route '{routeId}' contains an invalid HTTP method '{m}'."))
             .ToList();
 
         var hosts = matchSec.GetSection("Hosts").GetChildren()
@@ -1011,7 +1047,11 @@ public sealed class KyrolusDynamicInMemoryRouteConfigProvider : IProxyConfigProv
     /// </summary>
     public void Dispose()
     {
-        _changeTokenSubscription?.Dispose();
-        _changeTokenSource.Dispose();
+        lock (_syncLock)
+        {
+            _changeTokenSubscription?.Dispose();
+            _changeTokenSubscription = null;
+            _changeTokenSource.Dispose();
+        }
     }
 }

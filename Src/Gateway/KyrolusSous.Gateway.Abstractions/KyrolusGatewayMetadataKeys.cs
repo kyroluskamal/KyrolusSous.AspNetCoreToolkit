@@ -36,9 +36,14 @@ public static class KyrolusGatewayMetadataKeys
     {
         /// <summary>
         /// Indicates whether the route strictly requires an authenticated or resolved multi-tenant context (<c>"true"</c> or <c>"false"</c>).
-        /// If <c>true</c> and no tenant is resolved, the gateway rejects the request with HTTP 400 Bad Request.
+        /// If <c>true</c> and no tenant is resolved, the gateway rejects the request with HTTP 401 Unauthorized.
         /// </summary>
         public const string Required = $"{Prefix}Tenant:Required";
+
+        /// <summary>
+        /// Controls whether unauthenticated subdomain fallback resolution is permitted when no explicit tenant resolver is registered (<c>"true"</c> or <c>"false"</c>).
+        /// </summary>
+        public const string AllowSubdomainFallback = $"{Prefix}Tenant:AllowSubdomainFallback";
     }
 
     /// <summary>
@@ -253,6 +258,11 @@ public static class KyrolusGatewayMetadataKeys
         /// Optional comma-separated list of valid static API keys for basic edge verification.
         /// </summary>
         public const string AllowedKeys = $"{Prefix}ApiKey:AllowedKeys";
+
+        /// <summary>
+        /// Controls whether API keys may be supplied via URL query string parameters (<c>"true"</c> or <c>"false"</c>).
+        /// </summary>
+        public const string AllowQueryParameter = $"{Prefix}ApiKey:AllowQuery";
     }
 
     /// <summary>
@@ -264,6 +274,11 @@ public static class KyrolusGatewayMetadataKeys
         /// Destination traffic distribution weight (positive integer, e.g., <c>"10"</c> vs <c>"90"</c>).
         /// </summary>
         public const string Weight = $"{Prefix}Weighted:Weight";
+
+        /// <summary>
+        /// Request header name enabled on a route for explicit canary destination targeting (e.g., <c>"X-Canary-Destination"</c>).
+        /// </summary>
+        public const string CanaryHeader = $"{Prefix}Weighted:CanaryHeader";
     }
 
     /// <summary>

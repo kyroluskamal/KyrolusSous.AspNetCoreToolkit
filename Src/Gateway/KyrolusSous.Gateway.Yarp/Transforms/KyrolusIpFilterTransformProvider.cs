@@ -64,7 +64,7 @@ public sealed class KyrolusIpFilterTransformProvider : ITransformProvider
 
         context.AddRequestTransform(async transformContext =>
         {
-            if (transformContext.HttpContext.Response.HasStarted)
+            if (KyrolusCorrelationTransformProvider.IsShortCircuited(transformContext.HttpContext))
             {
                 return;
             }
@@ -72,9 +72,10 @@ public sealed class KyrolusIpFilterTransformProvider : ITransformProvider
             var remoteIp = transformContext.HttpContext.Connection.RemoteIpAddress;
             if (IsRequestForbidden(remoteIp, allowedList, blockedList))
             {
+                KyrolusCorrelationTransformProvider.MarkShortCircuited(transformContext.HttpContext);
                 transformContext.HttpContext.Response.StatusCode = StatusCodes.Status403Forbidden;
                 transformContext.HttpContext.Response.ContentType = "application/problem+json";
-                await transformContext.HttpContext.Response.Body.WriteAsync(ForbiddenResponseBytes, transformContext.HttpContext.RequestAborted);
+                await transformContext.HttpContext.Response.Body.WriteAsync(ForbiddenResponseBytes, transformContext.HttpContext.RequestAborted).ConfigureAwait(false);
             }
         });
     }

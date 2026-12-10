@@ -102,11 +102,12 @@ public sealed class KyrolusMockAndMaintenanceTransformProvider : ITransformProvi
 
             context.AddRequestTransform(async transformContext =>
             {
-                if (transformContext.HttpContext.Response.HasStarted)
+                if (KyrolusCorrelationTransformProvider.IsShortCircuited(transformContext.HttpContext))
                 {
                     return;
                 }
 
+                KyrolusCorrelationTransformProvider.MarkShortCircuited(transformContext.HttpContext);
                 var response = transformContext.HttpContext.Response;
                 response.StatusCode = statusCode;
                 response.ContentType = "application/problem+json";
@@ -116,7 +117,7 @@ public sealed class KyrolusMockAndMaintenanceTransformProvider : ITransformProvi
                     response.Headers["Retry-After"] = retryAfterSeconds.Value.ToString(CultureInfo.InvariantCulture);
                 }
 
-                await response.Body.WriteAsync(payloadBytes, transformContext.HttpContext.RequestAborted);
+                await response.Body.WriteAsync(payloadBytes, transformContext.HttpContext.RequestAborted).ConfigureAwait(false);
             });
 
             return;
@@ -146,15 +147,16 @@ public sealed class KyrolusMockAndMaintenanceTransformProvider : ITransformProvi
 
             context.AddRequestTransform(async transformContext =>
             {
-                if (transformContext.HttpContext.Response.HasStarted)
+                if (KyrolusCorrelationTransformProvider.IsShortCircuited(transformContext.HttpContext))
                 {
                     return;
                 }
 
+                KyrolusCorrelationTransformProvider.MarkShortCircuited(transformContext.HttpContext);
                 var response = transformContext.HttpContext.Response;
                 response.StatusCode = statusCode;
                 response.ContentType = contentType;
-                await response.Body.WriteAsync(bodyBytes, transformContext.HttpContext.RequestAborted);
+                await response.Body.WriteAsync(bodyBytes, transformContext.HttpContext.RequestAborted).ConfigureAwait(false);
             });
         }
     }

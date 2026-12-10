@@ -31,16 +31,43 @@ namespace KyrolusSous.Gateway.Abstractions;
 /// </example>
 public sealed record KyrolusGatewayDestination
 {
+    private readonly string _address = string.Empty;
+    private readonly int _weight = 1;
+
     /// <summary>
     /// Gets the validated absolute base URI of the target backend service replica (e.g., <c>http://10.0.1.20:5001</c>).
     /// </summary>
-    public string Address { get; init; }
+    public string Address
+    {
+        get => _address;
+        init
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(value);
+            if (!Uri.TryCreate(value, UriKind.Absolute, out var uri) ||
+                (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+            {
+                throw new ArgumentException(
+                    $"Destination address '{value}' is invalid. It must be a valid absolute URI starting with 'http://' or 'https://'.",
+                    nameof(value));
+            }
+
+            _address = value;
+        }
+    }
 
     /// <summary>
     /// Gets the relative traffic distribution weight for weighted load balancing and canary deployments.
     /// Defaults to <c>1</c>. Higher values receive proportionally more traffic.
     /// </summary>
-    public int Weight { get; init; } = 1;
+    public int Weight
+    {
+        get => _weight;
+        init
+        {
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(value);
+            _weight = value;
+        }
+    }
 
     /// <summary>
     /// Initializes a new instance of the <see cref="KyrolusGatewayDestination"/> class with security validation and optional traffic weight.
@@ -51,17 +78,6 @@ public sealed record KyrolusGatewayDestination
     /// <exception cref="ArgumentOutOfRangeException">Thrown if weight is less than or equal to 0.</exception>
     public KyrolusGatewayDestination(string address, int weight = 1)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(address);
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(weight);
-
-        if (!Uri.TryCreate(address, UriKind.Absolute, out var uri) ||
-            (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
-        {
-            throw new ArgumentException(
-                $"Destination address '{address}' is invalid. It must be a valid absolute URI starting with 'http://' or 'https://'.",
-                nameof(address));
-        }
-
         Address = address;
         Weight = weight;
     }

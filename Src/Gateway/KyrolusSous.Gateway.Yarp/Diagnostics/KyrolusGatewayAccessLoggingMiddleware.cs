@@ -46,11 +46,13 @@ public sealed class KyrolusGatewayAccessLoggingMiddleware
     /// <param name="context">The incoming HTTP context.</param>
     public async Task InvokeAsync(HttpContext context)
     {
+        ArgumentNullException.ThrowIfNull(context);
+
         var startTimestamp = Stopwatch.GetTimestamp();
 
         try
         {
-            await _next(context);
+            await _next(context).ConfigureAwait(false);
         }
         finally
         {
@@ -74,9 +76,23 @@ public sealed class KyrolusGatewayAccessLoggingMiddleware
         var statusCode = response.StatusCode;
         var clientIp = context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
 
-        var correlationId = context.Request.Headers.TryGetValue("X-Correlation-Id", out var corrHeader) && corrHeader.Count > 0
-            ? corrHeader[0]
-            : context.TraceIdentifier;
+        string correlationId;
+        if (context.Items.TryGetValue(KyrolusCorrelationTransformProvider.CorrelationContextItemKey, out var cleanItem) &&
+            cleanItem is string sanitizedId &&
+            !string.IsNullOrWhiteSpace(sanitizedId))
+        {
+            correlationId = sanitizedId;
+        }
+        else if (context.Request.Headers.TryGetValue("X-Correlation-Id", out var corrHeader) &&
+                 corrHeader.Count > 0 &&
+                 KyrolusCorrelationTransformProvider.IsValidCorrelationId(corrHeader[0]))
+        {
+            correlationId = corrHeader[0]!;
+        }
+        else
+        {
+            correlationId = context.TraceIdentifier;
+        }
 
         // 1. Structured Access Log
         if (statusCode >= 500)

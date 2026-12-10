@@ -51,5 +51,5 @@ public readonly record struct KyrolusOutputCachePolicy : IEquatable<string>
     /// <summary>
     /// Implicitly converts a string to a <see cref="KyrolusOutputCachePolicy"/>.
     /// </summary>
-    public static implicit operator KyrolusOutputCachePolicy(string? value) => From(value) ?? Custom(value ?? string.Empty);
+    public static implicit operator KyrolusOutputCachePolicy(string? value) => From(value) ?? default;
 }

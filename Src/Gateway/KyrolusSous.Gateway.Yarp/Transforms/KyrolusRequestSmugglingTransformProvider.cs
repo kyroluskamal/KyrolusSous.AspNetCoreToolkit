@@ -23,7 +23,7 @@ public sealed class KyrolusRequestSmugglingTransformProvider : ITransformProvide
     {
         context.AddRequestTransform(async transformContext =>
         {
-            if (transformContext.HttpContext.Response.HasStarted)
+            if (KyrolusCorrelationTransformProvider.IsShortCircuited(transformContext.HttpContext))
             {
                 return;
             }
@@ -33,11 +33,12 @@ public sealed class KyrolusRequestSmugglingTransformProvider : ITransformProvide
 
             if (IsRequestSmugglingAttempt(headers))
             {
+                KyrolusCorrelationTransformProvider.MarkShortCircuited(transformContext.HttpContext);
                 transformContext.HttpContext.Response.StatusCode = StatusCodes.Status400BadRequest;
                 transformContext.HttpContext.Response.ContentType = "application/problem+json";
                 await transformContext.HttpContext.Response.Body.WriteAsync(
                     RequestSmugglingProblemBytes,
-                    transformContext.HttpContext.RequestAborted);
+                    transformContext.HttpContext.RequestAborted).ConfigureAwait(false);
             }
         });
     }

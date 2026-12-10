@@ -48,7 +48,7 @@ public sealed class KyrolusPayloadSizeTransformProvider : ITransformProvider
 
         context.AddRequestTransform(async transformContext =>
         {
-            if (transformContext.HttpContext.Response.HasStarted)
+            if (KyrolusCorrelationTransformProvider.IsShortCircuited(transformContext.HttpContext))
             {
                 return;
             }
@@ -62,9 +62,10 @@ public sealed class KyrolusPayloadSizeTransformProvider : ITransformProvider
             var contentLength = transformContext.HttpContext.Request.ContentLength;
             if (contentLength.HasValue && contentLength.Value > limit)
             {
+                KyrolusCorrelationTransformProvider.MarkShortCircuited(transformContext.HttpContext);
                 transformContext.HttpContext.Response.StatusCode = StatusCodes.Status413PayloadTooLarge;
                 transformContext.HttpContext.Response.ContentType = "application/problem+json";
-                await transformContext.HttpContext.Response.Body.WriteAsync(PayloadTooLargeBytes, transformContext.HttpContext.RequestAborted);
+                await transformContext.HttpContext.Response.Body.WriteAsync(PayloadTooLargeBytes, transformContext.HttpContext.RequestAborted).ConfigureAwait(false);
             }
         });
     }

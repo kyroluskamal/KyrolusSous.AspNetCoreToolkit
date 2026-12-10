@@ -59,5 +59,5 @@ public readonly record struct KyrolusRateLimiterPolicy : IEquatable<string>
     /// <summary>
     /// Implicitly converts a string to a <see cref="KyrolusRateLimiterPolicy"/>.
     /// </summary>
-    public static implicit operator KyrolusRateLimiterPolicy(string? value) => From(value) ?? Custom(value ?? "disable");
+    public static implicit operator KyrolusRateLimiterPolicy(string? value) => From(value) ?? Disable;
 }

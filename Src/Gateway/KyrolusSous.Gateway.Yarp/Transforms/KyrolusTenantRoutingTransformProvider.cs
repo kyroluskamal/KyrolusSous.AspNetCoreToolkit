@@ -18,6 +18,8 @@ public sealed class KyrolusTenantRoutingTransformProvider : ITransformProvider
     private static readonly byte[] TenantRequiredResponseBytes =
         """{"type":"https://httpstatuses.com/401","title":"Unauthorized","status":401,"detail":"A valid tenant context is required to access this route."}"""u8.ToArray();
 
+    private static readonly IKyrolusTenantResolver ClaimOnlyResolver = new KyrolusClaimTenantResolver();
+
     private static readonly IKyrolusTenantResolver DefaultFallbackResolver = new KyrolusCompositeTenantResolver(
     [
         new KyrolusClaimTenantResolver(),
@@ -27,12 +29,21 @@ public sealed class KyrolusTenantRoutingTransformProvider : ITransformProvider
     /// <inheritdoc />
     public void ValidateRoute(TransformRouteValidationContext context)
     {
-        if (context.Route.Metadata is { } metadata &&
-            metadata.TryGetValue(KyrolusGatewayMetadataKeys.Tenant.Required, out var req) &&
-            !string.IsNullOrWhiteSpace(req) &&
-            !bool.TryParse(req, out _))
+        if (context.Route.Metadata is { } metadata)
         {
-            context.Errors.Add(new ArgumentException($"Route '{context.Route.RouteId}' has invalid metadata '{KyrolusGatewayMetadataKeys.Tenant.Required}' value '{req}'. Expected 'true' or 'false'."));
+            if (metadata.TryGetValue(KyrolusGatewayMetadataKeys.Tenant.Required, out var req) &&
+                !string.IsNullOrWhiteSpace(req) &&
+                !bool.TryParse(req, out _))
+            {
+                context.Errors.Add(new ArgumentException($"Route '{context.Route.RouteId}' has invalid metadata '{KyrolusGatewayMetadataKeys.Tenant.Required}' value '{req}'. Expected 'true' or 'false'."));
+            }
+
+            if (metadata.TryGetValue(KyrolusGatewayMetadataKeys.Tenant.AllowSubdomainFallback, out var sub) &&
+                !string.IsNullOrWhiteSpace(sub) &&
+                !bool.TryParse(sub, out _))
+            {
+                context.Errors.Add(new ArgumentException($"Route '{context.Route.RouteId}' has invalid metadata '{KyrolusGatewayMetadataKeys.Tenant.AllowSubdomainFallback}' value '{sub}'. Expected 'true' or 'false'."));
+            }
         }
     }
 
@@ -50,9 +61,14 @@ public sealed class KyrolusTenantRoutingTransformProvider : ITransformProvider
                             routeMetadata.TryGetValue(KyrolusGatewayMetadataKeys.Tenant.Required, out var req) &&
                             bool.TryParse(req, out var isReq) && isReq;
 
+        var allowSubdomainFallback = routeMetadata is null ||
+                                     !routeMetadata.TryGetValue(KyrolusGatewayMetadataKeys.Tenant.AllowSubdomainFallback, out var allowSub) ||
+                                     !bool.TryParse(allowSub, out var parsedAllowSub) ||
+                                     parsedAllowSub;
+
         context.AddRequestTransform(async transformContext =>
         {
-            if (transformContext.HttpContext.Response.HasStarted) return;
+            if (KyrolusCorrelationTransformProvider.IsShortCircuited(transformContext.HttpContext)) return;
 
             var httpContext = transformContext.HttpContext;
 
@@ -69,18 +85,28 @@ public sealed class KyrolusTenantRoutingTransformProvider : ITransformProvider
             }
             else
             {
-                var resolver = httpContext.RequestServices?.GetService<IKyrolusTenantResolver>()
-                            ?? DefaultFallbackResolver;
+                var resolver = httpContext.RequestServices?.GetService<IKyrolusTenantResolver>();
+                if (resolver is null)
+                {
+                    var isAuthenticated = httpContext.User?.Identity?.IsAuthenticated == true;
+                    var hasValidHost = !string.IsNullOrWhiteSpace(httpContext.Request.Host.Host) &&
+                                       KyrolusHostValidator.IsValid(httpContext.Request.Host.Host);
 
-                resolvedTenant = await resolver.ResolveTenantIdAsync(httpContext);
+                    resolver = !allowSubdomainFallback || isAuthenticated || !hasValidHost
+                        ? ClaimOnlyResolver
+                        : DefaultFallbackResolver;
+                }
+
+                resolvedTenant = await resolver.ResolveTenantIdAsync(httpContext).ConfigureAwait(false);
             }
 
             // 3. Enforce tenant presence if this route strictly requires a tenant
             if (requireTenant && (string.IsNullOrWhiteSpace(resolvedTenant) || !IsValidTenantIdentifier(resolvedTenant)))
             {
+                KyrolusCorrelationTransformProvider.MarkShortCircuited(httpContext);
                 httpContext.Response.StatusCode = StatusCodes.Status401Unauthorized;
                 httpContext.Response.ContentType = "application/problem+json";
-                await httpContext.Response.Body.WriteAsync(TenantRequiredResponseBytes, httpContext.RequestAborted);
+                await httpContext.Response.Body.WriteAsync(TenantRequiredResponseBytes, httpContext.RequestAborted).ConfigureAwait(false);
                 return;
             }
 

@@ -49,7 +49,7 @@ public sealed class KyrolusContentTypeTransformProvider : ITransformProvider
 
         context.AddRequestTransform(async transformContext =>
         {
-            if (transformContext.HttpContext.Response.HasStarted)
+            if (KyrolusCorrelationTransformProvider.IsShortCircuited(transformContext.HttpContext))
             {
                 return;
             }
@@ -68,9 +68,10 @@ public sealed class KyrolusContentTypeTransformProvider : ITransformProvider
             var contentType = request.ContentType;
             if (string.IsNullOrWhiteSpace(contentType) || !IsAllowedContentType(contentType, allowedTypes))
             {
+                KyrolusCorrelationTransformProvider.MarkShortCircuited(transformContext.HttpContext);
                 transformContext.HttpContext.Response.StatusCode = StatusCodes.Status415UnsupportedMediaType;
                 transformContext.HttpContext.Response.ContentType = "application/problem+json";
-                await transformContext.HttpContext.Response.Body.WriteAsync(UnsupportedMediaTypeBytes, transformContext.HttpContext.RequestAborted);
+                await transformContext.HttpContext.Response.Body.WriteAsync(UnsupportedMediaTypeBytes, transformContext.HttpContext.RequestAborted).ConfigureAwait(false);
             }
         });
     }

@@ -25,6 +25,13 @@ public sealed class KyrolusMethodOverrideTransformProvider : ITransformProvider
         {
             context.Errors.Add(new ArgumentException($"Route '{context.Route.RouteId}' has invalid metadata '{KyrolusGatewayMetadataKeys.MethodOverride.Allowed}' value '{val}'. Expected 'true' or 'false'."));
         }
+
+        if (context.Route.Metadata?.TryGetValue(KyrolusGatewayMetadataKeys.Verbs.BlockDangerous, out var blockVal) == true &&
+            !string.IsNullOrWhiteSpace(blockVal) &&
+            !bool.TryParse(blockVal, out _))
+        {
+            context.Errors.Add(new ArgumentException($"Route '{context.Route.RouteId}' has invalid metadata '{KyrolusGatewayMetadataKeys.Verbs.BlockDangerous}' value '{blockVal}'. Expected 'true' or 'false'."));
+        }
     }
 
     /// <inheritdoc />
@@ -36,24 +43,33 @@ public sealed class KyrolusMethodOverrideTransformProvider : ITransformProvider
     /// <param name="context">The transform builder context.</param>
     public void Apply(TransformBuilderContext context)
     {
-        var allowOverride = IsOverrideAllowed(context.Route?.Metadata);
+        var metadata = context.Route?.Metadata;
+        var allowOverride = IsOverrideAllowed(metadata);
+        var blockDangerous = IsBlockDangerousEnabled(metadata);
+        var streamingEnabled = IsStreamingEnabled(metadata);
         var allowedMethods = context.Route?.Match.Methods;
 
         context.AddRequestTransform(async transformContext =>
         {
-            if (transformContext.HttpContext.Response.HasStarted)
+            if (KyrolusCorrelationTransformProvider.IsShortCircuited(transformContext.HttpContext))
             {
                 return;
+            }
+
+            if (streamingEnabled)
+            {
+                transformContext.HttpContext.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpResponseBodyFeature>()?.DisableBuffering();
+                transformContext.HttpContext.Response.Headers["X-Accel-Buffering"] = "no";
             }
 
             // Defend against Cross-Site Tracing (XST - CWE-693) and unauthorized proxy tunneling
-            if (IsDangerousVerb(transformContext.HttpContext.Request.Method))
+            if (blockDangerous && IsDangerousVerb(transformContext.HttpContext.Request.Method))
             {
-                await WriteMethodNotAllowedAsync(transformContext.HttpContext);
+                await WriteMethodNotAllowedAsync(transformContext.HttpContext).ConfigureAwait(false);
                 return;
             }
 
-            await ProcessMethodOverrideAsync(transformContext, allowOverride, allowedMethods);
+            await ProcessMethodOverrideAsync(transformContext, allowOverride, blockDangerous, allowedMethods).ConfigureAwait(false);
         });
     }
 
@@ -62,9 +78,21 @@ public sealed class KyrolusMethodOverrideTransformProvider : ITransformProvider
         metadata.TryGetValue(KyrolusGatewayMetadataKeys.MethodOverride.Allowed, out var val) &&
         bool.TryParse(val, out var isAllowed) && isAllowed;
 
+    private static bool IsBlockDangerousEnabled(IReadOnlyDictionary<string, string>? metadata) =>
+        metadata is null ||
+        !metadata.TryGetValue(KyrolusGatewayMetadataKeys.Verbs.BlockDangerous, out var val) ||
+        !bool.TryParse(val, out var isBlocked) ||
+        isBlocked;
+
+    private static bool IsStreamingEnabled(IReadOnlyDictionary<string, string>? metadata) =>
+        metadata != null &&
+        metadata.TryGetValue(KyrolusGatewayMetadataKeys.Streaming.Enabled, out var val) &&
+        bool.TryParse(val, out var isStreaming) && isStreaming;
+
     private static async ValueTask ProcessMethodOverrideAsync(
         RequestTransformContext transformContext,
         bool allowOverride,
+        bool blockDangerous,
         IReadOnlyList<string>? allowedMethods)
     {
         var overrideMethod = ExtractAndStripOverrideHeaders(transformContext);
@@ -75,9 +103,9 @@ public sealed class KyrolusMethodOverrideTransformProvider : ITransformProvider
 
         overrideMethod = overrideMethod.Trim().ToUpperInvariant();
 
-        if (IsDangerousVerb(overrideMethod) || (allowOverride && IsMethodDisallowed(overrideMethod, allowedMethods)))
+        if ((blockDangerous && IsDangerousVerb(overrideMethod)) || (allowOverride && IsMethodDisallowed(overrideMethod, allowedMethods)))
         {
-            await WriteMethodNotAllowedAsync(transformContext.HttpContext);
+            await WriteMethodNotAllowedAsync(transformContext.HttpContext).ConfigureAwait(false);
             return;
         }
 
@@ -108,9 +136,10 @@ public sealed class KyrolusMethodOverrideTransformProvider : ITransformProvider
 
     private static async Task WriteMethodNotAllowedAsync(HttpContext httpContext)
     {
+        KyrolusCorrelationTransformProvider.MarkShortCircuited(httpContext);
         httpContext.Response.StatusCode = StatusCodes.Status405MethodNotAllowed;
         httpContext.Response.ContentType = "application/problem+json";
-        await httpContext.Response.Body.WriteAsync(MethodNotAllowedBytes, httpContext.RequestAborted);
+        await httpContext.Response.Body.WriteAsync(MethodNotAllowedBytes, httpContext.RequestAborted).ConfigureAwait(false);
     }
 
     private static bool IsDangerousVerb(string method) =>

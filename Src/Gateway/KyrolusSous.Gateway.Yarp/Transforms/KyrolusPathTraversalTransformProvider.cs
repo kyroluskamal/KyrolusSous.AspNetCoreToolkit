@@ -23,7 +23,7 @@ public sealed class KyrolusPathTraversalTransformProvider : ITransformProvider
     {
         context.AddRequestTransform(async transformContext =>
         {
-            if (transformContext.HttpContext.Response.HasStarted)
+            if (KyrolusCorrelationTransformProvider.IsShortCircuited(transformContext.HttpContext))
             {
                 return;
             }
@@ -34,9 +34,10 @@ public sealed class KyrolusPathTraversalTransformProvider : ITransformProvider
 
             if (ContainsPathTraversal(rawPath) || ContainsPathTraversal(queryString))
             {
+                KyrolusCorrelationTransformProvider.MarkShortCircuited(transformContext.HttpContext);
                 transformContext.HttpContext.Response.StatusCode = StatusCodes.Status400BadRequest;
                 transformContext.HttpContext.Response.ContentType = "application/problem+json";
-                await transformContext.HttpContext.Response.Body.WriteAsync(BadRequestBytes, transformContext.HttpContext.RequestAborted);
+                await transformContext.HttpContext.Response.Body.WriteAsync(BadRequestBytes, transformContext.HttpContext.RequestAborted).ConfigureAwait(false);
             }
         });
     }
@@ -111,7 +112,7 @@ public sealed class KyrolusPathTraversalTransformProvider : ITransformProvider
                 return true;
             }
         }
-        catch
+        catch (UriFormatException)
         {
             return true;
         }

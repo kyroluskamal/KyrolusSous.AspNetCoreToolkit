@@ -77,15 +77,23 @@ public sealed class KyrolusApiKeyTransformProvider : ITransformProvider
             ? customHeader
             : DefaultHeaderName;
 
-        string[]? allowedKeys = null;
+        var allowQueryParameter = !metadata.TryGetValue(KyrolusGatewayMetadataKeys.ApiKey.AllowQueryParameter, out var allowQueryRaw) ||
+                                  !bool.TryParse(allowQueryRaw, out var parsedAllowQuery) ||
+                                  parsedAllowQuery;
+
+        byte[][]? allowedKeyHashes = null;
         if (metadata.TryGetValue(KyrolusGatewayMetadataKeys.ApiKey.AllowedKeys, out var rawAllowed) && !string.IsNullOrWhiteSpace(rawAllowed))
         {
-            allowedKeys = rawAllowed.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            var splitKeys = rawAllowed.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            if (splitKeys.Length > 0)
+            {
+                allowedKeyHashes = splitKeys.Select(k => SHA256.HashData(Encoding.UTF8.GetBytes(k))).ToArray();
+            }
         }
 
         context.AddRequestTransform(async transformContext =>
         {
-            if (transformContext.HttpContext.Response.HasStarted)
+            if (KyrolusCorrelationTransformProvider.IsShortCircuited(transformContext.HttpContext))
             {
                 return;
             }
@@ -99,8 +107,8 @@ public sealed class KyrolusApiKeyTransformProvider : ITransformProvider
                 providedKey = headerValues[0];
             }
 
-            // 2. Fallback to query parameter
-            if (string.IsNullOrWhiteSpace(providedKey))
+            // 2. Fallback to query parameter (when allowed)
+            if (allowQueryParameter && string.IsNullOrWhiteSpace(providedKey))
             {
                 if (request.Query.TryGetValue(headerName, out var queryValues) && queryValues.Count > 0)
                 {
@@ -119,53 +127,55 @@ public sealed class KyrolusApiKeyTransformProvider : ITransformProvider
             // If completely missing -> 401
             if (string.IsNullOrWhiteSpace(providedKey))
             {
-                await RejectWithUnauthorizedAsync(transformContext.HttpContext, MissingKeyPayloadBytes);
+                await RejectWithUnauthorizedAsync(transformContext.HttpContext, MissingKeyPayloadBytes).ConfigureAwait(false);
                 return;
             }
 
-            // 3. Check against static allowlist if configured (constant-time comparison)
-            if (allowedKeys is { Length: > 0 })
+            // 3. Check against static allowlist if configured (length-hiding constant-time SHA-256 comparison)
+            if (allowedKeyHashes is { Length: > 0 })
             {
-                var providedBytes = Encoding.UTF8.GetBytes(providedKey);
+                Span<byte> providedHash = stackalloc byte[32];
+                SHA256.HashData(Encoding.UTF8.GetBytes(providedKey), providedHash);
                 var matched = false;
 
-                foreach (var allowed in allowedKeys)
+                for (var i = 0; i < allowedKeyHashes.Length; i++)
                 {
-                    var allowedBytes = Encoding.UTF8.GetBytes(allowed);
-                    if (CryptographicOperations.FixedTimeEquals(providedBytes, allowedBytes))
+                    if (CryptographicOperations.FixedTimeEquals(providedHash, allowedKeyHashes[i]))
                     {
                         matched = true;
-                        break;
                     }
                 }
 
                 if (matched)
                 {
+                    transformContext.ProxyRequest.Headers.Remove(headerName);
                     return; // Key is valid, allow request to proceed
                 }
             }
 
             // 4. Check against dynamic validator if registered in DI
-            var validator = transformContext.HttpContext.RequestServices.GetService<IKyrolusApiKeyValidator>();
+            var validator = transformContext.HttpContext.RequestServices?.GetService<IKyrolusApiKeyValidator>();
             if (validator != null)
             {
-                var isValid = await validator.ValidateAsync(providedKey, transformContext.HttpContext, transformContext.HttpContext.RequestAborted);
+                var isValid = await validator.ValidateAsync(providedKey, transformContext.HttpContext, transformContext.HttpContext.RequestAborted).ConfigureAwait(false);
                 if (isValid)
                 {
+                    transformContext.ProxyRequest.Headers.Remove(headerName);
                     return; // Dynamic validator accepted key, allow request to proceed
                 }
             }
 
             // Neither static allowlist nor dynamic validator validated the key -> 401
-            await RejectWithUnauthorizedAsync(transformContext.HttpContext, InvalidKeyPayloadBytes);
+            await RejectWithUnauthorizedAsync(transformContext.HttpContext, InvalidKeyPayloadBytes).ConfigureAwait(false);
         });
     }
 
     private static async Task RejectWithUnauthorizedAsync(HttpContext httpContext, byte[] payload)
     {
+        KyrolusCorrelationTransformProvider.MarkShortCircuited(httpContext);
         var response = httpContext.Response;
         response.StatusCode = StatusCodes.Status401Unauthorized;
         response.ContentType = "application/problem+json";
-        await response.Body.WriteAsync(payload, httpContext.RequestAborted);
+        await response.Body.WriteAsync(payload, httpContext.RequestAborted).ConfigureAwait(false);
     }
 }

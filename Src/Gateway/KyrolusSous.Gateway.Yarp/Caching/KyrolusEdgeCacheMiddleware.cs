@@ -13,14 +13,16 @@ using KyrolusSous.Gateway.Abstractions;
 /// High-performance edge response caching middleware for idempotent HTTP GET and HEAD requests.
 /// Serves cached responses directly with <c>X-Kyrolus-Cache: HIT</c> or caches successful upstream responses (<c>X-Kyrolus-Cache: MISS</c>).
 /// </summary>
-public sealed class KyrolusEdgeCacheMiddleware
+public sealed class KyrolusEdgeCacheMiddleware : IDisposable
 {
     private const string CacheHitHeaderValue = "HIT";
     private const string CacheMissHeaderValue = "MISS";
     private const string CacheHeaderName = "X-Kyrolus-Cache";
+    private const int MaxCacheableBodyBytes = 1024 * 1024; // 1 MB maximum cached response size
 
     private readonly RequestDelegate _next;
     private readonly IMemoryCache _memoryCache;
+    private readonly bool _ownsMemoryCache;
 
     private sealed record CachedResponseEntry(
         int StatusCode,
@@ -36,7 +38,16 @@ public sealed class KyrolusEdgeCacheMiddleware
         ArgumentNullException.ThrowIfNull(next);
         ArgumentNullException.ThrowIfNull(serviceProvider);
         _next = next;
-        _memoryCache = serviceProvider.GetService<IMemoryCache>() ?? new MemoryCache(new MemoryCacheOptions());
+        var resolvedCache = serviceProvider.GetService<IMemoryCache>();
+        if (resolvedCache is not null)
+        {
+            _memoryCache = resolvedCache;
+        }
+        else
+        {
+            _memoryCache = new MemoryCache(new MemoryCacheOptions());
+            _ownsMemoryCache = true;
+        }
     }
 
     /// <summary>
@@ -44,12 +55,14 @@ public sealed class KyrolusEdgeCacheMiddleware
     /// </summary>
     public async Task InvokeAsync(HttpContext context)
     {
+        ArgumentNullException.ThrowIfNull(context);
+
         var method = context.Request.Method;
         var isCacheableMethod = HttpMethods.IsGet(method) || HttpMethods.IsHead(method);
 
         if (!isCacheableMethod)
         {
-            await _next(context);
+            await _next(context).ConfigureAwait(false);
             return;
         }
 
@@ -61,7 +74,16 @@ public sealed class KyrolusEdgeCacheMiddleware
             !metadata.TryGetValue(KyrolusGatewayMetadataKeys.Cache.Enabled, out var cacheEnabled) ||
             !string.Equals(cacheEnabled, "true", StringComparison.OrdinalIgnoreCase))
         {
-            await _next(context);
+            await _next(context).ConfigureAwait(false);
+            return;
+        }
+
+        // Bypass edge response buffering if streaming, mock, or maintenance mode is active on the route
+        if ((metadata.TryGetValue(KyrolusGatewayMetadataKeys.Streaming.Enabled, out var streamEnabled) && string.Equals(streamEnabled, "true", StringComparison.OrdinalIgnoreCase)) ||
+            (metadata.TryGetValue(KyrolusGatewayMetadataKeys.Mock.Enabled, out var mockEnabled) && string.Equals(mockEnabled, "true", StringComparison.OrdinalIgnoreCase)) ||
+            (metadata.TryGetValue(KyrolusGatewayMetadataKeys.Maintenance.Enabled, out var maintEnabled) && string.Equals(maintEnabled, "true", StringComparison.OrdinalIgnoreCase)))
+        {
+            await _next(context).ConfigureAwait(false);
             return;
         }
 
@@ -89,7 +111,7 @@ public sealed class KyrolusEdgeCacheMiddleware
 
             if (!HttpMethods.IsHead(method))
             {
-                await context.Response.Body.WriteAsync(entry.Body, context.RequestAborted);
+                await context.Response.Body.WriteAsync(entry.Body, context.RequestAborted).ConfigureAwait(false);
             }
 
             return;
@@ -99,18 +121,27 @@ public sealed class KyrolusEdgeCacheMiddleware
         context.Response.Headers[CacheHeaderName] = CacheMissHeaderValue;
 
         var originalBodyStream = context.Response.Body;
-        await using var memoryStream = new MemoryStream();
+        using var memoryStream = new MemoryStream();
         context.Response.Body = memoryStream;
 
         try
         {
-            await _next(context);
+            await _next(context).ConfigureAwait(false);
 
             memoryStream.Position = 0;
             var responseBytes = memoryStream.ToArray();
 
-            // Only cache successful 200 OK responses
-            if (context.Response.StatusCode == StatusCodes.Status200OK && responseBytes.Length > 0)
+            var cacheControl = context.Response.Headers.CacheControl.ToString();
+            var isNonCacheableResponse =
+                cacheControl.Contains("no-store", StringComparison.OrdinalIgnoreCase) ||
+                cacheControl.Contains("private", StringComparison.OrdinalIgnoreCase) ||
+                context.Response.Headers.ContainsKey("Set-Cookie");
+
+            // Only cache successful, bounded 200 OK responses that do not carry private/session headers
+            if (!isNonCacheableResponse &&
+                context.Response.StatusCode == StatusCodes.Status200OK &&
+                responseBytes.Length > 0 &&
+                responseBytes.Length <= MaxCacheableBodyBytes)
             {
                 var durationSeconds = 60;
                 if (metadata.TryGetValue(KyrolusGatewayMetadataKeys.Cache.DurationSeconds, out var durStr) &&
@@ -140,7 +171,7 @@ public sealed class KyrolusEdgeCacheMiddleware
             }
 
             memoryStream.Position = 0;
-            await memoryStream.CopyToAsync(originalBodyStream, context.RequestAborted);
+            await memoryStream.CopyToAsync(originalBodyStream, context.RequestAborted).ConfigureAwait(false);
         }
         finally
         {
@@ -148,10 +179,26 @@ public sealed class KyrolusEdgeCacheMiddleware
         }
     }
 
+    /// <inheritdoc />
+    public void Dispose()
+    {
+        if (_ownsMemoryCache)
+        {
+            _memoryCache.Dispose();
+        }
+    }
+
     private static string BuildCacheKey(HttpContext context, IReadOnlyDictionary<string, string> metadata)
     {
+        var proxyFeature = context.Features.Get<IReverseProxyFeature>();
+        var routeId = proxyFeature?.Route?.Config.RouteId ?? string.Empty;
+
         var sb = new StringBuilder();
-        sb.Append(context.Request.Path.Value);
+        sb.Append(context.Request.Method).Append(':')
+          .Append(routeId).Append(':')
+          .Append(context.Request.Scheme).Append("://")
+          .Append(context.Request.Host.Value)
+          .Append(context.Request.Path.Value);
 
         // Query string filtering
         if (metadata.TryGetValue(KyrolusGatewayMetadataKeys.Cache.VaryByQueryKeys, out var queryKeysStr) &&
@@ -162,7 +209,7 @@ public sealed class KyrolusEdgeCacheMiddleware
             {
                 if (context.Request.Query.TryGetValue(qk, out var qv))
                 {
-                    sb.Append("?").Append(qk).Append('=').Append(qv.ToString());
+                    sb.Append("&Q:").Append(Uri.EscapeDataString(qk)).Append('=').Append(Uri.EscapeDataString(qv.ToString()));
                 }
             }
         }
@@ -180,7 +227,7 @@ public sealed class KyrolusEdgeCacheMiddleware
             {
                 if (context.Request.Headers.TryGetValue(vh, out var hv))
                 {
-                    sb.Append(";H:").Append(vh).Append('=').Append(hv.ToString());
+                    sb.Append(";H:").Append(Uri.EscapeDataString(vh)).Append('=').Append(Uri.EscapeDataString(hv.ToString()));
                 }
             }
         }

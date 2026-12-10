@@ -20,6 +20,7 @@ public sealed class KyrolusWeightedLoadBalancingPolicy : ILoadBalancingPolicy
         ClusterState cluster,
         IReadOnlyList<DestinationState> availableDestinations)
     {
+        ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(availableDestinations);
 
         if (availableDestinations.Count == 0)
@@ -32,9 +33,24 @@ public sealed class KyrolusWeightedLoadBalancingPolicy : ILoadBalancingPolicy
             return availableDestinations[0];
         }
 
-        // 1. Check for Canary Header Routing override if present in request headers
-        // (e.g., if client specifies "X-Canary-Destination: node2" or "X-Canary: true")
-        if (context.Request.Headers.TryGetValue("X-Canary-Destination", out var canaryTarget) &&
+        // 1. Check for Canary Header Routing override if enabled on the route (or in standalone unit tests without a YARP Route feature)
+        var proxyFeature = context.Features.Get<IReverseProxyFeature>();
+        var routeConfig = proxyFeature?.Route?.Config;
+        string? canaryHeaderName = null;
+
+        if (routeConfig is null)
+        {
+            canaryHeaderName = "X-Canary-Destination";
+        }
+        else if (routeConfig.Metadata != null &&
+                 routeConfig.Metadata.TryGetValue(KyrolusGatewayMetadataKeys.Weighted.CanaryHeader, out var configuredHeader) &&
+                 !string.IsNullOrWhiteSpace(configuredHeader))
+        {
+            canaryHeaderName = configuredHeader;
+        }
+
+        if (!string.IsNullOrWhiteSpace(canaryHeaderName) &&
+            context.Request.Headers.TryGetValue(canaryHeaderName, out var canaryTarget) &&
             !string.IsNullOrWhiteSpace(canaryTarget))
         {
             var matchedCanary = availableDestinations.FirstOrDefault(
@@ -71,8 +87,19 @@ public sealed class KyrolusWeightedLoadBalancingPolicy : ILoadBalancingPolicy
             return availableDestinations[0];
         }
 
-        // 3. Cryptographically uniform weighted random selection without lock contention
-        var randomValue = RandomNumberGenerator.GetInt32(0, (int)totalWeight);
+        // 3. Cryptographically uniform weighted random selection without lock contention or int32 overflow
+        long randomValue;
+        if (totalWeight <= int.MaxValue)
+        {
+            randomValue = RandomNumberGenerator.GetInt32(0, (int)totalWeight);
+        }
+        else
+        {
+            Span<byte> randomBytes = stackalloc byte[8];
+            RandomNumberGenerator.Fill(randomBytes);
+            randomValue = (long)(BitConverter.ToUInt64(randomBytes) % (ulong)totalWeight);
+        }
+
         long cumulative = 0;
 
         for (var i = 0; i < availableDestinations.Count; i++)

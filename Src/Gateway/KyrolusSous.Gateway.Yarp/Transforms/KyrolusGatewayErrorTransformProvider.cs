@@ -55,7 +55,7 @@ public sealed class KyrolusGatewayErrorTransformProvider : ITransformProvider
                 response.ContentType = "application/problem+json";
                 response.ContentLength = errorPayload.Length;
                 transformContext.SuppressResponseBody = true;
-                await response.Body.WriteAsync(errorPayload, transformContext.HttpContext.RequestAborted);
+                await response.Body.WriteAsync(errorPayload, transformContext.HttpContext.RequestAborted).ConfigureAwait(false);
             }
         });
     }

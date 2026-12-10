@@ -13,7 +13,9 @@ public sealed class KyrolusClientCertTransformProvider : ITransformProvider
         "X-Client-Cert-Subject",
         "X-Client-Cert-Issuer",
         "X-SSL-Client-Verify",
-        "X-SSL-Client-S-DN"
+        "X-SSL-Client-S-DN",
+        "X-ARR-ClientCert",
+        "X-Forwarded-Client-Cert"
     ];
 
     /// <inheritdoc />
@@ -43,7 +45,7 @@ public sealed class KyrolusClientCertTransformProvider : ITransformProvider
 
         context.AddRequestTransform(transformContext =>
         {
-            if (transformContext.HttpContext.Response.HasStarted)
+            if (KyrolusCorrelationTransformProvider.IsShortCircuited(transformContext.HttpContext))
             {
                 return ValueTask.CompletedTask;
             }
@@ -69,7 +71,10 @@ public sealed class KyrolusClientCertTransformProvider : ITransformProvider
 
     private static void InjectClientCertificateHeaders(HttpRequestMessage proxyRequest, System.Security.Cryptography.X509Certificates.X509Certificate2? clientCert)
     {
-        if (clientCert is null)
+        var now = DateTime.UtcNow;
+        if (clientCert is null ||
+            now < clientCert.NotBefore.ToUniversalTime() ||
+            now > clientCert.NotAfter.ToUniversalTime())
         {
             return;
         }
