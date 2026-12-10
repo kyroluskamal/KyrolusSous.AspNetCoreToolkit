@@ -5,7 +5,7 @@
     from git tags via MinVer, and a local <Version> would silently win over it.
     <PackageId> may be overridden per project (a few generators ship under a different id).
     TargetFramework is deliberately left to each project: source generators target
-    netstandard2.0 while libraries target net10.0.
+    netstandard2.0 while libraries target net11.0.
   -->
 
   <PropertyGroup>
@@ -13,6 +13,11 @@
     <Nullable>enable</Nullable>
     <LangVersion>latest</LangVersion>
     <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+  </PropertyGroup>
+
+  <!-- Opt-in .NET 11 Runtime Async V2 across net11.0 projects: pass -p:KyrolusEnableRuntimeAsync=true -->
+  <PropertyGroup Condition="'$(KyrolusEnableRuntimeAsync)' == 'true' and '$(TargetFramework)' == 'net11.0'">
+    <Features>$(Features);runtime-async=on</Features>
   </PropertyGroup>
 
   <!--
@@ -80,8 +85,8 @@
   </PropertyGroup>
 
   <ItemGroup Condition="'$(IsToolkitPackage)' == 'true'">
-    <PackageReference Include="MinVer" Version="6.0.0" PrivateAssets="All" />
-    <PackageReference Include="Microsoft.SourceLink.GitHub" Version="10.0.401" PrivateAssets="All" />
+    <PackageReference Include="MinVer" PrivateAssets="All" />
+    <PackageReference Include="Microsoft.SourceLink.GitHub" PrivateAssets="All" />
     <None Include="$(MSBuildThisFileDirectory)README.md" Pack="true" PackagePath="\" Visible="false" />
   </ItemGroup>
 

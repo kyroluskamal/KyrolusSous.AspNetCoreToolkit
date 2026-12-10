@@ -445,7 +445,7 @@ martenMenuItemsRoutes.MapPost("/diagnostics/query-helper",
             var items = await repository.GetAllAsync(options, cancellationToken).ConfigureAwait(false);
             return Results.Ok(items);
         }
-        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or Marten.Exceptions.BadLinqExpressionException)
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or JasperFx.BadLinqExpressionException)
         {
             return Results.BadRequest(ex.Message);
         }
@@ -534,7 +534,7 @@ martenMenuItemsRoutes.MapPost("/diagnostics/runtime-filter-expression-builder",
                 cancellationToken).ConfigureAwait(false);
             return Results.Ok(items);
         }
-        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or Marten.Exceptions.BadLinqExpressionException)
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or JasperFx.BadLinqExpressionException)
         {
             return Results.BadRequest(ex.Message);
         }
@@ -693,7 +693,7 @@ app.MapPost("/api/orders/diagnostics/query-helper", async (
         var items = await repository.GetAllAsync(options, ct).ConfigureAwait(false);
         return Results.Ok(items);
     }
-    catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or Marten.Exceptions.BadLinqExpressionException)
+    catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or JasperFx.BadLinqExpressionException)
     {
         return Results.BadRequest(ex.Message);
     }
@@ -751,7 +751,7 @@ app.MapPost("/api/orders/diagnostics/filter-builder", async (
             ct).ConfigureAwait(false);
         return Results.Ok(items);
     }
-    catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or Marten.Exceptions.BadLinqExpressionException)
+    catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or JasperFx.BadLinqExpressionException)
     {
         return Results.BadRequest(ex.Message);
     }

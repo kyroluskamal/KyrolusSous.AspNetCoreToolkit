@@ -8,8 +8,9 @@ namespace KyrolusSous.Validation.DataAnnotations;
 /// <summary>
 /// <see cref="IKyrolusRequestValidator{TRequest}"/> that validates <typeparamref name="TRequest"/> using the
 /// standard <see cref="System.ComponentModel.DataAnnotations"/> attributes (<see cref="RequiredAttribute"/>,
-/// <see cref="StringLengthAttribute"/>, <see cref="RangeAttribute"/>, a custom <see cref="ValidationAttribute"/>,
-/// or <see cref="IValidatableObject"/>) via reflection at request time.
+/// <see cref="StringLengthAttribute"/>, <see cref="RangeAttribute"/>, custom <see cref="ValidationAttribute"/>
+/// and .NET 11 <see cref="AsyncValidationAttribute"/> subclasses, <see cref="IValidatableObject"/>, and
+/// .NET 11 <see cref="IAsyncValidatableObject"/>) via <see cref="Validator.TryValidateObjectAsync(object, ValidationContext, ICollection{ValidationResult}?, bool, CancellationToken)"/>.
 /// </summary>
 /// <remarks>
 /// Uses <see cref="Validator.TryValidateObject(object, ValidationContext, ICollection{ValidationResult}?, bool)"/>, so it supports every DataAnnotations feature .NET itself
@@ -57,7 +58,7 @@ public sealed class DataAnnotationsRequestValidator<TRequest>(IServiceProvider? 
         => ValidateAsync(request, KyrolusValidationContext.Default, cancellationToken);
 
     /// <inheritdoc />
-    public ValueTask<IReadOnlyList<KyrolusValidationFailure>> ValidateAsync(
+    public async ValueTask<IReadOnlyList<KyrolusValidationFailure>> ValidateAsync(
         TRequest request,
         KyrolusValidationContext context,
         CancellationToken cancellationToken = default)
@@ -65,18 +66,22 @@ public sealed class DataAnnotationsRequestValidator<TRequest>(IServiceProvider? 
         cancellationToken.ThrowIfCancellationRequested();
 
         if (request is null)
-            return ValueTask.FromResult<IReadOnlyList<KyrolusValidationFailure>>(
-                [new KyrolusValidationFailure(string.Empty, "Request is required.")]);
+            return [new KyrolusValidationFailure(string.Empty, "Request is required.")];
 
         var results = new List<ValidationResult>();
         var validationContext = new ValidationContext(request, serviceProvider: _serviceProvider, items: null);
         if (context is not null)
             validationContext.Items[nameof(KyrolusValidationContext)] = context;
 
-        var isValid = Validator.TryValidateObject(request, validationContext, results, validateAllProperties: true);
+        var isValid = await Validator.TryValidateObjectAsync(
+            request,
+            validationContext,
+            results,
+            validateAllProperties: true,
+            cancellationToken).ConfigureAwait(false);
 
         if (isValid)
-            return ValueTask.FromResult<IReadOnlyList<KyrolusValidationFailure>>([]);
+            return [];
 
         var failures = results
             .SelectMany(result =>
@@ -91,7 +96,7 @@ public sealed class DataAnnotationsRequestValidator<TRequest>(IServiceProvider? 
             })
             .ToArray();
 
-        return ValueTask.FromResult<IReadOnlyList<KyrolusValidationFailure>>(failures);
+        return failures;
     }
 
     /// <summary>

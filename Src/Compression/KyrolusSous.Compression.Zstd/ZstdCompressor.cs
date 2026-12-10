@@ -1,15 +1,82 @@
-using ZstdSharp;
+using System.Buffers;
 
 namespace KyrolusSous.Compression;
 
 /// <summary>
-/// High-performance compressor utilizing Meta's Zstandard (Zstd) algorithm.
+/// High-performance compressor utilizing .NET 11's built-in Zstandard (Zstd) implementation
+/// (<see cref="ZstandardStream"/>, <see cref="ZstandardEncoder"/>, <see cref="ZstandardDecoder"/>,
+/// and <see cref="ZstandardDictionary"/>).
 /// </summary>
 public sealed class ZstdCompressor : IKyrolusCompressor
 {
+    private const int DefaultQuality = 3;
+
+    private readonly ZstandardDictionary? _dictionary;
+    private readonly int _defaultQuality;
+    private readonly bool _appendChecksum;
+
     public static ZstdCompressor Instance { get; } = new();
 
+    public ZstdCompressor(
+        ZstandardDictionary? dictionary = null,
+        int defaultQuality = DefaultQuality,
+        bool appendChecksum = false)
+    {
+        _dictionary = dictionary;
+        _defaultQuality = defaultQuality;
+        _appendChecksum = appendChecksum;
+    }
+
+    public ZstandardDictionary? Dictionary => _dictionary;
+
     public KyrolusCompressionAlgorithm Algorithm => KyrolusCompressionAlgorithm.Zstd;
+
+    /// <summary>
+    /// Trains a Zstandard dictionary from representative sample payloads using .NET 11's native
+    /// <see cref="ZstandardDictionary.Train"/> API.
+    /// </summary>
+    public static byte[] TrainDictionary(IEnumerable<byte[]> samples, int maxDictionarySize = 110 * 1024)
+    {
+        ArgumentNullException.ThrowIfNull(samples);
+
+        var sampleList = samples as IReadOnlyList<byte[]> ?? samples.ToList();
+        if (sampleList.Count == 0)
+        {
+            throw new ArgumentException("At least one sample is required to train a Zstandard dictionary.", nameof(samples));
+        }
+
+        var lengths = new int[sampleList.Count];
+        var totalLength = 0;
+        for (var i = 0; i < sampleList.Count; i++)
+        {
+            var sample = sampleList[i] ?? throw new ArgumentException("Sample entries cannot be null.", nameof(samples));
+            lengths[i] = sample.Length;
+            totalLength = checked(totalLength + sample.Length);
+        }
+
+        var combined = new byte[totalLength];
+        var offset = 0;
+        for (var i = 0; i < sampleList.Count; i++)
+        {
+            var sample = sampleList[i];
+            sample.CopyTo(combined, offset);
+            offset += sample.Length;
+        }
+
+        return ZstandardDictionary.Train(combined, lengths, maxDictionarySize);
+    }
+
+    /// <summary>
+    /// Creates a <see cref="ZstdCompressor"/> backed by a pre-trained Zstandard dictionary buffer.
+    /// </summary>
+    public static ZstdCompressor CreateWithDictionary(
+        ReadOnlySpan<byte> dictionaryBytes,
+        int defaultQuality = DefaultQuality,
+        bool appendChecksum = false)
+    {
+        var dictionary = ZstandardDictionary.Create(dictionaryBytes, defaultQuality);
+        return new ZstdCompressor(dictionary, defaultQuality, appendChecksum);
+    }
 
     public byte[] Compress(ReadOnlySpan<byte> data)
     {
@@ -18,8 +85,34 @@ public sealed class ZstdCompressor : IKyrolusCompressor
             return [];
         }
 
-        using var compressor = new Compressor(3);
-        return compressor.Wrap(data).ToArray();
+        if (!_appendChecksum)
+        {
+            var maxLength = checked((int)ZstandardEncoder.GetMaxCompressedLength(data.Length));
+            var rented = ArrayPool<byte>.Shared.Rent(maxLength);
+            try
+            {
+                var compressed = _dictionary is not null
+                    ? ZstandardEncoder.TryCompress(data, rented, out var bytesWritten, _dictionary, windowLog2: 0)
+                    : ZstandardEncoder.TryCompress(data, rented, out bytesWritten, _defaultQuality, windowLog2: 0);
+
+                if (compressed)
+                {
+                    return rented.AsSpan(0, bytesWritten).ToArray();
+                }
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(rented);
+            }
+        }
+
+        using var output = new MemoryStream();
+        using (var zstdStream = new ZstandardStream(output, CreateOptions(CompressionLevel.Optimal), leaveOpen: true))
+        {
+            zstdStream.Write(data);
+        }
+
+        return output.ToArray();
     }
 
     public byte[] Decompress(ReadOnlySpan<byte> compressedData)
@@ -29,8 +122,48 @@ public sealed class ZstdCompressor : IKyrolusCompressor
             return [];
         }
 
-        using var decompressor = new Decompressor();
-        return decompressor.Unwrap(compressedData).ToArray();
+        if (ZstandardDecoder.TryGetMaxDecompressedLength(compressedData, out var maxLength)
+            && maxLength >= 0
+            && maxLength <= 64 * 1024 * 1024)
+        {
+            if (maxLength == 0)
+            {
+                return [];
+            }
+
+            var rented = ArrayPool<byte>.Shared.Rent((int)maxLength);
+            try
+            {
+                var decompressed = _dictionary is not null
+                    ? ZstandardDecoder.TryDecompress(compressedData, rented, out var bytesWritten, _dictionary)
+                    : ZstandardDecoder.TryDecompress(compressedData, rented, out bytesWritten);
+
+                if (decompressed)
+                {
+                    return rented.AsSpan(0, bytesWritten).ToArray();
+                }
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(rented);
+            }
+        }
+
+        // Streaming decompression for frames without an embedded content size or >64 MB payloads
+        var inputBuffer = ArrayPool<byte>.Shared.Rent(compressedData.Length);
+        try
+        {
+            compressedData.CopyTo(inputBuffer);
+            using var inputStream = new ReadOnlyMemoryStream(inputBuffer.AsMemory(0, compressedData.Length));
+            using var zstdStream = CreateDecompressionStreamCore(inputStream, leaveOpen: true);
+            using var outputStream = new MemoryStream();
+            zstdStream.CopyTo(outputStream);
+            return outputStream.ToArray();
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(inputBuffer);
+        }
     }
 
     public async Task CompressAsync(
@@ -42,7 +175,7 @@ public sealed class ZstdCompressor : IKyrolusCompressor
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(destination);
 
-        await using var zstdStream = new CompressionStream(destination, MapLevel(level), leaveOpen: true);
+        await using var zstdStream = new ZstandardStream(destination, CreateOptions(level), leaveOpen: true);
         await source.CopyToAsync(zstdStream, cancellationToken).ConfigureAwait(false);
         await zstdStream.FlushAsync(cancellationToken).ConfigureAwait(false);
     }
@@ -55,7 +188,7 @@ public sealed class ZstdCompressor : IKyrolusCompressor
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(destination);
 
-        await using var zstdStream = new DecompressionStream(source, leaveOpen: true);
+        await using var zstdStream = CreateDecompressionStreamCore(source, leaveOpen: true);
         await zstdStream.CopyToAsync(destination, cancellationToken).ConfigureAwait(false);
     }
 
@@ -65,7 +198,7 @@ public sealed class ZstdCompressor : IKyrolusCompressor
         bool leaveOpen = false)
     {
         ArgumentNullException.ThrowIfNull(outputStream);
-        return new CompressionStream(outputStream, MapLevel(level), leaveOpen: leaveOpen);
+        return new ZstandardStream(outputStream, CreateOptions(level), leaveOpen: leaveOpen);
     }
 
     public Stream CreateDecompressionStream(
@@ -73,15 +206,36 @@ public sealed class ZstdCompressor : IKyrolusCompressor
         bool leaveOpen = false)
     {
         ArgumentNullException.ThrowIfNull(inputStream);
-        return new DecompressionStream(inputStream, leaveOpen: leaveOpen);
+        return CreateDecompressionStreamCore(inputStream, leaveOpen);
     }
 
-    private static int MapLevel(CompressionLevel level) => level switch
+    private ZstandardStream CreateDecompressionStreamCore(Stream inputStream, bool leaveOpen) =>
+        _dictionary is not null
+            ? new ZstandardStream(inputStream, CompressionMode.Decompress, _dictionary, leaveOpen)
+            : new ZstandardStream(inputStream, CompressionMode.Decompress, leaveOpen);
+
+    private ZstandardCompressionOptions CreateOptions(CompressionLevel level)
+    {
+        var options = new ZstandardCompressionOptions
+        {
+            Quality = MapQuality(level),
+            AppendChecksum = _appendChecksum
+        };
+
+        if (_dictionary is not null)
+        {
+            options.Dictionary = _dictionary;
+        }
+
+        return options;
+    }
+
+    private int MapQuality(CompressionLevel level) => level switch
     {
         CompressionLevel.NoCompression => 1,
         CompressionLevel.Fastest => 1,
-        CompressionLevel.Optimal => 3,
+        CompressionLevel.Optimal => _defaultQuality,
         CompressionLevel.SmallestSize => 19,
-        _ => 3
+        _ => _defaultQuality
     };
 }

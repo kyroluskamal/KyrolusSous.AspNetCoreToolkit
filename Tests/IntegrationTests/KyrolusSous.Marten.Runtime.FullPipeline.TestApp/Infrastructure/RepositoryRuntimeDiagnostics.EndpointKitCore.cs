@@ -571,7 +571,7 @@ public static partial class RepositoryRuntimeDiagnostics
                 ],
                 RequestBody = new OpenApiRequestBody
                 {
-                    Content = new Dictionary<string, OpenApiMediaType>
+                    Content = new Dictionary<string, IOpenApiMediaType>
                     {
                         ["application/json"] = new OpenApiMediaType()
                     }
@@ -592,7 +592,7 @@ public static partial class RepositoryRuntimeDiagnostics
             {
                 RequestBody = new OpenApiRequestBody
                 {
-                    Content = new Dictionary<string, OpenApiMediaType>
+                    Content = new Dictionary<string, IOpenApiMediaType>
                     {
                         ["application/json"] = new OpenApiMediaType()
                     }
@@ -664,7 +664,7 @@ public static partial class RepositoryRuntimeDiagnostics
                 ],
                 RequestBody = new OpenApiRequestBody
                 {
-                    Content = new Dictionary<string, OpenApiMediaType>
+                    Content = new Dictionary<string, IOpenApiMediaType>
                     {
                         ["application/json"] = new OpenApiMediaType()
                     }

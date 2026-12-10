@@ -378,4 +378,29 @@ public static class ServiceCollectionExtensions
             tags,
             timeout);
     }
+
+    /// <summary>
+    /// Registers .NET 11 async options validation (<see cref="IAsyncValidateOptions{TOptions}"/> and
+    /// <see cref="IAsyncStartupValidator"/>) for <see cref="KyrolusRedisCacheOptions"/>, with optional live Redis <c>PING</c> verification.
+    /// </summary>
+    public static IServiceCollection AddKyrolusRedisAsyncOptionsValidation(
+        this IServiceCollection services,
+        bool verifyConnectivity = false,
+        TimeSpan? connectivityTimeout = null)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+
+        services.TryAddSingleton(sp => new KyrolusRedisAsyncOptionsValidator(
+            sp.GetRequiredService<IOptions<KyrolusRedisCacheOptions>>(),
+            sp.GetService<IConnectionMultiplexer>(),
+            verifyConnectivity,
+            connectivityTimeout));
+
+        services.AddSingleton<IAsyncValidateOptions<KyrolusRedisCacheOptions>>(
+            sp => sp.GetRequiredService<KyrolusRedisAsyncOptionsValidator>());
+        services.AddSingleton<IAsyncStartupValidator>(
+            sp => sp.GetRequiredService<KyrolusRedisAsyncOptionsValidator>());
+
+        return services;
+    }
 }

@@ -22,6 +22,7 @@ public static class ServiceCollectionExtensions
         configureBruteForce?.Invoke(bruteForceOptions);
         services.TryAddSingleton(bruteForceOptions);
         services.TryAddSingleton<IKyrolusBruteForceGuard, KyrolusInMemoryBruteForceGuard>();
+        services.TryAddSingleton<IKyrolusKeyExchangeService, KyrolusX25519KeyExchangeService>();
 
         return services;
     }

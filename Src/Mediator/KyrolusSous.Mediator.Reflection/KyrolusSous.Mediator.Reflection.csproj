@@ -7,7 +7,7 @@
     ahead of time simply does not reference this, and the code is not in its graph to warn about.
   -->
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>net11.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <!-- Deliberately NOT IsAotCompatible. The whole point of this package is the reflection the

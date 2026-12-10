@@ -47,7 +47,7 @@ public sealed class KyrolusStandardErrorResponsesTransformer(KyrolusOpenApiOptio
 
             if (_options.IncludeProblemDetailsSchema)
             {
-                response.Content ??= new Dictionary<string, OpenApiMediaType>();
+                response.Content ??= new Dictionary<string, IOpenApiMediaType>();
                 response.Content["application/problem+json"] = new OpenApiMediaType();
             }
 

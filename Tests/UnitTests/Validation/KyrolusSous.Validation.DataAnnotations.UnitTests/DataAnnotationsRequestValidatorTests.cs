@@ -140,4 +140,73 @@ public class DataAnnotationsRequestValidatorTests
         result.ShouldNotBeNull();
         result.Count.ShouldBe(0);
     }
+
+    [Fact(DisplayName = "ValidateAsync executes .NET 11 AsyncValidationAttribute and returns failure")]
+    public async Task ValidateAsync_ExecutesAsyncValidationAttribute()
+    {
+        var validator = new DataAnnotationsRequestValidator<AsyncAttributeRequest>();
+        var request = new AsyncAttributeRequest { Code = "TAKEN" };
+
+        var result = await validator.ValidateAsync(request);
+
+        var failure = result.ShouldHaveSingleItem();
+        failure.PropertyName.ShouldBe(nameof(AsyncAttributeRequest.Code));
+        failure.ErrorMessage.ShouldBe("Code is already taken.");
+    }
+
+    [Fact(DisplayName = "ValidateAsync executes .NET 11 IAsyncValidatableObject and returns failures")]
+    public async Task ValidateAsync_ExecutesIAsyncValidatableObject()
+    {
+        var validator = new DataAnnotationsRequestValidator<AsyncValidatableRequest>();
+        var request = new AsyncValidatableRequest { Start = 10, End = 5 };
+
+        var result = await validator.ValidateAsync(request);
+
+        var failure = result.ShouldHaveSingleItem();
+        failure.PropertyName.ShouldBe(nameof(AsyncValidatableRequest.End));
+        failure.ErrorMessage.ShouldBe("End must be greater than Start.");
+    }
+
+    private sealed class AsyncUniqueCodeAttribute : AsyncValidationAttribute
+    {
+        protected override ValidationResult? IsValid(object? value, ValidationContext validationContext)
+            => throw new InvalidOperationException("Use IsValidAsync.");
+
+        protected override async Task<ValidationResult?> IsValidAsync(
+            object? value,
+            ValidationContext validationContext,
+            CancellationToken cancellationToken)
+        {
+            await Task.Yield();
+            return value is "TAKEN"
+                ? new ValidationResult("Code is already taken.", [validationContext.MemberName!])
+                : ValidationResult.Success;
+        }
+    }
+
+    private sealed class AsyncAttributeRequest
+    {
+        [AsyncUniqueCode]
+        public string Code { get; set; } = string.Empty;
+    }
+
+    private sealed class AsyncValidatableRequest : IAsyncValidatableObject
+    {
+        public int Start { get; set; }
+        public int End { get; set; }
+
+        public IEnumerable<ValidationResult> Validate(ValidationContext validationContext)
+            => throw new InvalidOperationException("Use ValidateAsync.");
+
+        public async IAsyncEnumerable<ValidationResult> ValidateAsync(
+            ValidationContext validationContext,
+            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            await Task.Yield();
+            if (End <= Start)
+            {
+                yield return new ValidationResult("End must be greater than Start.", [nameof(End)]);
+            }
+        }
+    }
 }

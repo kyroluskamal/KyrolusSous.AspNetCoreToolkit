@@ -187,6 +187,85 @@ public class CustomAttributeDto
         diagnostics.ShouldContain(d => d.Id == "KYVALGEN001");
     }
 
+    [Fact(DisplayName = "Generator emits async validation calls for .NET 11 AsyncValidationAttribute without KYVALGEN001")]
+    public void Generator_SupportsNet11AsyncValidationAttribute()
+    {
+        var source = @"
+using System;
+using System.ComponentModel.DataAnnotations;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace MyTestApp;
+
+public sealed class UniqueEmailAsyncAttribute : AsyncValidationAttribute
+{
+    protected override ValidationResult? IsValid(object? value, ValidationContext validationContext)
+        => throw new InvalidOperationException();
+
+    protected override Task<ValidationResult?> IsValidAsync(object? value, ValidationContext validationContext, CancellationToken cancellationToken)
+        => Task.FromResult(ValidationResult.Success);
+}
+
+public class RegisterUserDto
+{
+    [Required]
+    [UniqueEmailAsync]
+    public string Email { get; set; } = string.Empty;
+}
+";
+
+        var (diagnostics, outputCompilation) = RunGenerator(source);
+
+        diagnostics.ShouldBeEmpty();
+        outputCompilation.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error).ShouldBeEmpty();
+
+        var allGeneratedCode = string.Join("\n", outputCompilation.SyntaxTrees.Skip(1).Select(t => t.ToString()));
+        allGeneratedCode.ShouldContain("GetValidationResultAsync");
+        allGeneratedCode.ShouldContain("private async ValueTask<IReadOnlyList<KyrolusValidationFailure>> ValidateCore");
+    }
+
+    [Fact(DisplayName = "Generator emits await foreach for .NET 11 IAsyncValidatableObject")]
+    public void Generator_SupportsNet11IAsyncValidatableObject()
+    {
+        var source = @"
+using System;
+using System.Collections.Generic;
+using System.ComponentModel.DataAnnotations;
+using System.Runtime.CompilerServices;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace MyTestApp;
+
+public class BookingDto : IAsyncValidatableObject
+{
+    public int Nights { get; set; }
+
+    public IEnumerable<ValidationResult> Validate(ValidationContext validationContext)
+        => throw new InvalidOperationException();
+
+    public async IAsyncEnumerable<ValidationResult> ValidateAsync(
+        ValidationContext validationContext,
+        [EnumeratorCancellation] CancellationToken cancellationToken = default)
+    {
+        await Task.Yield();
+        if (Nights <= 0)
+            yield return new ValidationResult(""Nights must be positive."", new[] { nameof(Nights) });
+    }
+}
+";
+
+        var (diagnostics, outputCompilation) = RunGenerator(source);
+
+        diagnostics.ShouldBeEmpty();
+        outputCompilation.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error).ShouldBeEmpty();
+
+        var allGeneratedCode = string.Join("\n", outputCompilation.SyntaxTrees.Skip(1).Select(t => t.ToString()));
+        allGeneratedCode.ShouldContain("BookingDtoGeneratedDataAnnotationsValidator");
+        allGeneratedCode.ShouldContain("await foreach (var asyncObjResult in ((IAsyncValidatableObject)request).ValidateAsync");
+    }
+
     private static (ImmutableArray<Diagnostic> Diagnostics, Compilation OutputCompilation) RunGenerator(string source)
     {
         var syntaxTree = CSharpSyntaxTree.ParseText(source);

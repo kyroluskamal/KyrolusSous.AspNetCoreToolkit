@@ -49,7 +49,7 @@ Within a phase the order is loose - what matters is not starting a phase before 
 | 21  | `Compression.Brotli`                   | ✅     | 100% coverage across BrotliCompressor and DI extensions (Pure .NET)                                                                                             |
 | 22  | `Compression.Gzip`                     | ✅     | 100% coverage across GzipCompressor and DI extensions (Pure .NET)                                                                                               |
 | 23  | `Compression.Deflate`                  | ✅     | 100% coverage across DeflateCompressor and DI extensions (Pure .NET)                                                                                            |
-| 24  | `Compression.Zstd`                     | ✅     | 100% coverage across ZstdCompressor and DI extensions (ZstdSharp.Port)                                                                                          |
+| 24  | `Compression.Zstd`                     | ✅     | 100% coverage across ZstdCompressor (native .NET 11 ZstandardStream / ZstandardDictionary) and DI extensions (Pure .NET)                                        |
 | 25  | `Compression.Lz4`                      | ✅     | 100% coverage across Lz4Compressor and DI extensions (K4os.Compression.LZ4)                                                                                     |
 | 26  | `Compression.Snappy`                   | ✅     | 100% coverage across SnappyCompressor and DI extensions (Snappier)                                                                                              |
 | 27  | `Caching.Abstractions`                 | ✅     | 94.4% line coverage. Serializers, multi-algorithm payload transformers, key factories, telemetry & policies                                                     |
@@ -153,7 +153,7 @@ Zero ORM coupling in core. 105 iterative security and logic audit rounds complet
 
 | #   | Project                 | Status | Notes                                                                                                                                           |
 | --- | ----------------------- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| 91  | `OpenApi`               | ✅     | Core OpenAPI (.NET 10) + Scalar UI + ReDoc + Smart [Authorize]/[AllowAnonymous] + RFC 7807 ProblemDetails + Multi-Tenancy headers               |
+| 91  | `OpenApi`               | ✅     | Core OpenAPI (.NET 11 / OpenAPI 3.x) + Scalar UI + ReDoc + Smart [Authorize]/[AllowAnonymous] + RFC 7807 ProblemDetails + Multi-Tenancy headers |
 | 92  | `OpenApi.SwaggerUI`     | ✅     | Companion package isolating Swashbuckle SwaggerUI with IHostingStartup and assembly auto-discovery                                              |
 | 93  | `RabbitMQ.Abstractions` | ✅     | Clean contract abstractions, IKyrolusRabbitMQConsumer, IKyrolusRabbitMQRpcClient, IKyrolusRabbitMQEventHandler, options, and envelope           |
 | 94  | `RabbitMQ.Runtime`      | ✅     | Enterprise runtime with typed background consumers, RPC client, batch publisher confirms, DLX routing, OpenTelemetry tracing, and health checks |

@@ -204,7 +204,7 @@ public static class KyrolusOpenApiMetadata
     {
         if (operation.RequestBody?.Content is null) return;
         if (endpoint is not (EndpointNames.Query or EndpointNames.QueryPaged or EndpointNames.QuerySeek)) return;
-        if (!operation.RequestBody.Content.TryGetValue("application/json", out var content)) return;
+        if (!operation.RequestBody.Content.TryGetValue("application/json", out var content) || content is not OpenApiMediaType mediaType) return;
 
         var examplePayload = new JsonObject
         {
@@ -232,7 +232,7 @@ public static class KyrolusOpenApiMetadata
             ["includeGraph"] = new JsonArray { JsonValue.Create("items.details") }
         };
 
-        content.Example ??= endpoint is EndpointNames.Query
+        mediaType.Example ??= endpoint is EndpointNames.Query
             ? examplePayload
             : new JsonObject { ["request"] = examplePayload };
     }

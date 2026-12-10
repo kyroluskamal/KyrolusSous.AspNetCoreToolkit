@@ -52,4 +52,37 @@ public sealed class DynamicQueryTests
         containsTop.Count.ShouldBe(1);
         containsTop[0].Title.ShouldBe("Laptop");
     }
+
+    [Fact(DisplayName = "Ef11QueryExtensions: FullJoinPairs preserves matched and unmatched rows from both sequences")]
+    public void FullJoinPairs_PreservesBothSides()
+    {
+        var left = new List<Item>
+        {
+            new() { Id = 1, Title = "Laptop", Price = 1000m },
+            new() { Id = 2, Title = "Mouse", Price = 50m }
+        }.AsQueryable();
+
+        var right = new List<(int ItemId, int Stock)>
+        {
+            (2, 15),
+            (3, 40)
+        }.AsQueryable();
+
+        var joined = left.FullJoinPairs(right, i => i.Id, s => s.ItemId).ToList();
+
+        joined.Count.ShouldBe(3);
+        joined.ShouldContain(x => x.Outer != null && x.Outer.Id == 1 && x.Inner.ItemId == 0 && x.Inner.Stock == 0);
+        joined.ShouldContain(x => x.Outer != null && x.Outer.Id == 2 && x.Inner.Stock == 15);
+        joined.ShouldContain(x => x.Outer == null && x.Inner.ItemId == 3 && x.Inner.Stock == 40);
+
+        var leftJoined = left.LeftJoinPairs(right, i => i.Id, s => s.ItemId).ToList();
+        leftJoined.Count.ShouldBe(2);
+        leftJoined.ShouldContain(x => x.Outer.Id == 1 && x.Inner.ItemId == 0);
+        leftJoined.ShouldContain(x => x.Outer.Id == 2 && x.Inner.Stock == 15);
+
+        var rightJoined = left.RightJoinPairs(right, i => i.Id, s => s.ItemId).ToList();
+        rightJoined.Count.ShouldBe(2);
+        rightJoined.ShouldContain(x => x.Outer != null && x.Outer.Id == 2 && x.Inner.Stock == 15);
+        rightJoined.ShouldContain(x => x.Outer == null && x.Inner.ItemId == 3 && x.Inner.Stock == 40);
+    }
 }

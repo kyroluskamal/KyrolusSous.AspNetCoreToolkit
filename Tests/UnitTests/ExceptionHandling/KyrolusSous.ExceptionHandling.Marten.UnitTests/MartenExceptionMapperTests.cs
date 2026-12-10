@@ -1,4 +1,6 @@
 using System.Net;
+using JasperFx;
+using JasperFx.Events;
 using KyrolusSous.ExceptionHandling.Abstractions.Interfaces;
 using KyrolusSous.ExceptionHandling.Abstractions.Models;
 using KyrolusSous.ExceptionHandling.Marten;

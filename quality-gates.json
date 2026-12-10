@@ -298,6 +298,13 @@
       "ci": true
     },
     {
+      "name": "Auth.Passkeys - Unit",
+      "project": "Tests/UnitTests/Auth/KyrolusSous.Auth.Passkeys.UnitTests/KyrolusSous.Auth.Passkeys.UnitTests.csproj",
+      "kind": "unit",
+      "services": [],
+      "ci": true
+    },
+    {
       "name": "Auth.Permissions - Unit",
       "project": "Tests/UnitTests/Auth/KyrolusSous.Auth.Permissions.UnitTests/KyrolusSous.Auth.Permissions.UnitTests.csproj",
       "kind": "unit",

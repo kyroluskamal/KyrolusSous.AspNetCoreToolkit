@@ -31,4 +31,36 @@ public class ZstdCompressorTests : CompressorTestBase
 
         decomp.ToArray().ShouldBe(data);
     }
+
+    [Fact(DisplayName = "ZstdCompressor with trained ZstandardDictionary should improve small payload compression and roundtrip")]
+    public async Task Zstd_WithTrainedDictionary_ShouldCompressAndRoundtrip()
+    {
+        var samples = Enumerable.Range(0, 64)
+            .Select(i => Encoding.UTF8.GetBytes(
+                $"{{\"tenantId\":\"tenant-prod-01\",\"eventType\":\"OrderCreated\",\"orderId\":{10000 + i},\"currency\":\"EGP\",\"status\":\"Confirmed\"}}"))
+            .ToArray();
+
+        var dictBytes = ZstdCompressor.TrainDictionary(samples, maxDictionarySize: 16 * 1024);
+        dictBytes.ShouldNotBeEmpty();
+
+        var dictCompressor = ZstdCompressor.CreateWithDictionary(dictBytes, appendChecksum: true);
+        dictCompressor.Dictionary.ShouldNotBeNull();
+
+        var samplePayload = samples[0];
+        var plainCompressed = ZstdCompressor.Instance.Compress(samplePayload);
+        var dictCompressed = dictCompressor.Compress(samplePayload);
+
+        dictCompressed.Length.ShouldBeLessThan(plainCompressed.Length);
+        dictCompressor.Decompress(dictCompressed).ShouldBe(samplePayload);
+
+        // Async stream roundtrip with dictionary
+        using var src = new MemoryStream(samplePayload);
+        using var dst = new MemoryStream();
+        await dictCompressor.CompressAsync(src, dst, CompressionLevel.Optimal);
+        dst.Position = 0;
+
+        using var restored = new MemoryStream();
+        await dictCompressor.DecompressAsync(dst, restored);
+        restored.ToArray().ShouldBe(samplePayload);
+    }
 }

@@ -276,6 +276,11 @@ public static class OpenApiServiceExtensions
         KyrolusApiVersionInfo versionInfo,
         KyrolusOpenApiOptions options)
     {
+        if (options.OpenApiVersion.HasValue)
+        {
+            openApiOptions.OpenApiVersion = options.OpenApiVersion.Value;
+        }
+
         if (options.EnableSmartAutoTagging)
         {
             openApiOptions.AddOperationTransformer<KyrolusSmartAutoTagTransformer>();

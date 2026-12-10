@@ -162,6 +162,13 @@ public class KyrolusOpenApiOptions
     public bool EnableRateLimitingTransformer { get; set; } = true;
 
     /// <summary>
+    /// Gets or sets the OpenAPI specification version to emit (e.g., <see cref="OpenApiSpecVersion.OpenApi3_0"/>,
+    /// <see cref="OpenApiSpecVersion.OpenApi3_1"/>, or <see cref="OpenApiSpecVersion.OpenApi3_2"/>).
+    /// When <see langword="null"/>, ASP.NET Core 11 defaults to OpenAPI 3.2.
+    /// </summary>
+    public OpenApiSpecVersion? OpenApiVersion { get; set; }
+
+    /// <summary>
     /// Optional delegate to configure the underlying Microsoft.AspNetCore.OpenApi.OpenApiOptions directly.
     /// </summary>
     public Action<OpenApiOptions>? ConfigureOpenApiOptions { get; set; }

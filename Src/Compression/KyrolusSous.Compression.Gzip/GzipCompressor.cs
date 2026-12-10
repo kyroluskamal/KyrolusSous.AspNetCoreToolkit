@@ -1,3 +1,5 @@
+using System.Buffers;
+
 namespace KyrolusSous.Compression;
 
 /// <summary>
@@ -32,11 +34,20 @@ public sealed class GzipCompressor : IKyrolusCompressor
             return [];
         }
 
-        using var memoryStream = new MemoryStream(compressedData.ToArray());
-        using var gzipStream = new GZipStream(memoryStream, CompressionMode.Decompress);
-        using var outputStream = new MemoryStream();
-        gzipStream.CopyTo(outputStream);
-        return outputStream.ToArray();
+        var rented = ArrayPool<byte>.Shared.Rent(compressedData.Length);
+        try
+        {
+            compressedData.CopyTo(rented);
+            using var memoryStream = new ReadOnlyMemoryStream(rented.AsMemory(0, compressedData.Length));
+            using var gzipStream = new GZipStream(memoryStream, CompressionMode.Decompress);
+            using var outputStream = new MemoryStream();
+            gzipStream.CopyTo(outputStream);
+            return outputStream.ToArray();
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(rented);
+        }
     }
 
     public async Task CompressAsync(

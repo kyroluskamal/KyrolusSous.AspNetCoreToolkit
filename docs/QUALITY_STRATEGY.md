@@ -57,30 +57,30 @@ what the CI workflow builds its job matrix from - so a suite cannot silently dro
 | Suite | Kind | Test cases | Services | In CI |
 | --- | --- | ---: | --- | :---: |
 | EF.Runtime - PostgreSQL<br><sub>Primary confidence suite; also the coverage target.</sub> | integration | 475 | postgres | yes |
-| EF.Runtime - Unit | unit | 89 | none | yes |
+| EF.Runtime - Unit | unit | 90 | none | yes |
 | EF.Generator - Integration<br><sub>Runs against an in-process SQLite TestApp.</sub> | integration | 133 | none | yes |
 | EF.Generator - Unit | unit | 67 | none | yes |
 | Marten.Runtime - FullPipeline | integration | 235 | postgres, redis | yes |
 | Marten.Runtime - Unit | unit | 28 | none | yes |
 | Logging | unit | 59 | none | yes |
 | Mediator.Runtime - Unit | unit | 124 | none | yes |
-| Mediator.Generator - Unit | unit | 32 | none | yes |
+| Mediator.Generator - Unit | unit | 33 | none | yes |
 | Mediator.Reflection - Unit | unit | 56 | none | yes |
-| Validation.Runtime - Unit | unit | 96 | none | yes |
+| Validation.Runtime - Unit | unit | 98 | none | yes |
 | Validation.Fluent - Unit | unit | 30 | none | yes |
 | Validation.FluentValidation - Unit | unit | 18 | none | yes |
 | Validation.FluentValidation.Scanning - Unit | unit | 2 | none | yes |
 | Validation.Generator - Unit | unit | 10 | none | yes |
-| Validation.DataAnnotations - Unit | unit | 11 | none | yes |
-| Validation.DataAnnotations.Generator - Unit | unit | 6 | none | yes |
+| Validation.DataAnnotations - Unit | unit | 13 | none | yes |
+| Validation.DataAnnotations.Generator - Unit | unit | 8 | none | yes |
 | ExceptionHandling.Runtime - Unit | unit | 140 | none | yes |
 | ExceptionHandling.ProblemDetails - Unit | unit | 5 | none | yes |
 | ExceptionHandling.EntityFramework - Unit | unit | 9 | none | yes |
 | ExceptionHandling.FluentValidation - Unit | unit | 6 | none | yes |
 | ExceptionHandling.Redis - Unit | unit | 6 | none | yes |
 | ExceptionHandling.Marten - Unit | unit | 10 | none | yes |
-| Compression - Unit | unit | 58 | none | yes |
-| Caching - Unit | unit | 108 | none | yes |
+| Compression - Unit | unit | 59 | none | yes |
+| Caching - Unit | unit | 111 | none | yes |
 | OpenApi - Integration | integration | 22 | none | yes |
 | Elasticsearch - Unit | unit | 25 | none | yes |
 | Resilience - Unit | unit | 24 | none | yes |
@@ -96,17 +96,18 @@ what the CI workflow builds its job matrix from - so a suite cannot silently dro
 | Auth.Marten - Unit | unit | 7 | none | yes |
 | Auth.Mfa - Unit | unit | 14 | none | yes |
 | Auth.MultiTenancy - Unit | unit | 16 | none | yes |
+| Auth.Passkeys - Unit | unit | 5 | none | yes |
 | Auth.Permissions - Unit | unit | 11 | none | yes |
-| Auth.Security - Unit | unit | 15 | none | yes |
+| Auth.Security - Unit | unit | 17 | none | yes |
 | Auth.Sessions - Unit | unit | 14 | none | yes |
 | Auth.TokenRevocation - Unit | unit | 20 | none | yes |
 | Auth.Tokens - Unit | unit | 13 | none | yes |
 | RabbitMQ - Unit | unit | 38 | none | yes |
-| EndpointKit - Unit | unit | 101 | none | yes |
+| EndpointKit - Unit | unit | 102 | none | yes |
 | DataProtection - Unit | unit | 33 | none | yes |
 | Payments - Unit | unit | 57 | none | yes |
 | Localization - Unit | unit | 53 | none | yes |
-| **Total** | | **2763** | | |
+| **Total** | | **2783** | | |
 
 <!-- END:GENERATED:test-suites -->
 
