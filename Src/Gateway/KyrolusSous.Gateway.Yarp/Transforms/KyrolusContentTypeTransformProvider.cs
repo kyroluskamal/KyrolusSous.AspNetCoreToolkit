@@ -1,3 +1,6 @@
+using Microsoft.AspNetCore.Http.Features;
+using Microsoft.Net.Http.Headers;
+
 namespace KyrolusSous.Gateway.Yarp.Transforms;
 
 /// <summary>
@@ -55,18 +58,22 @@ public sealed class KyrolusContentTypeTransformProvider : ITransformProvider
             }
 
             var request = transformContext.HttpContext.Request;
+            var contentTypeHeaders = request.Headers.ContentType;
+            var bodyDetection = transformContext.HttpContext.Features.Get<IHttpRequestBodyDetectionFeature>();
 
-            // Only check requests that have content
+            // Check HTTP/1.1 framing indicators, HTTP/2 & HTTP/3 body detection, and explicit Content-Type headers
             var hasContent = (request.ContentLength is > 0) ||
-                             request.Headers.ContainsKey("Transfer-Encoding");
+                             request.Headers.ContainsKey("Transfer-Encoding") ||
+                             bodyDetection?.CanHaveBody == true ||
+                             contentTypeHeaders.Count > 0;
 
             if (!hasContent)
             {
                 return;
             }
 
-            var contentType = request.ContentType;
-            if (string.IsNullOrWhiteSpace(contentType) || !IsAllowedContentType(contentType, allowedTypes))
+            // Reject duplicate Content-Type headers to prevent parser differentials
+            if (contentTypeHeaders.Count != 1 || !IsAllowedContentType(contentTypeHeaders[0], allowedTypes))
             {
                 KyrolusCorrelationTransformProvider.MarkShortCircuited(transformContext.HttpContext);
                 transformContext.HttpContext.Response.StatusCode = StatusCodes.Status415UnsupportedMediaType;
@@ -76,10 +83,19 @@ public sealed class KyrolusContentTypeTransformProvider : ITransformProvider
         });
     }
 
-    private static bool IsAllowedContentType(string contentType, string[] allowedTypes)
+    private static bool IsAllowedContentType(string? contentType, string[] allowedTypes)
     {
-        // Strip charset or boundary if present (e.g., "application/json; charset=utf-8" -> "application/json")
-        var mime = contentType.Split(';', StringSplitOptions.TrimEntries)[0];
+        if (string.IsNullOrWhiteSpace(contentType))
+        {
+            return false;
+        }
+
+        if (!MediaTypeHeaderValue.TryParse(contentType, out var parsed) || !parsed.MediaType.HasValue)
+        {
+            return false;
+        }
+
+        var mime = parsed.MediaType.Value;
         return allowedTypes.Any(allowed => string.Equals(mime, allowed, StringComparison.OrdinalIgnoreCase));
     }
 }

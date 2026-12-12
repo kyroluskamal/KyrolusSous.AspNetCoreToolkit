@@ -18,6 +18,9 @@ public sealed class KyrolusTenantRoutingTransformProvider : ITransformProvider
     private static readonly byte[] TenantRequiredResponseBytes =
         """{"type":"https://httpstatuses.com/401","title":"Unauthorized","status":401,"detail":"A valid tenant context is required to access this route."}"""u8.ToArray();
 
+    private static readonly byte[] TenantMismatchResponseBytes =
+        """{"type":"https://httpstatuses.com/403","title":"Forbidden","status":403,"detail":"The resolved tenant does not match the authenticated caller's tenant claim."}"""u8.ToArray();
+
     private static readonly IKyrolusTenantResolver ClaimOnlyResolver = new KyrolusClaimTenantResolver();
 
     private static readonly IKyrolusTenantResolver DefaultFallbackResolver = new KyrolusCompositeTenantResolver(
@@ -61,10 +64,14 @@ public sealed class KyrolusTenantRoutingTransformProvider : ITransformProvider
                             routeMetadata.TryGetValue(KyrolusGatewayMetadataKeys.Tenant.Required, out var req) &&
                             bool.TryParse(req, out var isReq) && isReq;
 
-        var allowSubdomainFallback = routeMetadata is null ||
-                                     !routeMetadata.TryGetValue(KyrolusGatewayMetadataKeys.Tenant.AllowSubdomainFallback, out var allowSub) ||
-                                     !bool.TryParse(allowSub, out var parsedAllowSub) ||
+        // Fail-closed by default: subdomain fallback must be explicitly enabled AND constrained by non-wildcard route hosts
+        var allowSubdomainFallback = routeMetadata != null &&
+                                     routeMetadata.TryGetValue(KyrolusGatewayMetadataKeys.Tenant.AllowSubdomainFallback, out var allowSub) &&
+                                     bool.TryParse(allowSub, out var parsedAllowSub) &&
                                      parsedAllowSub;
+
+        var routeHosts = context.Route?.Match.Hosts;
+        var allowedSubdomainSuffixes = ExtractAllowedSubdomainSuffixes(routeHosts);
 
         context.AddRequestTransform(async transformContext =>
         {
@@ -78,6 +85,7 @@ public sealed class KyrolusTenantRoutingTransformProvider : ITransformProvider
 
             // 2. Resolve verified tenant from ambient context or resolver
             string? resolvedTenant = null;
+            var isAuthenticated = httpContext.User?.Identity?.IsAuthenticated == true;
             var tenantContext = httpContext.RequestServices?.GetService<IKyrolusTenantContext>();
             if (tenantContext is { HasTenant: true })
             {
@@ -88,19 +96,39 @@ public sealed class KyrolusTenantRoutingTransformProvider : ITransformProvider
                 var resolver = httpContext.RequestServices?.GetService<IKyrolusTenantResolver>();
                 if (resolver is null)
                 {
-                    var isAuthenticated = httpContext.User?.Identity?.IsAuthenticated == true;
-                    var hasValidHost = !string.IsNullOrWhiteSpace(httpContext.Request.Host.Host) &&
-                                       KyrolusHostValidator.IsValid(httpContext.Request.Host.Host);
+                    var requestHost = httpContext.Request.Host.Host;
+                    var hasAuthorizedSubdomainHost =
+                        allowSubdomainFallback &&
+                        !isAuthenticated &&
+                        !string.IsNullOrWhiteSpace(requestHost) &&
+                        KyrolusHostValidator.IsValid(requestHost) &&
+                        MatchesAllowedSubdomainSuffix(requestHost, allowedSubdomainSuffixes);
 
-                    resolver = !allowSubdomainFallback || isAuthenticated || !hasValidHost
-                        ? ClaimOnlyResolver
-                        : DefaultFallbackResolver;
+                    resolver = hasAuthorizedSubdomainHost
+                        ? DefaultFallbackResolver
+                        : ClaimOnlyResolver;
                 }
 
                 resolvedTenant = await resolver.ResolveTenantIdAsync(httpContext).ConfigureAwait(false);
             }
 
-            // 3. Enforce tenant presence if this route strictly requires a tenant
+            // 3. Enforce tenant-claim binding for authenticated callers (except SuperAdmin)
+            if (isAuthenticated && !string.IsNullOrWhiteSpace(resolvedTenant) && !httpContext.User!.IsInRole("SuperAdmin"))
+            {
+                var claimTenant = httpContext.User.FindFirst("tenant_id")?.Value
+                               ?? httpContext.User.FindFirst("tenant")?.Value;
+                if (string.IsNullOrWhiteSpace(claimTenant) ||
+                    !string.Equals(claimTenant, resolvedTenant, StringComparison.OrdinalIgnoreCase))
+                {
+                    KyrolusCorrelationTransformProvider.MarkShortCircuited(httpContext);
+                    httpContext.Response.StatusCode = StatusCodes.Status403Forbidden;
+                    httpContext.Response.ContentType = "application/problem+json";
+                    await httpContext.Response.Body.WriteAsync(TenantMismatchResponseBytes, httpContext.RequestAborted).ConfigureAwait(false);
+                    return;
+                }
+            }
+
+            // 4. Enforce tenant presence if this route strictly requires a tenant
             if (requireTenant && (string.IsNullOrWhiteSpace(resolvedTenant) || !IsValidTenantIdentifier(resolvedTenant)))
             {
                 KyrolusCorrelationTransformProvider.MarkShortCircuited(httpContext);
@@ -110,10 +138,66 @@ public sealed class KyrolusTenantRoutingTransformProvider : ITransformProvider
                 return;
             }
 
-            // 4. Inject the authoritative, sanitized tenant ID into upstream request headers
+            // 5. Inject the authoritative, sanitized tenant ID into upstream request headers
             if (!string.IsNullOrWhiteSpace(resolvedTenant) && IsValidTenantIdentifier(resolvedTenant))
                 transformContext.ProxyRequest.Headers.Add("X-Tenant-ID", resolvedTenant);
         });
+    }
+
+    private static string[] ExtractAllowedSubdomainSuffixes(IReadOnlyList<string>? routeHosts)
+    {
+        if (routeHosts is null || routeHosts.Count == 0)
+        {
+            return [];
+        }
+
+        var suffixes = new List<string>();
+        for (var i = 0; i < routeHosts.Count; i++)
+        {
+            var host = routeHosts[i]?.Trim();
+            if (string.IsNullOrWhiteSpace(host) || host == "*")
+            {
+                continue;
+            }
+
+            // Strip optional port
+            var colonIdx = host.LastIndexOf(':');
+            if (colonIdx > 0 && !host.EndsWith(']'))
+            {
+                host = host[..colonIdx];
+            }
+
+            if (host.StartsWith("*.", StringComparison.Ordinal) && host.Length > 2)
+            {
+                suffixes.Add(host[1..]); // e.g., ".example.com"
+            }
+            else if (host.Contains('.'))
+            {
+                suffixes.Add("." + host);
+            }
+        }
+
+        return [.. suffixes];
+    }
+
+    private static bool MatchesAllowedSubdomainSuffix(string requestHost, string[] allowedSuffixes)
+    {
+        if (allowedSuffixes.Length == 0)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < allowedSuffixes.Length; i++)
+        {
+            var suffix = allowedSuffixes[i];
+            if (requestHost.Length > suffix.Length &&
+                requestHost.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static bool IsValidTenantIdentifier(string value)

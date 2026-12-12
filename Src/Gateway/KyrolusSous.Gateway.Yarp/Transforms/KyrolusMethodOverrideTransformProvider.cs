@@ -89,6 +89,13 @@ public sealed class KyrolusMethodOverrideTransformProvider : ITransformProvider
         metadata.TryGetValue(KyrolusGatewayMetadataKeys.Streaming.Enabled, out var val) &&
         bool.TryParse(val, out var isStreaming) && isStreaming;
 
+    private static readonly string[] DefaultAllowedOverrideTargets =
+    [
+        "PUT",
+        "PATCH",
+        "DELETE"
+    ];
+
     private static async ValueTask ProcessMethodOverrideAsync(
         RequestTransformContext transformContext,
         bool allowOverride,
@@ -103,16 +110,47 @@ public sealed class KyrolusMethodOverrideTransformProvider : ITransformProvider
 
         overrideMethod = overrideMethod.Trim().ToUpperInvariant();
 
-        if ((blockDangerous && IsDangerousVerb(overrideMethod)) || (allowOverride && IsMethodDisallowed(overrideMethod, allowedMethods)))
+        if (blockDangerous && IsDangerousVerb(overrideMethod))
         {
             await WriteMethodNotAllowedAsync(transformContext.HttpContext).ConfigureAwait(false);
             return;
         }
 
-        if (allowOverride)
+        if (!allowOverride)
         {
-            transformContext.ProxyRequest.Method = new HttpMethod(overrideMethod);
+            return;
         }
+
+        // Only POST requests may carry method override headers (prevents GET/HEAD mutation smuggling & cache poisoning)
+        if (!HttpMethods.IsPost(transformContext.HttpContext.Request.Method) ||
+            !IsValidHttpMethodToken(overrideMethod) ||
+            !DefaultAllowedOverrideTargets.Contains(overrideMethod, StringComparer.OrdinalIgnoreCase) ||
+            IsMethodDisallowed(overrideMethod, allowedMethods))
+        {
+            await WriteMethodNotAllowedAsync(transformContext.HttpContext).ConfigureAwait(false);
+            return;
+        }
+
+        transformContext.ProxyRequest.Method = new HttpMethod(overrideMethod);
+    }
+
+    private static bool IsValidHttpMethodToken(string method)
+    {
+        if (string.IsNullOrEmpty(method) || method.Length > 16)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < method.Length; i++)
+        {
+            var c = method[i];
+            if (!char.IsAsciiLetter(c))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static string? ExtractAndStripOverrideHeaders(RequestTransformContext transformContext)

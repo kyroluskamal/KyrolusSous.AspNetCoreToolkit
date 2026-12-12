@@ -116,6 +116,7 @@ public static class ServiceCollectionExtensions
                 .AddTransformProvider<KyrolusRequestSmugglingTransformProvider>()
                 .AddTransformProvider<KyrolusPathTraversalTransformProvider>()
                 .AddTransformProvider<KyrolusIpFilterTransformProvider>()
+                .AddTransformProvider<KyrolusApiKeyTransformProvider>()
                 .AddTransformProvider<KyrolusMethodOverrideTransformProvider>()
                 .AddTransformProvider<KyrolusClientCertTransformProvider>()
                 .AddTransformProvider<KyrolusCorrelationTransformProvider>()
@@ -125,7 +126,6 @@ public static class ServiceCollectionExtensions
                 .AddTransformProvider<KyrolusTelemetryHeadersTransformProvider>()
                 .AddTransformProvider<KyrolusGatewayErrorTransformProvider>()
                 .AddTransformProvider<KyrolusMockAndMaintenanceTransformProvider>()
-                .AddTransformProvider<KyrolusApiKeyTransformProvider>()
                 .AddSingleton<ILoadBalancingPolicy, KyrolusWeightedLoadBalancingPolicy>()
                 .AddReverseProxy();
         return services;

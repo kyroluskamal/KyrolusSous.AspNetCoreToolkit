@@ -84,8 +84,8 @@ public sealed class KyrolusIpFilterTransformProvider : ITransformProvider
     {
         if (remoteIp is null)
         {
-            // Fail-Closed: If an allowlist is enforced, unidentifiable clients cannot be granted access
-            return allowedList.Count > 0;
+            // Fail-Closed: If any allowlist or blocklist is enforced, unidentifiable clients cannot bypass IP filtering
+            return allowedList.Count > 0 || blockedList.Count > 0;
         }
 
         if (remoteIp.IsIPv4MappedToIPv6)

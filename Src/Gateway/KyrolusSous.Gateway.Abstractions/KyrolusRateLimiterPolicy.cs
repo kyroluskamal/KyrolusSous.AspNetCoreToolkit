@@ -15,9 +15,9 @@ public readonly record struct KyrolusRateLimiterPolicy : IEquatable<string>
     public static KyrolusRateLimiterPolicy Disable { get; } = new("disable");
 
     /// <summary>
-    /// Gets the raw string policy name.
+    /// Gets the raw string policy name (empty string when unset).
     /// </summary>
-    public string Value => _value ?? "disable";
+    public string Value => _value ?? string.Empty;
 
     private KyrolusRateLimiterPolicy(string value)
     {
@@ -58,6 +58,7 @@ public readonly record struct KyrolusRateLimiterPolicy : IEquatable<string>
 
     /// <summary>
     /// Implicitly converts a string to a <see cref="KyrolusRateLimiterPolicy"/>.
+    /// Null or whitespace values remain unset rather than disabling global rate limiting.
     /// </summary>
-    public static implicit operator KyrolusRateLimiterPolicy(string? value) => From(value) ?? Disable;
+    public static implicit operator KyrolusRateLimiterPolicy(string? value) => From(value) ?? default;
 }

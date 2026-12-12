@@ -57,31 +57,56 @@ public sealed class KyrolusRequestSmugglingTransformProvider : ITransformProvide
             return true;
         }
 
-        // 2. Multiple differing Content-Length headers (RFC 7230 § 3.3.2)
-        if (hasContentLength && clValues.Count > 1)
+        // 2. Multiple or comma-separated differing/invalid Content-Length headers (RFC 9112 § 6.3)
+        if (hasContentLength)
         {
-            var first = clValues[0]?.Trim();
-            for (var i = 1; i < clValues.Count; i++)
+            long? canonicalLength = null;
+            for (var i = 0; i < clValues.Count; i++)
             {
-                if (!string.Equals(first, clValues[i]?.Trim(), StringComparison.Ordinal))
+                var raw = clValues[i];
+                if (string.IsNullOrWhiteSpace(raw))
                 {
                     return true;
+                }
+
+                var parts = raw.Split(',', StringSplitOptions.TrimEntries);
+                for (var j = 0; j < parts.Length; j++)
+                {
+                    var part = parts[j];
+                    if (string.IsNullOrEmpty(part) ||
+                        !long.TryParse(part, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var parsedLength))
+                    {
+                        return true;
+                    }
+
+                    if (canonicalLength is null)
+                    {
+                        canonicalLength = parsedLength;
+                    }
+                    else if (canonicalLength.Value != parsedLength)
+                    {
+                        return true;
+                    }
                 }
             }
         }
 
-        // 3. Obfuscated or invalid Transfer-Encoding headers (e.g. "chunked, chunked", "identity")
+        // 3. Obfuscated, duplicate, or non-chunked Transfer-Encoding headers (e.g. "chunked, chunked", "identity", "gzip, chunked")
         if (hasTransferEncoding)
         {
-            for (var i = 0; i < teValues.Count; i++)
+            if (teValues.Count != 1)
             {
-                var val = teValues[i];
-                if (val is null) continue;
+                return true;
+            }
 
-                if (val.Contains('\0') || val.Contains('\r') || val.Contains('\n'))
-                {
-                    return true;
-                }
+            var val = teValues[0];
+            if (string.IsNullOrWhiteSpace(val) ||
+                val.Contains('\0') ||
+                val.Contains('\r') ||
+                val.Contains('\n') ||
+                !string.Equals(val.Trim(), "chunked", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
             }
         }
 

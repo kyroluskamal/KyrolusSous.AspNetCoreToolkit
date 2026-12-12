@@ -294,13 +294,25 @@ public sealed class GatewayTests
     public async Task TenantRoutingTransform_StripsUntrustedHeader_AndResolvesAuthoritativeTenant()
     {
         var provider = new KyrolusTenantRoutingTransformProvider();
-        var builderContext = new TransformBuilderContext();
+        var builderContext = new TransformBuilderContext
+        {
+            Route = new RouteConfig
+            {
+                RouteId = "tenant-route",
+                ClusterId = "cluster1",
+                Match = new RouteMatch { Path = "/api/{**catch-all}", Hosts = ["*.example.com"] },
+                Metadata = new Dictionary<string, string>
+                {
+                    [KyrolusGatewayMetadataKeys.Tenant.AllowSubdomainFallback] = "true"
+                }
+            }
+        };
         provider.Apply(builderContext);
 
         builderContext.RequestTransforms.Count.ShouldBe(1);
         var transform = builderContext.RequestTransforms[0];
 
-        // Scenario 1: Unauthenticated request sends forged X-Tenant-ID
+        // Scenario 1: Unauthenticated request sends forged X-Tenant-ID on explicitly allowed subdomain host
         var httpContext = new DefaultHttpContext();
         httpContext.Request.Host = new HostString("client.example.com");
         httpContext.Request.Headers["X-Tenant-ID"] = "malicious-forged-tenant";
@@ -347,7 +359,19 @@ public sealed class GatewayTests
     public async Task TenantRoutingTransform_ResolvesSubdomain_OrIgnoresReserved(string host, string? expectedTenant)
     {
         var provider = new KyrolusTenantRoutingTransformProvider();
-        var builderContext = new TransformBuilderContext();
+        var builderContext = new TransformBuilderContext
+        {
+            Route = new RouteConfig
+            {
+                RouteId = "tenant-subdomain-route",
+                ClusterId = "cluster1",
+                Match = new RouteMatch { Path = "/api/{**catch-all}", Hosts = ["*.example.com"] },
+                Metadata = new Dictionary<string, string>
+                {
+                    [KyrolusGatewayMetadataKeys.Tenant.AllowSubdomainFallback] = "true"
+                }
+            }
+        };
         provider.Apply(builderContext);
 
         var transform = builderContext.RequestTransforms[0];
@@ -1100,7 +1124,7 @@ public sealed class GatewayTests
             cluster.AddDestination("node1", "http://10.0.0.1:5000")
                    .WithSessionAffinity("Cookie", "Redistribute", ".KyrolusGateway.Affinity", cookie =>
                    {
-                       cookie.SecurePolicy.ShouldBe("SameAsRequest");
+                       cookie.SecurePolicy.ShouldBe("Always");
                        cookie.HttpOnly.ShouldBe(true);
                        cookie.SameSite.ShouldBe("Lax");
                        cookie.IsEssential.ShouldBe(true);
@@ -1118,7 +1142,7 @@ public sealed class GatewayTests
 
         clusterConfig.SessionAffinity.Cookie.ShouldNotBeNull();
         clusterConfig.SessionAffinity.Cookie.HttpOnly.ShouldBe(true);
-        clusterConfig.SessionAffinity.Cookie.SecurePolicy.ShouldBe(Microsoft.AspNetCore.Http.CookieSecurePolicy.SameAsRequest);
+        clusterConfig.SessionAffinity.Cookie.SecurePolicy.ShouldBe(Microsoft.AspNetCore.Http.CookieSecurePolicy.Always);
         clusterConfig.SessionAffinity.Cookie.SameSite.ShouldBe(Microsoft.AspNetCore.Http.SameSiteMode.Lax);
         clusterConfig.SessionAffinity.Cookie.IsEssential.ShouldBe(true);
     }
@@ -1745,7 +1769,26 @@ public sealed class GatewayTests
         var certReq = new CertificateRequest("CN=trusted-service", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
         using var cert = certReq.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddHours(1));
 
-        var httpContext = new DefaultHttpContext();
+        // 1. Unverified self-signed certificate without Certificate auth MUST NOT be forwarded (spoofed header stripped)
+        var unverifiedContext = new DefaultHttpContext();
+        unverifiedContext.Connection.ClientCertificate = cert;
+        var unverifiedProxyRequest = new HttpRequestMessage();
+        unverifiedProxyRequest.Headers.Add("X-Client-Cert-Thumbprint", "fake-spoofed-thumbprint");
+
+        await transform.ApplyAsync(new RequestTransformContext
+        {
+            HttpContext = unverifiedContext,
+            ProxyRequest = unverifiedProxyRequest
+        });
+
+        unverifiedProxyRequest.Headers.Contains("X-Client-Cert-Thumbprint").ShouldBeFalse();
+        unverifiedProxyRequest.Headers.Contains("X-Client-Cert-Subject").ShouldBeFalse();
+
+        // 2. Certificate authenticated via ASP.NET Core Certificate Authentication IS forwarded authoritatively
+        var httpContext = new DefaultHttpContext
+        {
+            User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.Name, "trusted-service")], "Certificate"))
+        };
         httpContext.Connection.ClientCertificate = cert;
 
         var proxyRequest = new HttpRequestMessage();

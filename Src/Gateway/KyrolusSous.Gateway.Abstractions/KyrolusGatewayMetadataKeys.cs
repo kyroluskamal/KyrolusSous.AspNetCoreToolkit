@@ -298,7 +298,7 @@ public static class KyrolusGatewayMetadataKeys
         public const string DurationSeconds = $"{Prefix}Cache:DurationSeconds";
 
         /// <summary>
-        /// Optional comma-separated list of HTTP request headers to vary the cache entry by (e.g., <c>"Accept-Language, X-Tenant-ID"</c>).
+        /// Optional comma-separated list of non-sensitive HTTP request headers to vary the cache entry by (e.g., <c>"Accept-Language, Accept-Encoding"</c>).
         /// </summary>
         public const string VaryByHeaders = $"{Prefix}Cache:VaryByHeaders";
 

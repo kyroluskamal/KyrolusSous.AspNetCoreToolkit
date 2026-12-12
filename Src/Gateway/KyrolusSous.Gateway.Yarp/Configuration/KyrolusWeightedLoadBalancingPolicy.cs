@@ -33,18 +33,14 @@ public sealed class KyrolusWeightedLoadBalancingPolicy : ILoadBalancingPolicy
             return availableDestinations[0];
         }
 
-        // 1. Check for Canary Header Routing override if enabled on the route (or in standalone unit tests without a YARP Route feature)
+        // 1. Check for Canary Header Routing override only when explicitly configured on the route
         var proxyFeature = context.Features.Get<IReverseProxyFeature>();
         var routeConfig = proxyFeature?.Route?.Config;
         string? canaryHeaderName = null;
 
-        if (routeConfig is null)
-        {
-            canaryHeaderName = "X-Canary-Destination";
-        }
-        else if (routeConfig.Metadata != null &&
-                 routeConfig.Metadata.TryGetValue(KyrolusGatewayMetadataKeys.Weighted.CanaryHeader, out var configuredHeader) &&
-                 !string.IsNullOrWhiteSpace(configuredHeader))
+        if (routeConfig?.Metadata != null &&
+            routeConfig.Metadata.TryGetValue(KyrolusGatewayMetadataKeys.Weighted.CanaryHeader, out var configuredHeader) &&
+            !string.IsNullOrWhiteSpace(configuredHeader))
         {
             canaryHeaderName = configuredHeader;
         }

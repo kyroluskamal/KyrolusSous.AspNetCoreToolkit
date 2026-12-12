@@ -237,6 +237,7 @@ public sealed class KyrolusGatewayEnterpriseFeaturesTests
                 Metadata = new Dictionary<string, string>
                 {
                     [KyrolusGatewayMetadataKeys.ApiKey.Required] = "true",
+                    [KyrolusGatewayMetadataKeys.ApiKey.AllowQueryParameter] = "true",
                     [KyrolusGatewayMetadataKeys.ApiKey.AllowedKeys] = "allowed-query-key"
                 }
             }
@@ -245,17 +246,20 @@ public sealed class KyrolusGatewayEnterpriseFeaturesTests
         provider.Apply(builderContext);
 
         var httpContext = new DefaultHttpContext();
-        httpContext.Request.QueryString = new QueryString("?apiKey=allowed-query-key");
+        httpContext.Request.QueryString = new QueryString("?apiKey=allowed-query-key&keep=1");
 
         var transformCtx = new RequestTransformContext
         {
             HttpContext = httpContext,
-            ProxyRequest = new HttpRequestMessage()
+            ProxyRequest = new HttpRequestMessage(),
+            Query = new QueryTransformContext(httpContext.Request)
         };
 
         await builderContext.RequestTransforms[0].ApplyAsync(transformCtx);
 
         httpContext.Response.StatusCode.ShouldBe(StatusCodes.Status200OK);
+        transformCtx.Query.Collection.ContainsKey("apiKey").ShouldBeFalse();
+        transformCtx.Query.Collection.ContainsKey("keep").ShouldBeTrue();
     }
 
     [Fact(DisplayName = "Edge API Key: Dynamic IKyrolusApiKeyValidator in DI accepts valid keys and rejects invalid")]

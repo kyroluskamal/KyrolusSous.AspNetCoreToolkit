@@ -71,8 +71,9 @@ public sealed class KyrolusGatewayAccessLoggingMiddleware
         var clusterId = proxyFeature?.Cluster?.Config.ClusterId ?? "unknown";
         var destinationAddress = proxyFeature?.ProxiedDestination?.Model.Config.Address ?? "edge";
 
-        var method = request.Method;
-        var path = request.Path.Value ?? "/";
+        var method = SanitizeLogValue(request.Method);
+        var metricMethod = NormalizeMetricHttpMethod(request.Method);
+        var path = SanitizeLogValue(request.Path.Value ?? "/");
         var statusCode = response.StatusCode;
         var clientIp = context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
 
@@ -114,11 +115,54 @@ public sealed class KyrolusGatewayAccessLoggingMiddleware
             { "route_id", routeId },
             { "cluster_id", clusterId },
             { "http_status", statusCode },
-            { "http_method", method }
+            { "http_method", metricMethod }
         };
 
         RequestCounter.Add(1, tags);
         DurationHistogram.Record(elapsedMs, tags);
+    }
+
+    private static string NormalizeMetricHttpMethod(string? method)
+    {
+        if (string.IsNullOrWhiteSpace(method)) return "_OTHER";
+        return method.ToUpperInvariant() switch
+        {
+            "GET" => "GET",
+            "POST" => "POST",
+            "PUT" => "PUT",
+            "PATCH" => "PATCH",
+            "DELETE" => "DELETE",
+            "HEAD" => "HEAD",
+            "OPTIONS" => "OPTIONS",
+            "TRACE" => "TRACE",
+            "CONNECT" => "CONNECT",
+            _ => "_OTHER"
+        };
+    }
+
+    private static string SanitizeLogValue(string? value)
+    {
+        if (string.IsNullOrEmpty(value)) return string.Empty;
+
+        var needsSanitization = false;
+        for (var i = 0; i < value.Length; i++)
+        {
+            if (char.IsControl(value[i]))
+            {
+                needsSanitization = true;
+                break;
+            }
+        }
+
+        if (!needsSanitization) return value;
+
+        return string.Create(value.Length, value, static (span, src) =>
+        {
+            for (var i = 0; i < src.Length; i++)
+            {
+                span[i] = char.IsControl(src[i]) ? '_' : src[i];
+            }
+        });
     }
 }
 

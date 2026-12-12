@@ -49,6 +49,13 @@ public sealed class KyrolusApiKeyTransformProvider : ITransformProvider
             {
                 context.Errors.Add(new ArgumentException($"Route '{context.Route?.RouteId}' specifies an empty API key header name."));
             }
+
+            if (metadata.TryGetValue(KyrolusGatewayMetadataKeys.ApiKey.AllowQueryParameter, out var allowQuery) &&
+                !string.IsNullOrWhiteSpace(allowQuery) &&
+                !bool.TryParse(allowQuery, out _))
+            {
+                context.Errors.Add(new ArgumentException($"Route '{context.Route?.RouteId}' has invalid metadata '{KyrolusGatewayMetadataKeys.ApiKey.AllowQueryParameter}' value '{allowQuery}'. Expected 'true' or 'false'."));
+            }
         }
     }
 
@@ -77,8 +84,9 @@ public sealed class KyrolusApiKeyTransformProvider : ITransformProvider
             ? customHeader
             : DefaultHeaderName;
 
-        var allowQueryParameter = !metadata.TryGetValue(KyrolusGatewayMetadataKeys.ApiKey.AllowQueryParameter, out var allowQueryRaw) ||
-                                  !bool.TryParse(allowQueryRaw, out var parsedAllowQuery) ||
+        // Fail-closed by default: API keys in URL query strings are disabled unless explicitly opted in
+        var allowQueryParameter = metadata.TryGetValue(KyrolusGatewayMetadataKeys.ApiKey.AllowQueryParameter, out var allowQueryRaw) &&
+                                  bool.TryParse(allowQueryRaw, out var parsedAllowQuery) &&
                                   parsedAllowQuery;
 
         byte[][]? allowedKeyHashes = null;
@@ -100,26 +108,50 @@ public sealed class KyrolusApiKeyTransformProvider : ITransformProvider
 
             var request = transformContext.HttpContext.Request;
 
-            // 1. Extract API key from custom/default header
+            // 1. Extract API key from custom/default header (reject duplicate headers)
             string? providedKey = null;
             if (request.Headers.TryGetValue(headerName, out var headerValues) && headerValues.Count > 0)
             {
+                if (headerValues.Count > 1)
+                {
+                    await RejectWithUnauthorizedAsync(transformContext.HttpContext, InvalidKeyPayloadBytes).ConfigureAwait(false);
+                    return;
+                }
+
                 providedKey = headerValues[0];
             }
 
-            // 2. Fallback to query parameter (when allowed)
+            // 2. Fallback to query parameter (only when explicitly allowed; reject duplicate parameters)
             if (allowQueryParameter && string.IsNullOrWhiteSpace(providedKey))
             {
                 if (request.Query.TryGetValue(headerName, out var queryValues) && queryValues.Count > 0)
                 {
+                    if (queryValues.Count > 1)
+                    {
+                        await RejectWithUnauthorizedAsync(transformContext.HttpContext, InvalidKeyPayloadBytes).ConfigureAwait(false);
+                        return;
+                    }
+
                     providedKey = queryValues[0];
                 }
                 else if (request.Query.TryGetValue("apiKey", out var apiKeyValues) && apiKeyValues.Count > 0)
                 {
+                    if (apiKeyValues.Count > 1)
+                    {
+                        await RejectWithUnauthorizedAsync(transformContext.HttpContext, InvalidKeyPayloadBytes).ConfigureAwait(false);
+                        return;
+                    }
+
                     providedKey = apiKeyValues[0];
                 }
                 else if (request.Query.TryGetValue("api_key", out var apiKeySnakeValues) && apiKeySnakeValues.Count > 0)
                 {
+                    if (apiKeySnakeValues.Count > 1)
+                    {
+                        await RejectWithUnauthorizedAsync(transformContext.HttpContext, InvalidKeyPayloadBytes).ConfigureAwait(false);
+                        return;
+                    }
+
                     providedKey = apiKeySnakeValues[0];
                 }
             }
@@ -148,7 +180,7 @@ public sealed class KyrolusApiKeyTransformProvider : ITransformProvider
 
                 if (matched)
                 {
-                    transformContext.ProxyRequest.Headers.Remove(headerName);
+                    StripApiKeyCredentials(transformContext, headerName);
                     return; // Key is valid, allow request to proceed
                 }
             }
@@ -160,7 +192,7 @@ public sealed class KyrolusApiKeyTransformProvider : ITransformProvider
                 var isValid = await validator.ValidateAsync(providedKey, transformContext.HttpContext, transformContext.HttpContext.RequestAborted).ConfigureAwait(false);
                 if (isValid)
                 {
-                    transformContext.ProxyRequest.Headers.Remove(headerName);
+                    StripApiKeyCredentials(transformContext, headerName);
                     return; // Dynamic validator accepted key, allow request to proceed
                 }
             }
@@ -168,6 +200,17 @@ public sealed class KyrolusApiKeyTransformProvider : ITransformProvider
             // Neither static allowlist nor dynamic validator validated the key -> 401
             await RejectWithUnauthorizedAsync(transformContext.HttpContext, InvalidKeyPayloadBytes).ConfigureAwait(false);
         });
+    }
+
+    private static void StripApiKeyCredentials(RequestTransformContext transformContext, string headerName)
+    {
+        transformContext.ProxyRequest.Headers.Remove(headerName);
+        if (transformContext.Query?.Collection is not null)
+        {
+            transformContext.Query.Collection.Remove(headerName);
+            transformContext.Query.Collection.Remove("apiKey");
+            transformContext.Query.Collection.Remove("api_key");
+        }
     }
 
     private static async Task RejectWithUnauthorizedAsync(HttpContext httpContext, byte[] payload)

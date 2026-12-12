@@ -24,8 +24,10 @@ public sealed class KyrolusDynamicInMemoryRouteConfigProvider : IProxyConfigProv
     private readonly Dictionary<string, KyrolusGatewayCluster> _clusters = new(StringComparer.OrdinalIgnoreCase);
     // These sets track which routes and clusters were loaded from configuration sections, so that they can be removed if the configuration changes.
     private readonly HashSet<string> _configRouteIds = new(StringComparer.OrdinalIgnoreCase);
-    // These sets track which routes and clusters were loaded from configuration sections, so that they can be removed if the configuration changes.
     private readonly HashSet<string> _configClusterIds = new(StringComparer.OrdinalIgnoreCase);
+    // These sets track programmatic overrides so configuration hot-reloads never silently revert them.
+    private readonly HashSet<string> _programmaticRouteIds = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _programmaticClusterIds = new(StringComparer.OrdinalIgnoreCase);
 
     private CancellationTokenSource _changeTokenSource = new();
     private volatile KyrolusCustomProxyConfig _currentConfig;
@@ -36,7 +38,7 @@ public sealed class KyrolusDynamicInMemoryRouteConfigProvider : IProxyConfigProv
     /// </summary>
     public KyrolusDynamicInMemoryRouteConfigProvider()
     {
-        _currentConfig = BuildConfigSnapshot(new CancellationChangeToken(_changeTokenSource.Token));
+        _currentConfig = BuildConfigSnapshot(_routes, _clusters, new CancellationChangeToken(_changeTokenSource.Token));
     }
 
     /// <summary>
@@ -48,8 +50,16 @@ public sealed class KyrolusDynamicInMemoryRouteConfigProvider : IProxyConfigProv
         ArgumentNullException.ThrowIfNull(route);
         lock (_syncLock)
         {
-            _routes[route.RouteId] = route;
-            SignalChange();
+            var stagedRoutes = new Dictionary<string, KyrolusGatewayRoute>(_routes, StringComparer.OrdinalIgnoreCase)
+            {
+                [route.RouteId] = route
+            };
+            CommitChanges(stagedRoutes, _clusters, () =>
+            {
+                _routes[route.RouteId] = route;
+                _configRouteIds.Remove(route.RouteId);
+                _programmaticRouteIds.Add(route.RouteId);
+            });
         }
     }
 
@@ -68,11 +78,20 @@ public sealed class KyrolusDynamicInMemoryRouteConfigProvider : IProxyConfigProv
 
         lock (_syncLock)
         {
+            var stagedRoutes = new Dictionary<string, KyrolusGatewayRoute>(_routes, StringComparer.OrdinalIgnoreCase);
             foreach (var route in routeList)
             {
-                _routes[route.RouteId] = route;
+                stagedRoutes[route.RouteId] = route;
             }
-            SignalChange();
+            CommitChanges(stagedRoutes, _clusters, () =>
+            {
+                foreach (var route in routeList)
+                {
+                    _routes[route.RouteId] = route;
+                    _configRouteIds.Remove(route.RouteId);
+                    _programmaticRouteIds.Add(route.RouteId);
+                }
+            });
         }
     }
 
@@ -85,8 +104,16 @@ public sealed class KyrolusDynamicInMemoryRouteConfigProvider : IProxyConfigProv
         ArgumentNullException.ThrowIfNull(cluster);
         lock (_syncLock)
         {
-            _clusters[cluster.ClusterId] = cluster;
-            SignalChange();
+            var stagedClusters = new Dictionary<string, KyrolusGatewayCluster>(_clusters, StringComparer.OrdinalIgnoreCase)
+            {
+                [cluster.ClusterId] = cluster
+            };
+            CommitChanges(_routes, stagedClusters, () =>
+            {
+                _clusters[cluster.ClusterId] = cluster;
+                _configClusterIds.Remove(cluster.ClusterId);
+                _programmaticClusterIds.Add(cluster.ClusterId);
+            });
         }
     }
 
@@ -107,12 +134,27 @@ public sealed class KyrolusDynamicInMemoryRouteConfigProvider : IProxyConfigProv
         var (cluster, routes) = builder.Build();
         lock (_syncLock)
         {
-            _clusters[cluster.ClusterId] = cluster;
+            var stagedClusters = new Dictionary<string, KyrolusGatewayCluster>(_clusters, StringComparer.OrdinalIgnoreCase)
+            {
+                [cluster.ClusterId] = cluster
+            };
+            var stagedRoutes = new Dictionary<string, KyrolusGatewayRoute>(_routes, StringComparer.OrdinalIgnoreCase);
             foreach (var r in routes)
             {
-                _routes[r.RouteId] = r;
+                stagedRoutes[r.RouteId] = r;
             }
-            SignalChange();
+            CommitChanges(stagedRoutes, stagedClusters, () =>
+            {
+                _clusters[cluster.ClusterId] = cluster;
+                _configClusterIds.Remove(cluster.ClusterId);
+                _programmaticClusterIds.Add(cluster.ClusterId);
+                foreach (var r in routes)
+                {
+                    _routes[r.RouteId] = r;
+                    _configRouteIds.Remove(r.RouteId);
+                    _programmaticRouteIds.Add(r.RouteId);
+                }
+            });
         }
 
         return this;
@@ -133,11 +175,20 @@ public sealed class KyrolusDynamicInMemoryRouteConfigProvider : IProxyConfigProv
 
         lock (_syncLock)
         {
+            var stagedClusters = new Dictionary<string, KyrolusGatewayCluster>(_clusters, StringComparer.OrdinalIgnoreCase);
             foreach (var cluster in clusterList)
             {
-                _clusters[cluster.ClusterId] = cluster;
+                stagedClusters[cluster.ClusterId] = cluster;
             }
-            SignalChange();
+            CommitChanges(_routes, stagedClusters, () =>
+            {
+                foreach (var cluster in clusterList)
+                {
+                    _clusters[cluster.ClusterId] = cluster;
+                    _configClusterIds.Remove(cluster.ClusterId);
+                    _programmaticClusterIds.Add(cluster.ClusterId);
+                }
+            });
         }
     }
 
@@ -171,35 +222,69 @@ public sealed class KyrolusDynamicInMemoryRouteConfigProvider : IProxyConfigProv
             if (!clustersSection.Exists())
                 throw new InvalidOperationException($"Configuration section '{section.Path}:Clusters' is missing or empty. Cannot load clusters without a valid configuration.");
 
-            // Remove previous configuration-sourced items that may have been changed or removed
+            var stagedRoutes = new Dictionary<string, KyrolusGatewayRoute>(_routes, StringComparer.OrdinalIgnoreCase);
+            var stagedClusters = new Dictionary<string, KyrolusGatewayCluster>(_clusters, StringComparer.OrdinalIgnoreCase);
+            var newConfigRouteIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var newConfigClusterIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            // Remove previous configuration-sourced items only if not overridden programmatically
             foreach (var rId in _configRouteIds)
             {
-                _routes.Remove(rId);
+                if (!_programmaticRouteIds.Contains(rId))
+                {
+                    stagedRoutes.Remove(rId);
+                }
             }
-            _configRouteIds.Clear();
 
             foreach (var cId in _configClusterIds)
             {
-                _clusters.Remove(cId);
+                if (!_programmaticClusterIds.Contains(cId))
+                {
+                    stagedClusters.Remove(cId);
+                }
             }
-            _configClusterIds.Clear();
 
-            LoadCluster(clustersSection.GetChildren());
+            foreach (var clusterSec in clustersSection.GetChildren())
+            {
+                var cluster = ParseCluster(clusterSec);
+                if (!_programmaticClusterIds.Contains(cluster.ClusterId))
+                {
+                    stagedClusters[cluster.ClusterId] = cluster;
+                    newConfigClusterIds.Add(cluster.ClusterId);
+                }
+            }
 
             var routesSection = section.GetSection("Routes");
-            if (routesSection.Exists())
-            {
-                LoadRoutes(routesSection.GetChildren());
-            }
-            else
-            {
-                // Only load sibling children that are actual route sections (contain ClusterId or Match)
-                LoadRoutes(section.GetChildren().Where(s =>
+            var routeSections = routesSection.Exists()
+                ? routesSection.GetChildren()
+                : section.GetChildren().Where(s =>
                     !string.Equals(s.Key, "Clusters", StringComparison.OrdinalIgnoreCase) &&
-                    (s.GetSection("ClusterId").Exists() || s.GetSection("Match").Exists())));
+                    (s.GetSection("ClusterId").Exists() || s.GetSection("Match").Exists()));
+
+            foreach (var routeSec in routeSections)
+            {
+                var route = ParseRoute(routeSec);
+                if (!_programmaticRouteIds.Contains(route.RouteId))
+                {
+                    stagedRoutes[route.RouteId] = route;
+                    newConfigRouteIds.Add(route.RouteId);
+                }
             }
 
-            SignalChange();
+            CommitChanges(stagedRoutes, stagedClusters, () =>
+            {
+                _routes.Clear();
+                foreach (var kv in stagedRoutes) _routes[kv.Key] = kv.Value;
+
+                _clusters.Clear();
+                foreach (var kv in stagedClusters) _clusters[kv.Key] = kv.Value;
+
+                _configRouteIds.Clear();
+                foreach (var id in newConfigRouteIds) _configRouteIds.Add(id);
+
+                _configClusterIds.Clear();
+                foreach (var id in newConfigClusterIds) _configClusterIds.Add(id);
+            });
         }
     }
 
@@ -247,7 +332,7 @@ public sealed class KyrolusDynamicInMemoryRouteConfigProvider : IProxyConfigProv
         cancellationToken.ThrowIfCancellationRequested();
         lock (_syncLock)
         {
-            SignalChange();
+            CommitChanges(_routes, _clusters, static () => { });
         }
         return Task.CompletedTask;
     }
@@ -262,10 +347,16 @@ public sealed class KyrolusDynamicInMemoryRouteConfigProvider : IProxyConfigProv
         ArgumentException.ThrowIfNullOrWhiteSpace(routeId);
         lock (_syncLock)
         {
-            if (_routes.Remove(routeId))
+            if (_routes.ContainsKey(routeId))
             {
-                _configRouteIds.Remove(routeId);
-                SignalChange();
+                var stagedRoutes = new Dictionary<string, KyrolusGatewayRoute>(_routes, StringComparer.OrdinalIgnoreCase);
+                stagedRoutes.Remove(routeId);
+                CommitChanges(stagedRoutes, _clusters, () =>
+                {
+                    _routes.Remove(routeId);
+                    _configRouteIds.Remove(routeId);
+                    _programmaticRouteIds.Remove(routeId);
+                });
                 return true;
             }
             return false;
@@ -282,21 +373,33 @@ public sealed class KyrolusDynamicInMemoryRouteConfigProvider : IProxyConfigProv
         ArgumentException.ThrowIfNullOrWhiteSpace(clusterId);
         lock (_syncLock)
         {
-            if (_clusters.Remove(clusterId))
+            if (_clusters.ContainsKey(clusterId))
             {
-                _configClusterIds.Remove(clusterId);
-                var orphanedRoutes = _routes.Values
+                var stagedClusters = new Dictionary<string, KyrolusGatewayCluster>(_clusters, StringComparer.OrdinalIgnoreCase);
+                stagedClusters.Remove(clusterId);
+                var stagedRoutes = new Dictionary<string, KyrolusGatewayRoute>(_routes, StringComparer.OrdinalIgnoreCase);
+                var orphanedRoutes = stagedRoutes.Values
                     .Where(r => string.Equals(r.ClusterId, clusterId, StringComparison.OrdinalIgnoreCase))
                     .Select(r => r.RouteId)
                     .ToList();
 
                 foreach (var rId in orphanedRoutes)
                 {
-                    _routes.Remove(rId);
-                    _configRouteIds.Remove(rId);
+                    stagedRoutes.Remove(rId);
                 }
 
-                SignalChange();
+                CommitChanges(stagedRoutes, stagedClusters, () =>
+                {
+                    _clusters.Remove(clusterId);
+                    _configClusterIds.Remove(clusterId);
+                    _programmaticClusterIds.Remove(clusterId);
+                    foreach (var rId in orphanedRoutes)
+                    {
+                        _routes.Remove(rId);
+                        _configRouteIds.Remove(rId);
+                        _programmaticRouteIds.Remove(rId);
+                    }
+                });
                 return true;
             }
             return false;
@@ -317,14 +420,23 @@ public sealed class KyrolusDynamicInMemoryRouteConfigProvider : IProxyConfigProv
         {
             if (_clusters.TryGetValue(clusterId, out var existingCluster))
             {
-                if (existingCluster.Destinations.ContainsKey(destinationId))
+                if (existingCluster.Destinations.Keys.Any(k => string.Equals(k, destinationId, StringComparison.OrdinalIgnoreCase)))
                 {
                     var updatedDestinations = existingCluster.Destinations
                         .Where(kv => !string.Equals(kv.Key, destinationId, StringComparison.OrdinalIgnoreCase))
                         .ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.OrdinalIgnoreCase);
 
-                    _clusters[clusterId] = existingCluster with { Destinations = updatedDestinations };
-                    SignalChange();
+                    var updatedCluster = existingCluster with { Destinations = updatedDestinations };
+                    var stagedClusters = new Dictionary<string, KyrolusGatewayCluster>(_clusters, StringComparer.OrdinalIgnoreCase)
+                    {
+                        [clusterId] = updatedCluster
+                    };
+                    CommitChanges(_routes, stagedClusters, () =>
+                    {
+                        _clusters[clusterId] = updatedCluster;
+                        _configClusterIds.Remove(clusterId);
+                        _programmaticClusterIds.Add(clusterId);
+                    });
                     return true;
                 }
             }
@@ -339,11 +451,18 @@ public sealed class KyrolusDynamicInMemoryRouteConfigProvider : IProxyConfigProv
     {
         lock (_syncLock)
         {
-            _routes.Clear();
-            _clusters.Clear();
-            _configRouteIds.Clear();
-            _configClusterIds.Clear();
-            SignalChange();
+            CommitChanges(
+                new Dictionary<string, KyrolusGatewayRoute>(StringComparer.OrdinalIgnoreCase),
+                new Dictionary<string, KyrolusGatewayCluster>(StringComparer.OrdinalIgnoreCase),
+                () =>
+                {
+                    _routes.Clear();
+                    _clusters.Clear();
+                    _configRouteIds.Clear();
+                    _configClusterIds.Clear();
+                    _programmaticRouteIds.Clear();
+                    _programmaticClusterIds.Clear();
+                });
         }
     }
 
@@ -408,20 +527,40 @@ public sealed class KyrolusDynamicInMemoryRouteConfigProvider : IProxyConfigProv
         return Task.CompletedTask;
     }
 
-    private void SignalChange()
+    private void CommitChanges(
+        IReadOnlyDictionary<string, KyrolusGatewayRoute> stagedRoutes,
+        IReadOnlyDictionary<string, KyrolusGatewayCluster> stagedClusters,
+        Action applyInMemoryState)
     {
-        var oldCts = _changeTokenSource;
         var newCts = new CancellationTokenSource();
+        KyrolusCustomProxyConfig newConfig;
+        try
+        {
+            // Build and validate snapshot completely before mutating state or swapping CTS
+            newConfig = BuildConfigSnapshot(stagedRoutes, stagedClusters, new CancellationChangeToken(newCts.Token));
+        }
+        catch
+        {
+            newCts.Dispose();
+            throw;
+        }
+
+        applyInMemoryState();
+
+        var oldCts = _changeTokenSource;
         _changeTokenSource = newCts;
-        _currentConfig = BuildConfigSnapshot(new CancellationChangeToken(newCts.Token));
+        _currentConfig = newConfig;
         oldCts.Cancel();
         oldCts.Dispose();
     }
 
-    private KyrolusCustomProxyConfig BuildConfigSnapshot(IChangeToken changeToken)
+    private static KyrolusCustomProxyConfig BuildConfigSnapshot(
+        IReadOnlyDictionary<string, KyrolusGatewayRoute> routes,
+        IReadOnlyDictionary<string, KyrolusGatewayCluster> clusters,
+        IChangeToken changeToken)
     {
-        var yarpRoutes = _routes.Values.Select(MapRoute).ToList();
-        var yarpClusters = _clusters.Values.Select(MapCluster).ToList();
+        var yarpRoutes = routes.Values.Select(MapRoute).ToList();
+        var yarpClusters = clusters.Values.Select(MapCluster).ToList();
         return new KyrolusCustomProxyConfig(yarpRoutes, yarpClusters, changeToken);
     }
 
@@ -627,16 +766,6 @@ public sealed class KyrolusDynamicInMemoryRouteConfigProvider : IProxyConfigProv
         };
     }
 
-    private void LoadCluster(IEnumerable<IConfigurationSection> configurationSections)
-    {
-        foreach (var clusterSec in configurationSections)
-        {
-            var cluster = ParseCluster(clusterSec);
-            _clusters[cluster.ClusterId] = cluster;
-            _configClusterIds.Add(cluster.ClusterId);
-        }
-    }
-
     private static KyrolusGatewayCluster ParseCluster(IConfigurationSection clusterSec)
     {
         var clusterId = clusterSec.Key;
@@ -736,7 +865,7 @@ public sealed class KyrolusDynamicInMemoryRouteConfigProvider : IProxyConfigProv
                 Path = cookieSec["Path"] ?? "/",
                 Domain = cookieSec["Domain"],
                 HttpOnly = !bool.TryParse(cookieSec["HttpOnly"], out var ho) || ho,
-                SecurePolicy = cookieSec["SecurePolicy"] ?? "SameAsRequest",
+                SecurePolicy = cookieSec["SecurePolicy"] ?? "Always",
                 SameSite = cookieSec["SameSite"] ?? "Lax",
                 Expiration = TimeSpan.TryParse(cookieSec["Expiration"], CultureInfo.InvariantCulture, out var exp) ? exp : null,
                 MaxAge = TimeSpan.TryParse(cookieSec["MaxAge"], CultureInfo.InvariantCulture, out var ma) ? ma : null,
@@ -838,11 +967,11 @@ public sealed class KyrolusDynamicInMemoryRouteConfigProvider : IProxyConfigProv
 
     private static CookieSecurePolicy ParseCookieSecurePolicy(string? value)
     {
-        if (string.Equals(value, "Always", StringComparison.OrdinalIgnoreCase))
-            return CookieSecurePolicy.Always;
+        if (string.Equals(value, "SameAsRequest", StringComparison.OrdinalIgnoreCase))
+            return CookieSecurePolicy.SameAsRequest;
         if (string.Equals(value, "None", StringComparison.OrdinalIgnoreCase))
             return CookieSecurePolicy.None;
-        return CookieSecurePolicy.SameAsRequest;
+        return CookieSecurePolicy.Always;
     }
 
     private static SameSiteMode ParseSameSiteMode(string? value)
@@ -878,16 +1007,6 @@ public sealed class KyrolusDynamicInMemoryRouteConfigProvider : IProxyConfigProv
         if (string.Equals(mode, "NotContains", StringComparison.OrdinalIgnoreCase))
             return QueryParameterMatchMode.NotContains;
         return QueryParameterMatchMode.Exact;
-    }
-
-    private void LoadRoutes(IEnumerable<IConfigurationSection> routesSection)
-    {
-        foreach (var routeSec in routesSection)
-        {
-            var route = ParseRoute(routeSec);
-            _routes[route.RouteId] = route;
-            _configRouteIds.Add(route.RouteId);
-        }
     }
 
     private static KyrolusGatewayRoute ParseRoute(IConfigurationSection routeSec)

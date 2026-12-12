@@ -387,7 +387,7 @@ public sealed class KyrolusRouteBuilder
     /// Explicitly disables CORS processing on this route.
     /// </summary>
     public KyrolusRouteBuilder WithDisabledCors()
-        => WithCors(KyrolusCorsPolicy.Disable);
+        => WithCors(KyrolusCorsPolicy.Disable, autoAllowPreflight: false);
 
     /// <summary>
     /// Enforces an ASP.NET Core rate limiter policy on this route at the gateway perimeter.
@@ -1018,7 +1018,7 @@ public sealed class KyrolusRouteBuilder
     /// Caches successful upstream responses in memory to dramatically decrease latency and downstream load.
     /// </summary>
     /// <param name="durationSeconds">The cache Time-To-Live (TTL) duration in seconds. Defaults to 60.</param>
-    /// <param name="varyByHeaders">Optional HTTP request headers to vary the cache entry by (e.g., <c>"Accept-Language"</c>, <c>"X-Tenant-ID"</c>).</param>
+    /// <param name="varyByHeaders">Optional non-sensitive HTTP request headers to vary the cache entry by (e.g., <c>"Accept-Language"</c>, <c>"Accept-Encoding"</c>). Do not use client-spoofable identity or tenant headers.</param>
     /// <param name="varyByQueryKeys">Optional query string parameter keys to vary the cache entry by.</param>
     /// <returns>The builder instance for fluent chaining.</returns>
     public KyrolusRouteBuilder WithEdgeCache(int durationSeconds = 60, string[]? varyByHeaders = null, string[]? varyByQueryKeys = null)
@@ -1088,7 +1088,11 @@ public sealed class KyrolusRouteBuilder
     /// </summary>
     public KyrolusGatewayRoute Build()
     {
-        if (_corsPolicy is not null && _autoAllowPreflight && _methods.Count > 0 && !_methods.Contains(KyrolusHttpMethod.Options))
+        if (_corsPolicy is not null &&
+            _corsPolicy != KyrolusCorsPolicy.Disable &&
+            _autoAllowPreflight &&
+            _methods.Count > 0 &&
+            !_methods.Contains(KyrolusHttpMethod.Options))
         {
             _methods.Add(KyrolusHttpMethod.Options);
         }

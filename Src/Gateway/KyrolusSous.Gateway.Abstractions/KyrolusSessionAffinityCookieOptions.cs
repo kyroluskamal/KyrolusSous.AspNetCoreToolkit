@@ -24,9 +24,9 @@ public sealed record KyrolusSessionAffinityCookieOptions
 
     /// <summary>
     /// Gets or sets the cookie transmission security policy (<c>"Always"</c>, <c>"SameAsRequest"</c>, <c>"None"</c>).
-    /// Defaults to <c>"SameAsRequest"</c> to defend against man-in-the-middle sniffing over unencrypted connections.
+    /// Defaults to <c>"Always"</c> to defend against man-in-the-middle sniffing over unencrypted connections.
     /// </summary>
-    public string? SecurePolicy { get; init; } = "SameAsRequest";
+    public string? SecurePolicy { get; init; } = "Always";
 
     /// <summary>
     /// Gets or sets the SameSite behavior (<c>"Lax"</c>, <c>"Strict"</c>, <c>"None"</c>).
