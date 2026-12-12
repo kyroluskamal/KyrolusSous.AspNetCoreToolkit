@@ -11,17 +11,28 @@ public sealed class KyrolusFileStorageOptions
 
 public sealed class KyrolusFileStorageProvider : IKyrolusStorageProvider, IKyrolusMultipartStorageProvider
 {
+    private static readonly StringComparison PathComparison =
+        OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+
     private readonly string _rootPath;
+    private readonly string _rootPathWithSeparator;
+    private readonly string _multipartRootPath;
+    private readonly string _multipartRootWithSeparator;
 
     public KyrolusFileStorageProvider(IOptions<KyrolusFileStorageOptions> options)
+        : this(options?.Value?.RootPath ?? Path.Combine(AppContext.BaseDirectory, "KyrolusStorage"))
     {
-        _rootPath = options?.Value?.RootPath ?? Path.Combine(AppContext.BaseDirectory, "KyrolusStorage");
-        Directory.CreateDirectory(_rootPath);
     }
 
     public KyrolusFileStorageProvider(string rootPath)
     {
-        _rootPath = string.IsNullOrWhiteSpace(rootPath) ? Path.Combine(AppContext.BaseDirectory, "KyrolusStorage") : rootPath;
+        var rawRoot = string.IsNullOrWhiteSpace(rootPath) ? Path.Combine(AppContext.BaseDirectory, "KyrolusStorage") : rootPath;
+        _rootPath = Path.GetFullPath(rawRoot);
+        _rootPathWithSeparator = EnsureTrailingSeparator(_rootPath);
+        _multipartRootPath = Path.GetFullPath(Path.Combine(_rootPath, ".multipart"));
+        _multipartRootWithSeparator = EnsureTrailingSeparator(_multipartRootPath);
         Directory.CreateDirectory(_rootPath);
     }
 
@@ -36,10 +47,7 @@ public sealed class KyrolusFileStorageProvider : IKyrolusStorageProvider, IKyrol
         ArgumentException.ThrowIfNullOrWhiteSpace(blobName);
         ArgumentNullException.ThrowIfNull(contentStream);
 
-        var containerDir = Path.Combine(_rootPath, SanitizePath(containerName));
-        Directory.CreateDirectory(containerDir);
-
-        var filePath = Path.Combine(containerDir, SanitizePath(blobName));
+        var filePath = GetFilePath(containerName, blobName);
         var dirName = Path.GetDirectoryName(filePath);
         if (!string.IsNullOrEmpty(dirName))
         {
@@ -80,27 +88,35 @@ public sealed class KyrolusFileStorageProvider : IKyrolusStorageProvider, IKyrol
 
     public async Task<Stream> DownloadRangeAsync(string containerName, string blobName, long offset, long length, CancellationToken cancellationToken = default)
     {
+        ArgumentOutOfRangeException.ThrowIfNegative(offset);
+        ArgumentOutOfRangeException.ThrowIfNegative(length);
+
         var filePath = GetFilePath(containerName, blobName);
         if (!File.Exists(filePath))
         {
             throw new FileNotFoundException($"Blob '{blobName}' does not exist in container '{containerName}'.", filePath);
         }
 
-        var memoryStream = new MemoryStream((int)length);
+        var fileInfo = new FileInfo(filePath);
+        var effectiveLength = offset >= fileInfo.Length ? 0L : Math.Min(length, fileInfo.Length - offset);
+        var memoryStream = new MemoryStream((int)Math.Min(effectiveLength, int.MaxValue));
         using (var fileStream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, useAsync: true))
         {
-            fileStream.Seek(offset, SeekOrigin.Begin);
-            var buffer = new byte[Math.Min(81920, length)];
-            long bytesRemaining = length;
-
-            while (bytesRemaining > 0)
+            if (effectiveLength > 0)
             {
-                var bytesToRead = (int)Math.Min(buffer.Length, bytesRemaining);
-                var read = await fileStream.ReadAsync(buffer.AsMemory(0, bytesToRead), cancellationToken).ConfigureAwait(false);
-                if (read == 0) break;
+                fileStream.Seek(offset, SeekOrigin.Begin);
+                var buffer = new byte[Math.Min(81920, effectiveLength)];
+                long bytesRemaining = effectiveLength;
 
-                await memoryStream.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
-                bytesRemaining -= read;
+                while (bytesRemaining > 0)
+                {
+                    var bytesToRead = (int)Math.Min(buffer.Length, bytesRemaining);
+                    var read = await fileStream.ReadAsync(buffer.AsMemory(0, bytesToRead), cancellationToken).ConfigureAwait(false);
+                    if (read == 0) break;
+
+                    await memoryStream.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
+                    bytesRemaining -= read;
+                }
             }
         }
 
@@ -155,7 +171,7 @@ public sealed class KyrolusFileStorageProvider : IKyrolusStorageProvider, IKyrol
 
     public Task<IReadOnlyList<KyrolusBlobProperties>> ListBlobsAsync(string containerName, string? prefix = null, CancellationToken cancellationToken = default)
     {
-        var containerDir = Path.Combine(_rootPath, SanitizePath(containerName));
+        var containerDir = GetContainerPath(containerName);
         if (!Directory.Exists(containerDir))
         {
             return Task.FromResult<IReadOnlyList<KyrolusBlobProperties>>([]);
@@ -225,11 +241,11 @@ public sealed class KyrolusFileStorageProvider : IKyrolusStorageProvider, IKyrol
 
     public Task<KyrolusMultipartUploadSession> InitiateMultipartUploadAsync(string containerName, string blobName, KyrolusBlobDescriptor? descriptor = null, CancellationToken cancellationToken = default)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(containerName);
-        ArgumentException.ThrowIfNullOrWhiteSpace(blobName);
+        // Validate container and blob names up front to prevent traversal on completion.
+        _ = GetFilePath(containerName, blobName);
 
         var uploadId = Guid.NewGuid().ToString("N");
-        var partsDir = Path.Combine(_rootPath, ".multipart", uploadId);
+        var partsDir = GetMultipartDirectoryPath(uploadId);
         Directory.CreateDirectory(partsDir);
 
         return Task.FromResult(new KyrolusMultipartUploadSession
@@ -243,9 +259,10 @@ public sealed class KyrolusFileStorageProvider : IKyrolusStorageProvider, IKyrol
     public async Task<KyrolusMultipartPartInfo> UploadPartAsync(KyrolusMultipartUploadSession session, int partNumber, Stream partStream, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(session);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(partNumber);
         ArgumentNullException.ThrowIfNull(partStream);
 
-        var partsDir = Path.Combine(_rootPath, ".multipart", session.UploadId);
+        var partsDir = GetMultipartDirectoryPath(session.UploadId);
         Directory.CreateDirectory(partsDir);
 
         var partPath = Path.Combine(partsDir, $"part_{partNumber:D6}.dat");
@@ -266,11 +283,10 @@ public sealed class KyrolusFileStorageProvider : IKyrolusStorageProvider, IKyrol
     public async Task<KyrolusBlobProperties> CompleteMultipartUploadAsync(KyrolusMultipartUploadSession session, IEnumerable<KyrolusMultipartPartInfo> parts, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(session);
+        ArgumentNullException.ThrowIfNull(parts);
         var sortedParts = parts.OrderBy(p => p.PartNumber).ToList();
 
-        var containerDir = Path.Combine(_rootPath, SanitizePath(session.ContainerName));
-        Directory.CreateDirectory(containerDir);
-        var finalPath = Path.Combine(containerDir, SanitizePath(session.BlobName));
+        var finalPath = GetFilePath(session.ContainerName, session.BlobName);
 
         var dirName = Path.GetDirectoryName(finalPath);
         if (!string.IsNullOrEmpty(dirName))
@@ -279,12 +295,13 @@ public sealed class KyrolusFileStorageProvider : IKyrolusStorageProvider, IKyrol
         }
 
         var tempPath = finalPath + ".tmp." + Guid.NewGuid().ToString("N");
-        var partsDir = Path.Combine(_rootPath, ".multipart", session.UploadId);
+        var partsDir = GetMultipartDirectoryPath(session.UploadId);
 
         using (var finalFs = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true))
         {
             foreach (var part in sortedParts)
             {
+                ArgumentOutOfRangeException.ThrowIfNegativeOrZero(part.PartNumber);
                 var partPath = Path.Combine(partsDir, $"part_{part.PartNumber:D6}.dat");
                 if (File.Exists(partPath))
                 {
@@ -315,7 +332,7 @@ public sealed class KyrolusFileStorageProvider : IKyrolusStorageProvider, IKyrol
     public Task<bool> AbortMultipartUploadAsync(KyrolusMultipartUploadSession session, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(session);
-        var partsDir = Path.Combine(_rootPath, ".multipart", session.UploadId);
+        var partsDir = GetMultipartDirectoryPath(session.UploadId);
         if (Directory.Exists(partsDir))
         {
             Directory.Delete(partsDir, recursive: true);
@@ -324,15 +341,77 @@ public sealed class KyrolusFileStorageProvider : IKyrolusStorageProvider, IKyrol
         return Task.FromResult(false);
     }
 
-    private string GetFilePath(string containerName, string blobName)
+    private string GetContainerPath(string containerName)
     {
-        return Path.Combine(_rootPath, SanitizePath(containerName), SanitizePath(blobName));
+        ArgumentException.ThrowIfNullOrWhiteSpace(containerName);
+        if (containerName.Contains('\0') ||
+            containerName.Contains(':') ||
+            containerName.Contains('/') ||
+            containerName.Contains('\\') ||
+            containerName is "." or ".." ||
+            string.Equals(containerName, ".multipart", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ArgumentException($"Invalid container name '{containerName}'.", nameof(containerName));
+        }
+
+        var fullContainerPath = Path.GetFullPath(Path.Combine(_rootPath, containerName));
+        if (!fullContainerPath.StartsWith(_rootPathWithSeparator, PathComparison))
+        {
+            throw new ArgumentException($"Container name '{containerName}' resolves outside storage root.", nameof(containerName));
+        }
+
+        return fullContainerPath;
     }
 
-    private static string SanitizePath(string name)
+    private string GetFilePath(string containerName, string blobName)
     {
-        return name.TrimStart('/', '\\').Replace("..", "");
+        ArgumentException.ThrowIfNullOrWhiteSpace(blobName);
+        if (blobName.Contains('\0') || blobName.Contains(':') || Path.IsPathRooted(blobName))
+        {
+            throw new ArgumentException($"Invalid blob name '{blobName}'.", nameof(blobName));
+        }
+
+        var segments = blobName.Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries);
+        if (segments.Length == 0 || segments.Any(static s => s is "." or ".." || s.Contains("..", StringComparison.Ordinal) || s.EndsWith('.')))
+        {
+            throw new ArgumentException($"Blob name '{blobName}' contains invalid path traversal segments.", nameof(blobName));
+        }
+
+        var containerDir = GetContainerPath(containerName);
+        var containerDirWithSeparator = EnsureTrailingSeparator(containerDir);
+        var relativePath = Path.Combine(segments);
+        var fullPath = Path.GetFullPath(Path.Combine(containerDir, relativePath));
+
+        if (!fullPath.StartsWith(containerDirWithSeparator, PathComparison))
+        {
+            throw new ArgumentException($"Blob name '{blobName}' resolves outside container root.", nameof(blobName));
+        }
+
+        return fullPath;
     }
+
+    private string GetMultipartDirectoryPath(string uploadId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(uploadId);
+        foreach (var ch in uploadId)
+        {
+            if (!char.IsLetterOrDigit(ch) && ch is not '-' and not '_')
+            {
+                throw new ArgumentException($"Invalid multipart upload ID '{uploadId}'.", nameof(uploadId));
+            }
+        }
+
+        var fullPath = Path.GetFullPath(Path.Combine(_multipartRootPath, uploadId));
+        if (!fullPath.StartsWith(_multipartRootWithSeparator, PathComparison))
+        {
+            throw new ArgumentException($"Upload ID '{uploadId}' resolves outside multipart directory.", nameof(uploadId));
+        }
+
+        return fullPath;
+    }
+
+    private static string EnsureTrailingSeparator(string path)
+        => Path.EndsInDirectorySeparator(path) ? path : path + Path.DirectorySeparatorChar;
 
     private static string GetMimeType(string filename)
     {

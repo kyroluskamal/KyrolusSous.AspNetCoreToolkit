@@ -10,8 +10,8 @@ namespace KyrolusSous.Notifications.Smtp;
 public sealed class KyrolusSmtpOptions
 {
     public string Host { get; set; } = "localhost";
-    public int Port { get; set; } = 25;
-    public bool EnableSsl { get; set; } = false;
+    public int Port { get; set; } = 587;
+    public bool EnableSsl { get; set; } = true;
     public string? UserName { get; set; }
     public string? Password { get; set; }
     public string DefaultFrom { get; set; } = "noreply@kyrolus.local";

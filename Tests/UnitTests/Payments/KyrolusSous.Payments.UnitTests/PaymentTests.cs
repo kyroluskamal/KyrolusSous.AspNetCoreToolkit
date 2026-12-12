@@ -137,6 +137,25 @@ public sealed class PaymentTests
         parsed.EventType.ShouldBe("payment_intent.succeeded");
         parsed.TransactionId.ShouldBe("pi_987654");
         parsed.PaymentStatus.ShouldBe(KyrolusPaymentStatus.Succeeded);
+
+        // Valid recent signature passes
+        var nowTs = DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString();
+        using var hmac = new System.Security.Cryptography.HMACSHA256(System.Text.Encoding.UTF8.GetBytes("whsec_test"));
+        var validSig = Convert.ToHexStringLower(hmac.ComputeHash(System.Text.Encoding.UTF8.GetBytes($"{nowTs}.{samplePayload}")));
+        (await handler.ValidateSignatureAsync(samplePayload, new Dictionary<string, string> { ["Stripe-Signature"] = $"t={nowTs},v1={validSig}" })).ShouldBeTrue();
+
+        // Tampered payload fails
+        (await handler.ValidateSignatureAsync(samplePayload + " ", new Dictionary<string, string> { ["Stripe-Signature"] = $"t={nowTs},v1={validSig}" })).ShouldBeFalse();
+
+        // Expired timestamp (replay outside 5m tolerance) fails
+        var staleTs = DateTimeOffset.UtcNow.AddMinutes(-10).ToUnixTimeSeconds().ToString();
+        var staleSig = Convert.ToHexStringLower(hmac.ComputeHash(System.Text.Encoding.UTF8.GetBytes($"{staleTs}.{samplePayload}")));
+        (await handler.ValidateSignatureAsync(samplePayload, new Dictionary<string, string> { ["Stripe-Signature"] = $"t={staleTs},v1={staleSig}" })).ShouldBeFalse();
+
+        // Fail-closed when WebhookSecret is not configured
+        var unconfiguredHandler = new KyrolusStripeWebhookHandler(
+            Microsoft.Extensions.Options.Options.Create(new KyrolusStripeOptions { ApiKey = "sk_test_123", WebhookSecret = null }));
+        (await unconfiguredHandler.ValidateSignatureAsync(samplePayload, new Dictionary<string, string>())).ShouldBeFalse();
     }
 
     [Fact(DisplayName = "Fawry Webhook Handler Parses Payment Notifications Accurately")]

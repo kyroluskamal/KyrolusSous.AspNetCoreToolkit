@@ -186,4 +186,35 @@ public sealed class StorageTests : IDisposable
         var partialText = await reader.ReadToEndAsync();
         partialText.ShouldBe("ABCDEF");
     }
+
+    [Theory(DisplayName = "File Storage Rejects Path Traversal In Container And Blob Names")]
+    [InlineData("documents", "../outside.txt")]
+    [InlineData("documents", "....//outside.txt")]
+    [InlineData("documents", "sub/../../outside.txt")]
+    [InlineData("documents", "/etc/passwd")]
+    [InlineData("../escape", "file.txt")]
+    [InlineData(".multipart", "file.txt")]
+    public async Task FileStorage_RejectsPathTraversal(string container, string blob)
+    {
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes("bad"));
+        await Should.ThrowAsync<ArgumentException>(() => _provider.UploadAsync(container, blob, stream));
+        await Should.ThrowAsync<ArgumentException>(() => _provider.ExistsAsync(container, blob));
+        await Should.ThrowAsync<ArgumentException>(() => _provider.DeleteAsync(container, blob));
+    }
+
+    [Fact(DisplayName = "File Storage Rejects Path Traversal In Multipart UploadId")]
+    public async Task FileStorage_RejectsUnsafeMultipartUploadId()
+    {
+        var multipartProvider = (IKyrolusMultipartStorageProvider)_provider;
+        var maliciousSession = new KyrolusMultipartUploadSession
+        {
+            UploadId = "../../outside",
+            ContainerName = "bigfiles",
+            BlobName = "video.mp4"
+        };
+
+        using var partStream = new MemoryStream(Encoding.UTF8.GetBytes("chunk"));
+        await Should.ThrowAsync<ArgumentException>(() => multipartProvider.UploadPartAsync(maliciousSession, 1, partStream));
+        await Should.ThrowAsync<ArgumentException>(() => multipartProvider.AbortMultipartUploadAsync(maliciousSession));
+    }
 }

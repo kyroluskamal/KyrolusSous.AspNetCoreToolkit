@@ -35,6 +35,30 @@ public sealed class DynamicQueryTests
         sortedByTitleAsc[2].Title.ShouldBe("C");
     }
 
+    [Fact(DisplayName = "DynamicQueryExtensions: Sort cache stays bounded under arbitrary expressions")]
+    public void ApplyDynamicSort_BoundsSortCache()
+    {
+        var items = new List<Item>
+        {
+            new() { Id = 1, Title = "B", Price = 20m },
+            new() { Id = 2, Title = "A", Price = 30m }
+        }.AsQueryable();
+
+        for (var i = 0; i < 1500; i++)
+        {
+            _ = items.ApplyDynamicSort($"NonExistentProp_{i} desc").ToList();
+            _ = items.ApplyDynamicSort($"Price desc, NonExistentProp_{i} asc").ToList();
+        }
+
+        var cacheField = typeof(KyrolusDynamicQueryExtensions).GetField(
+            "_sortCache",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+        cacheField.ShouldNotBeNull();
+        var cache = cacheField.GetValue(null) as System.Collections.ICollection;
+        cache.ShouldNotBeNull();
+        cache.Count.ShouldBeLessThanOrEqualTo(1024);
+    }
+
     [Fact(DisplayName = "DynamicQueryExtensions: Applies dynamic binary filter correctly")]
     public void ApplyDynamicFilter_FiltersByPredicate()
     {

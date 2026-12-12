@@ -83,4 +83,12 @@ public sealed class NotificationsTests
         unreadAfter.Count.ShouldBe(1);
         unreadAfter[0].Id.ShouldBe(notif2.Id);
     }
+
+    [Fact(DisplayName = "SMTP Options Default To Encrypted Submission Port")]
+    public void SmtpOptions_DefaultToEncryptedSubmissionPort()
+    {
+        var options = new KyrolusSous.Notifications.Smtp.KyrolusSmtpOptions();
+        options.EnableSsl.ShouldBeTrue();
+        options.Port.ShouldBe(587);
+    }
 }

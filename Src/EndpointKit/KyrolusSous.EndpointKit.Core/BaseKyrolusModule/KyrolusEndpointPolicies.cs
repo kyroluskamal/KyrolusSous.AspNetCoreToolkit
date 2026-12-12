@@ -1,3 +1,7 @@
+using System.Security.Claims;
+using System.Security.Cryptography;
+using System.Text;
+
 namespace KyrolusSous.EndpointKit.Core.BaseKyrolusModule;
 
 public sealed record KyrolusIdempotencyOptions(
@@ -86,7 +90,7 @@ internal sealed class KyrolusIdempotencyEndpointFilter : IEndpointFilter
             return await next(context).ConfigureAwait(false);
         }
 
-        var cacheKey = $"{request.Method}:{request.Path}{request.QueryString}:{headerValue}";
+        var cacheKey = BuildCacheKey(context.HttpContext, headerValue);
         var cached = await store.GetAsync(cacheKey, context.HttpContext.RequestAborted).ConfigureAwait(false);
         if (cached is not null)
         {
@@ -109,5 +113,42 @@ internal sealed class KyrolusIdempotencyEndpointFilter : IEndpointFilter
         }
 
         return result;
+    }
+
+    internal static string BuildCacheKey(HttpContext httpContext, string headerValue)
+    {
+        var request = httpContext.Request;
+        var user = httpContext.User;
+
+        string principalScope;
+        if (user?.Identity is { IsAuthenticated: true })
+        {
+            var tenantId = user.FindFirst("tenant_id")?.Value
+                ?? user.FindFirst("tenant")?.Value
+                ?? string.Empty;
+            var userId = user.FindFirst(ClaimTypes.NameIdentifier)?.Value
+                ?? user.FindFirst("sub")?.Value
+                ?? user.Identity.Name
+                ?? "authenticated";
+            principalScope = $"auth|{tenantId.Length}:{tenantId}|{userId.Length}:{userId}";
+        }
+        else
+        {
+            var remoteIp = httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+            principalScope = $"anon|{remoteIp.Length}:{remoteIp}";
+        }
+
+        var method = request.Method ?? string.Empty;
+        var path = request.Path.Value ?? string.Empty;
+        var query = request.QueryString.Value ?? string.Empty;
+        var canonical =
+            $"{principalScope.Length}:{principalScope}|" +
+            $"{method.Length}:{method}|" +
+            $"{path.Length}:{path}|" +
+            $"{query.Length}:{query}|" +
+            $"{headerValue.Length}:{headerValue}";
+
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(canonical));
+        return $"idempotency:{Convert.ToHexStringLower(hash)}";
     }
 }

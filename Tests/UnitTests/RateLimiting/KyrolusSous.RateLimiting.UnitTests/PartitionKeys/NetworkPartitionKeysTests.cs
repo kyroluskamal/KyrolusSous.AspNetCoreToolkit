@@ -18,18 +18,24 @@ public sealed class NetworkPartitionKeysTests
 
         KyrolusRateLimitPartitionKeys.GetClientIpKey(context).ShouldBe("198.51.100.42");
 
-        // Forwarded header without trusted proxy validation
+        // Forwarded header without trusted proxy validation fails closed to RemoteIpAddress
         context.Request.Headers["CF-Connecting-IP"] = "203.0.113.195";
-        KyrolusRateLimitPartitionKeys.GetClientIpKey(context, "CF-Connecting-IP").ShouldBe("203.0.113.195");
+        KyrolusRateLimitPartitionKeys.GetClientIpKey(context, "CF-Connecting-IP").ShouldBe("198.51.100.42");
 
-        // Forwarded header with multiple comma-separated IPs (e.g. X-Forwarded-For)
+        // Forwarded header with multiple comma-separated IPs requires trusted proxy predicate
         context.Request.Headers["X-Forwarded-For"] = "192.0.2.1, 10.0.0.1";
-        KyrolusRateLimitPartitionKeys.GetClientIpKey(context, "X-Forwarded-For").ShouldBe("192.0.2.1");
+        KyrolusRateLimitPartitionKeys.GetClientIpKey(context, "X-Forwarded-For").ShouldBe("198.51.100.42");
+        KyrolusRateLimitPartitionKeys.GetClientIpKey(context, "X-Forwarded-For", ip => ip.Equals(BaseIp)).ShouldBe("192.0.2.1");
 
         // Trusted proxy validation: allowed
         KyrolusRateLimitPartitionKeys.GetClientIpKey(context, "CF-Connecting-IP", ip => ip.Equals(BaseIp)).ShouldBe("203.0.113.195");
 
+        // Trusted proxy validation: invalid/spoofed non-IP forwarded header falls back safely
+        context.Request.Headers["CF-Connecting-IP"] = "not-an-ip-address";
+        KyrolusRateLimitPartitionKeys.GetClientIpKey(context, "CF-Connecting-IP", ip => ip.Equals(BaseIp)).ShouldBe("198.51.100.42");
+
         // Trusted proxy validation: rejected (spoofing defense)
+        context.Request.Headers["CF-Connecting-IP"] = "203.0.113.195";
         KyrolusRateLimitPartitionKeys.GetClientIpKey(context, "CF-Connecting-IP", _ => false).ShouldBe("198.51.100.42");
 
         var nullIpContext = new DefaultHttpContext();

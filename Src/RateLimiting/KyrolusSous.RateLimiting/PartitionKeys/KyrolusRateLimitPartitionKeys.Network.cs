@@ -13,10 +13,12 @@ public static partial class KyrolusRateLimitPartitionKeys
     public static string GetClientIpKey(HttpContext context) => GetClientIpKey(context, null);
 
     /// <summary>
-    /// Resolves a partition key based on the client's remote IP address or a trusted forwarded header (e.g. <c>"CF-Connecting-IP"</c> or <c>"X-Forwarded-For"</c>).
+    /// Resolves a partition key based on the client's remote IP address.
+    /// Forwarded headers are ignored unless an explicit <c>isTrustedProxy</c> predicate is supplied via the 3-parameter overload,
+    /// preventing rate limiter bypass via spoofed headers (CWE-345 / CWE-290).
     /// </summary>
     /// <param name="context">The active HTTP context.</param>
-    /// <param name="forwardedHeader">Optional custom header name to inspect for client IP before falling back to connection remote IP.</param>
+    /// <param name="forwardedHeader">Ignored unless validated with an <c>isTrustedProxy</c> predicate.</param>
     /// <returns>The remote IP string, or <c>"unknown_ip"</c> if unavailable.</returns>
     public static string GetClientIpKey(HttpContext context, string? forwardedHeader)
         => GetClientIpKey(context, forwardedHeader, isTrustedProxy: null);
@@ -24,18 +26,19 @@ public static partial class KyrolusRateLimitPartitionKeys
     /// <summary>
     /// Resolves a partition key based on the client's remote IP address or a trusted forwarded header (e.g. <c>"CF-Connecting-IP"</c> or <c>"X-Forwarded-For"</c>),
     /// strictly requiring the direct connection remote IP to satisfy the <paramref name="isTrustedProxy"/> predicate before honoring the header.
+    /// Fails closed to <see cref="ConnectionInfo.RemoteIpAddress"/> when <paramref name="isTrustedProxy"/> is <c>null</c> or returns <c>false</c>.
     /// Defends against rate limiter bypass via client IP spoofing (CWE-345 / CWE-290).
     /// </summary>
     /// <param name="context">The active HTTP context.</param>
     /// <param name="forwardedHeader">Optional custom header name to inspect for client IP.</param>
-    /// <param name="isTrustedProxy">Optional predicate validating whether the immediate connecting remote IP is an authorized reverse proxy / CDN.</param>
+    /// <param name="isTrustedProxy">Predicate validating whether the immediate connecting remote IP is an authorized reverse proxy / CDN.</param>
     /// <returns>The resolved client IP string, or <c>"unknown_ip"</c> if unavailable.</returns>
     public static string GetClientIpKey(HttpContext context, string? forwardedHeader, Func<IPAddress, bool>? isTrustedProxy)
     {
         ArgumentNullException.ThrowIfNull(context);
 
         var remoteIp = context.Connection.RemoteIpAddress;
-        var isProxyTrusted = isTrustedProxy is null || (remoteIp is not null && isTrustedProxy(remoteIp));
+        var isProxyTrusted = isTrustedProxy is not null && remoteIp is not null && isTrustedProxy(remoteIp);
 
         if (isProxyTrusted &&
             !string.IsNullOrWhiteSpace(forwardedHeader) &&
@@ -45,8 +48,8 @@ public static partial class KyrolusRateLimitPartitionKeys
             var raw = val.ToString();
             var commaIdx = raw.IndexOf(',');
             var ipStr = commaIdx >= 0 ? raw[..commaIdx].Trim() : raw.Trim();
-            if (!string.IsNullOrWhiteSpace(ipStr))
-                return ipStr;
+            if (IPAddress.TryParse(ipStr, out var parsedForwardedIp))
+                return parsedForwardedIp.ToString();
         }
 
         return remoteIp?.ToString() ?? "unknown_ip";

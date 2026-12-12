@@ -1,32 +1,32 @@
 namespace KyrolusSous.Caching.Abstractions;
 
 /// <summary>
-/// A secure payload transformer that encrypts and decrypts cache byte payloads using AES (Advanced Encryption Standard) in CBC mode with PKCS7 padding.
+/// A secure payload transformer that encrypts and authenticates cache byte payloads.
+/// Uses AES-GCM (AEAD) with a random 12-byte nonce by default, and Encrypt-then-MAC (AES-CBC + HMAC-SHA256)
+/// when a legacy static 16-byte IV is explicitly configured.
 /// </summary>
-/// <remarks>
-/// <para>
-/// <b>Security Architecture:</b>
-/// When storing sensitive user information (PII, tokens, financial details) in a shared Redis cache, 
-/// encrypting payloads prevents unauthorized data exposure even if the Redis database is accessed directly.
-/// </para>
-/// <para>
-/// <b>IV Handling:</b>
-/// If no static IV is provided, a cryptographically secure random 16-byte IV is generated per payload using <see cref="RandomNumberGenerator"/> 
-/// and prepended to the ciphertext (<c>[16 bytes IV][Ciphertext bytes]</c>). During <see cref="Restore"/>, the IV is sliced from the front 
-/// and used to decrypt the remainder.
-/// </para>
-/// </remarks>
 public sealed class KyrolusAesCachePayloadTransformer : IKyrolusCachePayloadTransformer
 {
     private const int AesBlockSizeBytes = 16;
+    private const int GcmNonceSizeBytes = 12;
+    private const int GcmTagSizeBytes = 16;
+    private const int HmacSizeBytes = 32;
+    private const byte GcmVersionByte = 0x02;
+    private const byte StaticIvEtmVersionByte = 0x03;
+
+    private static readonly byte[] StaticEncInfo = "KyrolusSous.Cache.AesCbc.Enc"u8.ToArray();
+    private static readonly byte[] StaticMacInfo = "KyrolusSous.Cache.AesCbc.Mac"u8.ToArray();
+
     private readonly byte[] key;
     private readonly byte[]? staticIv;
+    private readonly byte[]? staticEncKey;
+    private readonly byte[]? staticMacKey;
 
     /// <summary>
     /// Initializes a new instance of <see cref="KyrolusAesCachePayloadTransformer"/> with a cryptographic key and optional static IV.
     /// </summary>
     /// <param name="key">The AES symmetric secret key. Must be exactly 16 bytes (AES-128), 24 bytes (AES-192), or 32 bytes (AES-256).</param>
-    /// <param name="iv">Optional static 16-byte initialization vector. If <c>null</c> (recommended), a fresh random IV is generated for each payload.</param>
+    /// <param name="iv">Optional static 16-byte initialization vector. Leave <c>null</c> (recommended) to use AES-GCM with a random per-payload nonce.</param>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="key"/> is null.</exception>
     /// <exception cref="ArgumentException">Thrown when <paramref name="key"/> or <paramref name="iv"/> has an invalid length.</exception>
     public KyrolusAesCachePayloadTransformer(byte[] key, byte[]? iv = null)
@@ -42,80 +42,121 @@ public sealed class KyrolusAesCachePayloadTransformer : IKyrolusCachePayloadTran
             throw new ArgumentException("AES IV must be 16 bytes.", nameof(iv));
         }
 
-        this.key = key;
-        staticIv = iv;
+        this.key = key.ToArray();
+        if (iv is { Length: > 0 })
+        {
+            staticIv = iv.ToArray();
+            staticEncKey = HKDF.DeriveKey(HashAlgorithmName.SHA256, this.key, this.key.Length, info: StaticEncInfo);
+            staticMacKey = HKDF.DeriveKey(HashAlgorithmName.SHA256, this.key, HmacSizeBytes, info: StaticMacInfo);
+        }
     }
 
     /// <summary>
-    /// Encrypts the plaintext byte payload using AES-CBC.
+    /// Encrypts and authenticates the plaintext byte payload.
     /// </summary>
-    /// <param name="payload">The unencrypted serialized byte array.</param>
-    /// <returns>The encrypted ciphertext bytes (with random IV prepended if no static IV was configured).</returns>
     public byte[] Transform(byte[] payload)
     {
         ArgumentNullException.ThrowIfNull(payload);
 
+        if (staticIv is null)
+        {
+            var result = new byte[1 + GcmNonceSizeBytes + GcmTagSizeBytes + payload.Length];
+            result[0] = GcmVersionByte;
+
+            var nonceSpan = result.AsSpan(1, GcmNonceSizeBytes);
+            var tagSpan = result.AsSpan(1 + GcmNonceSizeBytes, GcmTagSizeBytes);
+            var cipherSpan = result.AsSpan(1 + GcmNonceSizeBytes + GcmTagSizeBytes, payload.Length);
+
+            RandomNumberGenerator.Fill(nonceSpan);
+            using var aesGcm = new AesGcm(key, GcmTagSizeBytes);
+            aesGcm.Encrypt(nonceSpan, payload, cipherSpan, tagSpan, associatedData: result.AsSpan(0, 1));
+            return result;
+        }
+
         using var aes = Aes.Create();
-        aes.Key = key;
+        aes.Key = staticEncKey!;
         aes.Mode = CipherMode.CBC;
         aes.Padding = PaddingMode.PKCS7;
-
-        var iv = staticIv ?? RandomNumberGenerator.GetBytes(AesBlockSizeBytes);
-        aes.IV = iv;
+        aes.IV = staticIv;
 
         using var encryptor = aes.CreateEncryptor();
         var cipher = encryptor.TransformFinalBlock(payload, 0, payload.Length);
 
-        if (staticIv is not null)
-        {
-            return cipher;
-        }
+        var output = new byte[1 + cipher.Length + HmacSizeBytes];
+        output[0] = StaticIvEtmVersionByte;
+        Buffer.BlockCopy(cipher, 0, output, 1, cipher.Length);
 
-        var result = new byte[iv.Length + cipher.Length];
-        Buffer.BlockCopy(iv, 0, result, 0, iv.Length);
-        Buffer.BlockCopy(cipher, 0, result, iv.Length, cipher.Length);
-        return result;
+        var mac = ComputeStaticMac(staticMacKey!, staticIv, output.AsSpan(0, 1 + cipher.Length));
+        Buffer.BlockCopy(mac, 0, output, 1 + cipher.Length, HmacSizeBytes);
+        return output;
     }
 
     /// <summary>
-    /// Decrypts the ciphertext byte payload back to original plaintext bytes.
+    /// Verifies authenticity and decrypts the ciphertext byte payload back to original plaintext bytes.
     /// </summary>
-    /// <param name="payload">The encrypted byte array read from cache.</param>
-    /// <returns>The decrypted plaintext serialized bytes ready for deserialization.</returns>
-    /// <exception cref="InvalidOperationException">Thrown when the encrypted payload is smaller than the required 16-byte IV header.</exception>
     public byte[] Restore(byte[] payload)
     {
         ArgumentNullException.ThrowIfNull(payload);
 
-        using var aes = Aes.Create();
-        aes.Key = key;
-        aes.Mode = CipherMode.CBC;
-        aes.Padding = PaddingMode.PKCS7;
-
-        byte[] iv;
-        byte[] cipher;
-
         if (staticIv is null)
         {
-            if (payload.Length < AesBlockSizeBytes)
+            const int headerLength = 1 + GcmNonceSizeBytes + GcmTagSizeBytes;
+            if (payload.Length < headerLength)
             {
                 throw new InvalidOperationException("Encrypted payload is too small.");
             }
 
-            iv = new byte[AesBlockSizeBytes];
-            Buffer.BlockCopy(payload, 0, iv, 0, AesBlockSizeBytes);
-            cipher = new byte[payload.Length - AesBlockSizeBytes];
-            Buffer.BlockCopy(payload, AesBlockSizeBytes, cipher, 0, cipher.Length);
-        }
-        else
-        {
-            iv = staticIv;
-            cipher = payload;
+            if (payload[0] != GcmVersionByte)
+            {
+                throw new CryptographicException("Unsupported or corrupted encrypted payload format.");
+            }
+
+            var nonceSpan = payload.AsSpan(1, GcmNonceSizeBytes);
+            var tagSpan = payload.AsSpan(1 + GcmNonceSizeBytes, GcmTagSizeBytes);
+            var cipherSpan = payload.AsSpan(headerLength);
+            var plaintext = new byte[cipherSpan.Length];
+
+            using var aesGcm = new AesGcm(key, GcmTagSizeBytes);
+            aesGcm.Decrypt(nonceSpan, cipherSpan, tagSpan, plaintext, associatedData: payload.AsSpan(0, 1));
+            return plaintext;
         }
 
-        aes.IV = iv;
+        const int minStaticLength = 1 + AesBlockSizeBytes + HmacSizeBytes;
+        if (payload.Length < minStaticLength)
+        {
+            throw new InvalidOperationException("Encrypted payload is too small.");
+        }
+
+        if (payload[0] != StaticIvEtmVersionByte)
+        {
+            throw new CryptographicException("Unsupported or corrupted encrypted payload format.");
+        }
+
+        var authenticatedLength = payload.Length - HmacSizeBytes;
+        var expectedMac = ComputeStaticMac(staticMacKey!, staticIv, payload.AsSpan(0, authenticatedLength));
+        var providedMac = payload.AsSpan(authenticatedLength, HmacSizeBytes);
+
+        if (!CryptographicOperations.FixedTimeEquals(expectedMac, providedMac))
+        {
+            throw new CryptographicException("Encrypted payload authentication failed.");
+        }
+
+        using var aes = Aes.Create();
+        aes.Key = staticEncKey!;
+        aes.Mode = CipherMode.CBC;
+        aes.Padding = PaddingMode.PKCS7;
+        aes.IV = staticIv;
+
         using var decryptor = aes.CreateDecryptor();
-        return decryptor.TransformFinalBlock(cipher, 0, cipher.Length);
+        return decryptor.TransformFinalBlock(payload, 1, authenticatedLength - 1);
+    }
+
+    private static byte[] ComputeStaticMac(byte[] macKey, byte[] iv, ReadOnlySpan<byte> versionAndCiphertext)
+    {
+        var macInput = new byte[iv.Length + versionAndCiphertext.Length];
+        Buffer.BlockCopy(iv, 0, macInput, 0, iv.Length);
+        versionAndCiphertext.CopyTo(macInput.AsSpan(iv.Length));
+        return HMACSHA256.HashData(macKey, macInput);
     }
 
     private static bool IsValidKeySize(int size) => size is 16 or 24 or 32;

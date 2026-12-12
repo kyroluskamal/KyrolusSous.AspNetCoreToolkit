@@ -9,6 +9,10 @@ namespace KyrolusSous.Repositories.EF.Runtime.Dynamic;
 /// </summary>
 public static class KyrolusDynamicQueryExtensions
 {
+    private const int MaxSortCacheEntries = 1024;
+    private const int MaxSortExpressionLength = 256;
+    private const int MaxSortFields = 16;
+
     private static readonly ConcurrentDictionary<(Type EntityType, string SortExpr), List<KyrolusSortField>> _sortCache = new();
 
     /// <summary>
@@ -24,7 +28,21 @@ public static class KyrolusDynamicQueryExtensions
             return query;
         }
 
-        var fields = _sortCache.GetOrAdd((typeof(TEntity), sortExpression), static key => ParseSortExpression(key.SortExpr));
+        var trimmedExpression = sortExpression.Trim();
+        var cacheKey = (typeof(TEntity), trimmedExpression);
+        List<KyrolusSortField> fields;
+        if (!_sortCache.TryGetValue(cacheKey, out fields!))
+        {
+            fields = ParseSortExpression(trimmedExpression);
+            if (trimmedExpression.Length <= MaxSortExpressionLength &&
+                fields.Count > 0 &&
+                fields.Any(static f => typeof(TEntity).GetProperty(f.PropertyName, BindingFlags.Public | BindingFlags.Instance | BindingFlags.IgnoreCase) is not null) &&
+                _sortCache.Count < MaxSortCacheEntries)
+            {
+                _sortCache.TryAdd(cacheKey, fields);
+            }
+        }
+
         if (fields.Count == 0)
         {
             return query;
@@ -137,6 +155,11 @@ public static class KyrolusDynamicQueryExtensions
 
         foreach (var segment in segments)
         {
+            if (result.Count >= MaxSortFields)
+            {
+                break;
+            }
+
             var parts = segment.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
             if (parts.Length == 0)
             {

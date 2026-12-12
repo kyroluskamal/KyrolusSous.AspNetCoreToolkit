@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -13,9 +14,9 @@ public sealed class KyrolusStripeWebhookHandler(IOptions<KyrolusStripeOptions> o
 
     public Task<bool> ValidateSignatureAsync(string payload, IDictionary<string, string> headers, CancellationToken cancellationToken = default)
     {
-        if (string.IsNullOrWhiteSpace(_options.WebhookSecret))
+        if (string.IsNullOrWhiteSpace(_options.WebhookSecret) || payload is null || headers is null)
         {
-            return Task.FromResult(true);
+            return Task.FromResult(false);
         }
 
         if (!headers.TryGetValue("Stripe-Signature", out var signatureHeader) &&
@@ -24,32 +25,66 @@ public sealed class KyrolusStripeWebhookHandler(IOptions<KyrolusStripeOptions> o
             return Task.FromResult(false);
         }
 
+        if (string.IsNullOrWhiteSpace(signatureHeader))
+        {
+            return Task.FromResult(false);
+        }
+
         try
         {
             var items = signatureHeader.Split(',');
             string? timestamp = null;
-            string? sig = null;
+            List<string>? signatures = null;
             foreach (var item in items)
             {
                 var parts = item.Trim().Split('=', 2);
                 if (parts.Length == 2)
                 {
-                    if (parts[0] == "t") timestamp = parts[1];
-                    if (parts[0] == "v1") sig = parts[1];
+                    if (parts[0] == "t") timestamp = parts[1].Trim();
+                    else if (parts[0] == "v1" && !string.IsNullOrWhiteSpace(parts[1]))
+                    {
+                        signatures ??= [];
+                        signatures.Add(parts[1].Trim());
+                    }
                 }
             }
 
-            if (timestamp == null || sig == null) return Task.FromResult(false);
+            if (timestamp is null || signatures is null || signatures.Count == 0)
+            {
+                return Task.FromResult(false);
+            }
+
+            if (!long.TryParse(timestamp, NumberStyles.Integer, CultureInfo.InvariantCulture, out var unixSeconds))
+            {
+                return Task.FromResult(false);
+            }
+
+            if (_options.WebhookTolerance > TimeSpan.Zero)
+            {
+                var eventTime = DateTimeOffset.FromUnixTimeSeconds(unixSeconds);
+                var drift = (DateTimeOffset.UtcNow - eventTime).Duration();
+                if (drift > _options.WebhookTolerance)
+                {
+                    return Task.FromResult(false);
+                }
+            }
 
             var signedPayload = $"{timestamp}.{payload}";
             using var hmac = new HMACSHA256(Encoding.UTF8.GetBytes(_options.WebhookSecret));
-            var computedHash = Convert.ToHexStringLower(hmac.ComputeHash(Encoding.UTF8.GetBytes(signedPayload)));
+            var computedHashBytes = Encoding.UTF8.GetBytes(
+                Convert.ToHexStringLower(hmac.ComputeHash(Encoding.UTF8.GetBytes(signedPayload))));
 
-            var isValid = CryptographicOperations.FixedTimeEquals(
-                Encoding.UTF8.GetBytes(computedHash),
-                Encoding.UTF8.GetBytes(sig));
+            foreach (var sig in signatures)
+            {
+                var sigBytes = Encoding.UTF8.GetBytes(sig.ToLowerInvariant());
+                if (sigBytes.Length == computedHashBytes.Length &&
+                    CryptographicOperations.FixedTimeEquals(computedHashBytes, sigBytes))
+                {
+                    return Task.FromResult(true);
+                }
+            }
 
-            return Task.FromResult(isValid);
+            return Task.FromResult(false);
         }
         catch
         {

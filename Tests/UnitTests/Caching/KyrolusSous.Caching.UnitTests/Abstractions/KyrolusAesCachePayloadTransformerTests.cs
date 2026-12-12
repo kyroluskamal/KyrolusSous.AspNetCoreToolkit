@@ -70,4 +70,29 @@ public sealed class KyrolusAesCachePayloadTransformerTests
         var invalidIv = new byte[invalidIvLength];
         Should.Throw<ArgumentException>(() => new KyrolusAesCachePayloadTransformer(key, invalidIv));
     }
+
+    [Fact(DisplayName = "KyrolusAesCachePayloadTransformer: Tampered AES-GCM ciphertext throws CryptographicException")]
+    public void Aes256_TamperedCiphertext_ThrowsCryptographicException()
+    {
+        var key = RandomNumberGenerator.GetBytes(32);
+        var transformer = new KyrolusAesCachePayloadTransformer(key);
+        var encrypted = transformer.Transform(Encoding.UTF8.GetBytes("sensitive cache value"));
+
+        encrypted[^1] ^= 0xFF;
+
+        Should.Throw<CryptographicException>(() => transformer.Restore(encrypted));
+    }
+
+    [Fact(DisplayName = "KyrolusAesCachePayloadTransformer: Tampered static-IV ciphertext throws CryptographicException")]
+    public void Aes_StaticIv_TamperedCiphertext_ThrowsCryptographicException()
+    {
+        var key = RandomNumberGenerator.GetBytes(16);
+        var iv = RandomNumberGenerator.GetBytes(16);
+        var transformer = new KyrolusAesCachePayloadTransformer(key, iv);
+        var encrypted = transformer.Transform(Encoding.UTF8.GetBytes("sensitive deterministic cache value"));
+
+        encrypted[2] ^= 0x01;
+
+        Should.Throw<CryptographicException>(() => transformer.Restore(encrypted));
+    }
 }

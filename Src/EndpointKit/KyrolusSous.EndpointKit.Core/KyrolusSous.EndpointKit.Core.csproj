@@ -15,6 +15,9 @@
     <PackageReference Include="Microsoft.OpenApi" />
     <PackageReference Include="Microsoft.AspNetCore.OpenApi" />
   </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="KyrolusSous.EndpointKit.UnitTests" />
+  </ItemGroup>
   <PropertyGroup>
     <TargetFramework>net11.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
