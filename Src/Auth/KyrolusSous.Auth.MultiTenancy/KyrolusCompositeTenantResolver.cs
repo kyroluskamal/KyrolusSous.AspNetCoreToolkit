@@ -24,17 +24,11 @@ public sealed class KyrolusCompositeTenantResolver : IKyrolusTenantResolver
     {
         foreach (var resolver in _resolvers)
         {
-            try
+            httpContext.RequestAborted.ThrowIfCancellationRequested();
+            var tenantId = await resolver.ResolveTenantIdAsync(httpContext);
+            if (!string.IsNullOrWhiteSpace(tenantId))
             {
-                var tenantId = await resolver.ResolveTenantIdAsync(httpContext);
-                if (!string.IsNullOrWhiteSpace(tenantId))
-                {
-                    return tenantId;
-                }
-            }
-            catch
-            {
-                // Fault tolerance: allow fallback to subsequent resolvers in the chain
+                return tenantId;
             }
         }
 

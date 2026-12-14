@@ -32,12 +32,14 @@ public sealed class KyrolusAuthenticationResult
         bool succeeded,
         KyrolusAuthUser? user,
         string? errorCode,
-        string? errorDescription)
+        string? errorDescription,
+        bool passwordRehashNeeded = false)
     {
         Succeeded = succeeded;
         User = user;
         ErrorCode = errorCode;
         ErrorDescription = errorDescription;
+        PasswordRehashNeeded = passwordRehashNeeded;
     }
 
     /// <summary>Gets whether the credentials were accepted.</summary>
@@ -52,9 +54,14 @@ public sealed class KyrolusAuthenticationResult
     /// <summary>Gets a human-readable failure reason safe to return to the caller.</summary>
     public string? ErrorDescription { get; }
 
+    /// <summary>
+    /// Gets whether the user's stored password hash used legacy or weaker parameters and required rehashing.
+    /// </summary>
+    public bool PasswordRehashNeeded { get; }
+
     /// <summary>Creates a successful result.</summary>
-    public static KyrolusAuthenticationResult Success(KyrolusAuthUser user)
-        => new(true, user, null, null);
+    public static KyrolusAuthenticationResult Success(KyrolusAuthUser user, bool passwordRehashNeeded = false)
+        => new(true, user, null, null, passwordRehashNeeded);
 
     /// <summary>Creates a failed result.</summary>
     public static KyrolusAuthenticationResult Fail(string errorCode, string errorDescription)

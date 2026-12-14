@@ -39,4 +39,10 @@ public sealed class KyrolusPasskeyOptions
     /// Whether strictly increasing sign counts are enforced to detect cloned authenticators.
     /// </summary>
     public bool EnforceSignCount { get; set; } = true;
+
+    /// <summary>
+    /// Whether WebAuthn ceremonies initiated from cross-origin iframes (<c>crossOrigin: true</c> in <c>clientDataJSON</c>)
+    /// are permitted. Defaults to <c>false</c> to defend against UI redressing/clickjacking.
+    /// </summary>
+    public bool AllowCrossOrigin { get; set; } = false;
 }

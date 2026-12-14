@@ -23,39 +23,126 @@ public static class KyrolusTokenRevocationValidator
         var jti = principal.FindFirst("jti")?.Value
                ?? principal.FindFirst(ClaimTypes.SerialNumber)?.Value;
 
-        if (!string.IsNullOrEmpty(jti) && await blacklist.IsTokenRevokedAsync(jti, cancellationToken))
+        if (!string.IsNullOrWhiteSpace(jti) && await blacklist.IsTokenRevokedAsync(jti.Trim(), cancellationToken))
         {
             return false;
         }
 
-        // 2. Check user-wide revocation with iat claim
-        var userId = principal.FindFirst(ClaimTypes.NameIdentifier)?.Value
-                  ?? principal.FindFirst("sub")?.Value;
-
+        // 2. Parse issuance timestamp (fail closed on malformed iat; fall back to nbf / impersonated_at;
+        //    if completely absent, check user-wide revocation against UnixEpoch so revoked users fail closed)
         var iatStr = principal.FindFirst("iat")?.Value;
-        if (!string.IsNullOrEmpty(userId) && !string.IsNullOrEmpty(iatStr))
+        DateTimeOffset? issuedAt = null;
+        if (!string.IsNullOrEmpty(iatStr))
         {
-            DateTimeOffset? issuedAt = null;
-            if (long.TryParse(iatStr, out var iatSeconds))
+            if (!TryParseTimestamp(iatStr, out var parsedIat))
             {
-                issuedAt = DateTimeOffset.FromUnixTimeSeconds(iatSeconds);
+                return false;
             }
-            else if (double.TryParse(iatStr, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var iatDouble))
+            issuedAt = parsedIat;
+        }
+        else
+        {
+            var nbfStr = principal.FindFirst("nbf")?.Value;
+            if (!string.IsNullOrEmpty(nbfStr))
             {
-                issuedAt = DateTimeOffset.FromUnixTimeSeconds((long)iatDouble);
+                if (!TryParseTimestamp(nbfStr, out var parsedNbf))
+                {
+                    return false;
+                }
+                issuedAt = parsedNbf;
             }
-            else if (DateTimeOffset.TryParse(iatStr, out var iatParsed))
+            else
             {
-                issuedAt = iatParsed;
+                var impAtStr = principal.FindFirst("impersonated_at")?.Value;
+                if (!string.IsNullOrEmpty(impAtStr))
+                {
+                    if (!TryParseTimestamp(impAtStr, out var parsedImp))
+                    {
+                        return false;
+                    }
+                    issuedAt = parsedImp;
+                }
+            }
+        }
+
+        var effectiveIssuedAt = issuedAt ?? DateTimeOffset.UnixEpoch;
+
+        // 3. Check user-wide revocation against sub and NameIdentifier
+        var sub = principal.FindFirst("sub")?.Value;
+        var nameId = principal.FindFirst(ClaimTypes.NameIdentifier)?.Value;
+
+        if (!string.IsNullOrWhiteSpace(sub)
+            && await blacklist.IsUserTokenRevokedAsync(sub.Trim(), effectiveIssuedAt, cancellationToken))
+        {
+            return false;
+        }
+
+        if (!string.IsNullOrWhiteSpace(nameId)
+            && !string.Equals(nameId.Trim(), sub?.Trim(), StringComparison.Ordinal)
+            && await blacklist.IsUserTokenRevokedAsync(nameId.Trim(), effectiveIssuedAt, cancellationToken))
+        {
+            return false;
+        }
+
+        // 4. Check actor_id revocation for impersonated principals
+        var actorId = principal.FindFirst("actor_id")?.Value;
+        if (!string.IsNullOrWhiteSpace(actorId))
+        {
+            var actorIssuedAt = effectiveIssuedAt;
+            var impAtStr = principal.FindFirst("impersonated_at")?.Value;
+            if (!string.IsNullOrEmpty(impAtStr))
+            {
+                if (!TryParseTimestamp(impAtStr, out var parsedImpAt))
+                {
+                    return false;
+                }
+                if (issuedAt is null || parsedImpAt < actorIssuedAt)
+                {
+                    actorIssuedAt = parsedImpAt;
+                }
             }
 
-            if (issuedAt.HasValue && await blacklist.IsUserTokenRevokedAsync(userId, issuedAt.Value, cancellationToken))
+            if (await blacklist.IsUserTokenRevokedAsync(actorId.Trim(), actorIssuedAt, cancellationToken))
             {
                 return false;
             }
         }
 
         return true;
+    }
+
+    private static bool TryParseTimestamp(string raw, out DateTimeOffset timestamp)
+    {
+        if (long.TryParse(raw, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var seconds))
+        {
+            try
+            {
+                timestamp = DateTimeOffset.FromUnixTimeSeconds(seconds);
+                return true;
+            }
+            catch (ArgumentOutOfRangeException)
+            {
+                timestamp = default;
+                return false;
+            }
+        }
+
+        if (double.TryParse(raw, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var doubleSeconds)
+            && double.IsFinite(doubleSeconds))
+        {
+            try
+            {
+                timestamp = DateTimeOffset.FromUnixTimeSeconds((long)doubleSeconds);
+                return true;
+            }
+            catch (ArgumentOutOfRangeException)
+            {
+                timestamp = default;
+                return false;
+            }
+        }
+
+        return DateTimeOffset.TryParse(raw, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.RoundtripKind, out timestamp);
     }
 
     /// <summary>

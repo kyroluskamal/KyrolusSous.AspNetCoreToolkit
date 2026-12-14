@@ -11,7 +11,7 @@ namespace KyrolusSous.Auth.Runtime;
 /// This exists so a new project can get an end-to-end token flow running before deciding on a
 /// database - not as a production store. Register it explicitly; nothing wires it up by default.
 /// </remarks>
-public sealed class KyrolusInMemoryAuthUserStore : IKyrolusAuthUserStore, IKyrolusAuthUserLockoutStore
+public sealed class KyrolusInMemoryAuthUserStore : IKyrolusAuthUserStore, IKyrolusAtomicAuthUserLockoutStore, IKyrolusAuthUserPasswordStore
 {
     private readonly ConcurrentDictionary<string, KyrolusAuthUser> _users = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, string> _externalLogins = new(StringComparer.Ordinal);
@@ -98,11 +98,51 @@ public sealed class KyrolusInMemoryAuthUserStore : IKyrolusAuthUserStore, IKyrol
     {
         if (_users.TryGetValue(userId, out var user))
         {
-            user.AccessFailedCount = accessFailedCount;
-            user.LockoutEnd = lockoutEnd;
+            lock (user)
+            {
+                if (accessFailedCount > user.AccessFailedCount)
+                {
+                    user.AccessFailedCount = accessFailedCount;
+                }
+
+                if (lockoutEnd.HasValue && (!user.LockoutEnd.HasValue || lockoutEnd.Value > user.LockoutEnd.Value))
+                {
+                    user.LockoutEnd = lockoutEnd;
+                }
+            }
         }
 
         return ValueTask.CompletedTask;
+    }
+
+    /// <inheritdoc />
+    public ValueTask<int> IncrementFailedAttemptAsync(
+        string userId,
+        int maxFailedAttempts,
+        TimeSpan lockoutDuration,
+        DateTimeOffset now,
+        CancellationToken cancellationToken = default)
+    {
+        if (!_users.TryGetValue(userId, out var user))
+        {
+            return ValueTask.FromResult(0);
+        }
+
+        lock (user)
+        {
+            var failures = user.AccessFailedCount + 1;
+            user.AccessFailedCount = failures;
+            if (maxFailedAttempts > 0 && failures >= maxFailedAttempts)
+            {
+                var nextLockout = now + lockoutDuration;
+                if (!user.LockoutEnd.HasValue || nextLockout > user.LockoutEnd.Value)
+                {
+                    user.LockoutEnd = nextLockout;
+                }
+            }
+
+            return ValueTask.FromResult(failures);
+        }
     }
 
     /// <inheritdoc />
@@ -110,8 +150,29 @@ public sealed class KyrolusInMemoryAuthUserStore : IKyrolusAuthUserStore, IKyrol
     {
         if (_users.TryGetValue(userId, out var user))
         {
-            user.AccessFailedCount = 0;
-            user.LockoutEnd = null;
+            lock (user)
+            {
+                user.AccessFailedCount = 0;
+                user.LockoutEnd = null;
+            }
+        }
+
+        return ValueTask.CompletedTask;
+    }
+
+    /// <inheritdoc />
+    public ValueTask UpdatePasswordHashAsync(
+        string userId,
+        string newPasswordHash,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(newPasswordHash);
+        if (_users.TryGetValue(userId, out var user))
+        {
+            lock (user)
+            {
+                user.PasswordHash = newPasswordHash;
+            }
         }
 
         return ValueTask.CompletedTask;

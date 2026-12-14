@@ -95,14 +95,40 @@ public sealed class KyrolusClaimsPrincipalFactoryTests
         principal.FindAll(KyrolusAuthConstants.Claims.Role).ShouldBeEmpty();
     }
 
-    [Fact(DisplayName = "An empty scope set still yields roles")]
-    public async Task An_empty_scope_set_still_yields_roles()
+    [Fact(DisplayName = "An empty scope set withholds roles when scope gating is enforced")]
+    public async Task An_empty_scope_set_withholds_roles_when_scope_gating_is_enforced()
     {
-        // The client credentials and legacy password grants routinely arrive with no scopes at
-        // all; withholding roles there would break authorization outright.
         var principal = await CreateFactory().CreateAsync(User, [], "test");
 
-        principal.FindAll(KyrolusAuthConstants.Claims.Role).ShouldNotBeEmpty();
+        principal.FindAll(KyrolusAuthConstants.Claims.Role).ShouldBeEmpty();
+    }
+
+    [Fact(DisplayName = "Reserved and sensitive user claims are filtered out")]
+    public async Task Reserved_and_sensitive_user_claims_are_filtered_out()
+    {
+        var userWithSpoofedClaims = new KyrolusAuthUser
+        {
+            Id = "user-spoof",
+            UserName = "spoof",
+            TenantId = "tenant-a",
+            Roles = ["Member"],
+            Claims = new Dictionary<string, string>
+            {
+                ["role"] = "SuperAdmin",
+                ["tenant_id"] = "tenant-b",
+                ["password_hash"] = "leak",
+                ["given_name"] = "HiddenWithoutProfile",
+                ["department"] = "engineering"
+            }
+        };
+
+        var principal = await CreateFactory().CreateAsync(userWithSpoofedClaims, ["openid"], "test");
+
+        principal.FindAll(KyrolusAuthConstants.Claims.Role).ShouldBeEmpty();
+        principal.FindAll(KyrolusAuthConstants.Claims.TenantId).Select(c => c.Value).ShouldBe(["tenant-a"]);
+        principal.FindFirst("password_hash").ShouldBeNull();
+        principal.FindFirst("given_name").ShouldBeNull();
+        principal.FindFirst("department")?.Value.ShouldBe("engineering");
     }
 
     [Fact(DisplayName = "The tenant and custom claims are always emitted")]

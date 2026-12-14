@@ -57,7 +57,7 @@ what the CI workflow builds its job matrix from - so a suite cannot silently dro
 | Suite | Kind | Test cases | Services | In CI |
 | --- | --- | ---: | --- | :---: |
 | EF.Runtime - PostgreSQL<br><sub>Primary confidence suite; also the coverage target.</sub> | integration | 475 | postgres | yes |
-| EF.Runtime - Unit | unit | 90 | none | yes |
+| EF.Runtime - Unit | unit | 91 | none | yes |
 | EF.Generator - Integration<br><sub>Runs against an in-process SQLite TestApp.</sub> | integration | 133 | none | yes |
 | EF.Generator - Unit | unit | 67 | none | yes |
 | Marten.Runtime - FullPipeline | integration | 235 | postgres, redis | yes |
@@ -80,34 +80,34 @@ what the CI workflow builds its job matrix from - so a suite cannot silently dro
 | ExceptionHandling.Redis - Unit | unit | 6 | none | yes |
 | ExceptionHandling.Marten - Unit | unit | 10 | none | yes |
 | Compression - Unit | unit | 59 | none | yes |
-| Caching - Unit | unit | 111 | none | yes |
+| Caching - Unit | unit | 113 | none | yes |
 | OpenApi - Integration | integration | 22 | none | yes |
 | Elasticsearch - Unit | unit | 25 | none | yes |
 | Resilience - Unit | unit | 24 | none | yes |
 | Mapping - Unit | unit | 61 | none | yes |
 | CQRS - Unit | unit | 231 | none | yes |
-| Auth - Unit<br><sub>Core runtime, principal factory, pbkdf2 hasher, external logins, and OpenIddict endpoints integration.</sub> | unit | 128 | none | yes |
+| Auth - Unit<br><sub>Core runtime, principal factory, pbkdf2 hasher, external logins, and OpenIddict endpoints integration.</sub> | unit | 130 | none | yes |
 | Auth.ApiKey - Unit | unit | 11 | none | yes |
-| Auth.EntityFramework - Unit | unit | 8 | none | yes |
+| Auth.EntityFramework - Unit | unit | 11 | none | yes |
 | Auth.Events - Unit | unit | 9 | none | yes |
-| Auth.Impersonation - Unit | unit | 11 | none | yes |
-| Auth.Jwt - Unit | unit | 14 | none | yes |
-| Auth.MagicLink - Unit | unit | 14 | none | yes |
-| Auth.Marten - Unit | unit | 7 | none | yes |
-| Auth.Mfa - Unit | unit | 14 | none | yes |
-| Auth.MultiTenancy - Unit | unit | 16 | none | yes |
-| Auth.Passkeys - Unit | unit | 5 | none | yes |
-| Auth.Permissions - Unit | unit | 11 | none | yes |
-| Auth.Security - Unit | unit | 17 | none | yes |
-| Auth.Sessions - Unit | unit | 14 | none | yes |
-| Auth.TokenRevocation - Unit | unit | 20 | none | yes |
-| Auth.Tokens - Unit | unit | 13 | none | yes |
+| Auth.Impersonation - Unit | unit | 14 | none | yes |
+| Auth.Jwt - Unit | unit | 16 | none | yes |
+| Auth.MagicLink - Unit | unit | 16 | none | yes |
+| Auth.Marten - Unit | unit | 10 | none | yes |
+| Auth.Mfa - Unit | unit | 16 | none | yes |
+| Auth.MultiTenancy - Unit | unit | 19 | none | yes |
+| Auth.Passkeys - Unit | unit | 6 | none | yes |
+| Auth.Permissions - Unit | unit | 12 | none | yes |
+| Auth.Security - Unit | unit | 18 | none | yes |
+| Auth.Sessions - Unit | unit | 16 | none | yes |
+| Auth.TokenRevocation - Unit | unit | 24 | none | yes |
+| Auth.Tokens - Unit | unit | 15 | none | yes |
 | RabbitMQ - Unit | unit | 38 | none | yes |
-| EndpointKit - Unit | unit | 102 | none | yes |
+| EndpointKit - Unit | unit | 103 | none | yes |
 | DataProtection - Unit | unit | 33 | none | yes |
 | Payments - Unit | unit | 57 | none | yes |
 | Localization - Unit | unit | 53 | none | yes |
-| **Total** | | **2783** | | |
+| **Total** | | **2818** | | |
 
 <!-- END:GENERATED:test-suites -->
 

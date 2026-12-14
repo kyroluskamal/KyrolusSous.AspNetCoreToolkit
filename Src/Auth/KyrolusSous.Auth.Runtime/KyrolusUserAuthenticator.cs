@@ -12,7 +12,8 @@ public sealed class KyrolusUserAuthenticator(
     IKyrolusPasswordHasher passwordHasher,
     IOptions<KyrolusAuthOptions> options,
     TimeProvider timeProvider,
-    IKyrolusAuthUserLockoutStore? lockoutStore = null) : IKyrolusUserAuthenticator
+    IKyrolusAuthUserLockoutStore? lockoutStore = null,
+    IKyrolusAuthUserPasswordStore? passwordStore = null) : IKyrolusUserAuthenticator
 {
     private readonly KyrolusAuthOptions _options = options.Value;
 
@@ -47,18 +48,26 @@ public sealed class KyrolusUserAuthenticator(
         }
 
         var now = timeProvider.GetUtcNow();
-        if (user.IsLockedOut(now))
+        var isLockedOut = user.IsLockedOut(now);
+
+        // Always verify password before reporting lockout to prevent unauthenticated account enumeration
+        // via timing differences or distinct lockout error descriptions on bogus password guesses.
+        var verification = passwordHasher.Verify(user.PasswordHash, password);
+        if (verification == KyrolusPasswordVerificationResult.Failed)
+        {
+            if (!isLockedOut)
+            {
+                await RecordFailureAsync(user, now, cancellationToken).ConfigureAwait(false);
+            }
+
+            return InvalidCredentials();
+        }
+
+        if (isLockedOut)
         {
             return KyrolusAuthenticationResult.Fail(
                 KyrolusAuthConstants.Errors.UserLockedOut,
                 "The account is temporarily locked because of repeated failed sign-in attempts.");
-        }
-
-        var verification = passwordHasher.Verify(user.PasswordHash, password);
-        if (verification == KyrolusPasswordVerificationResult.Failed)
-        {
-            await RecordFailureAsync(user, now, cancellationToken).ConfigureAwait(false);
-            return InvalidCredentials();
         }
 
         if (!user.IsActive)
@@ -75,6 +84,20 @@ public sealed class KyrolusUserAuthenticator(
                 "The email address on this account has not been confirmed.");
         }
 
+        var rehashNeeded = verification == KyrolusPasswordVerificationResult.SuccessRehashNeeded;
+        if (rehashNeeded)
+        {
+            var effectivePasswordStore = passwordStore ?? userStore as IKyrolusAuthUserPasswordStore;
+            if (effectivePasswordStore is not null)
+            {
+                var upgradedHash = passwordHasher.Hash(password);
+                await effectivePasswordStore
+                    .UpdatePasswordHashAsync(user.Id, upgradedHash, cancellationToken)
+                    .ConfigureAwait(false);
+                user.PasswordHash = upgradedHash;
+            }
+        }
+
         if (lockoutStore is not null && user.AccessFailedCount > 0)
         {
             await lockoutStore.ResetFailedAttemptsAsync(user.Id, cancellationToken).ConfigureAwait(false);
@@ -82,7 +105,7 @@ public sealed class KyrolusUserAuthenticator(
             user.LockoutEnd = null;
         }
 
-        return KyrolusAuthenticationResult.Success(user);
+        return KyrolusAuthenticationResult.Success(user, passwordRehashNeeded: rehashNeeded);
     }
 
     private async ValueTask RecordFailureAsync(
@@ -92,6 +115,19 @@ public sealed class KyrolusUserAuthenticator(
     {
         if (lockoutStore is null || !user.LockoutEnabled || _options.MaxFailedAccessAttempts <= 0)
         {
+            return;
+        }
+
+        if (lockoutStore is IKyrolusAtomicAuthUserLockoutStore atomicLockoutStore)
+        {
+            await atomicLockoutStore
+                .IncrementFailedAttemptAsync(
+                    user.Id,
+                    _options.MaxFailedAccessAttempts,
+                    _options.LockoutDuration,
+                    now,
+                    cancellationToken)
+                .ConfigureAwait(false);
             return;
         }
 

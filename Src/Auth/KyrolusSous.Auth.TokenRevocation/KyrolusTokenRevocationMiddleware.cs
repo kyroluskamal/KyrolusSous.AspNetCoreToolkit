@@ -20,22 +20,19 @@ public sealed class KyrolusTokenRevocationMiddleware(RequestDelegate next)
     {
         if (context.User?.Identity is { IsAuthenticated: true })
         {
-            var blacklist = context.RequestServices.GetService<IKyrolusTokenBlacklist>();
-            if (blacklist is not null)
-            {
-                var isValid = await KyrolusTokenRevocationValidator.IsValidAsync(
-                    context.User,
-                    blacklist,
-                    context.RequestAborted);
+            var blacklist = context.RequestServices.GetRequiredService<IKyrolusTokenBlacklist>();
+            var isValid = await KyrolusTokenRevocationValidator.IsValidAsync(
+                context.User,
+                blacklist,
+                context.RequestAborted);
 
-                if (!isValid)
-                {
-                    context.Response.StatusCode = StatusCodes.Status401Unauthorized;
-                    context.Response.ContentType = "application/problem+json";
-                    context.Response.Headers.Append("WWW-Authenticate", "Bearer error=\"invalid_token\", error_description=\"The access token has been revoked.\"");
-                    await context.Response.Body.WriteAsync(RevokedResponseBytes, context.RequestAborted);
-                    return;
-                }
+            if (!isValid)
+            {
+                context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+                context.Response.ContentType = "application/problem+json";
+                context.Response.Headers.Append("WWW-Authenticate", "Bearer error=\"invalid_token\", error_description=\"The access token has been revoked.\"");
+                await context.Response.Body.WriteAsync(RevokedResponseBytes, context.RequestAborted);
+                return;
             }
         }
 

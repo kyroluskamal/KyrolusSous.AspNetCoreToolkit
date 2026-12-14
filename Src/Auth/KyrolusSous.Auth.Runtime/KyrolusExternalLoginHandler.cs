@@ -11,8 +11,11 @@ namespace KyrolusSous.Auth.Runtime;
 /// </summary>
 public sealed class KyrolusExternalLoginHandler(
     IKyrolusAuthUserStore userStore,
-    ILogger<KyrolusExternalLoginHandler> logger) : IKyrolusExternalLoginHandler
+    ILogger<KyrolusExternalLoginHandler> logger,
+    TimeProvider? timeProvider = null) : IKyrolusExternalLoginHandler
 {
+    private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
+
     /// <inheritdoc />
     public async ValueTask<KyrolusExternalLoginResult> HandleAsync(
         KyrolusExternalLoginInfo info,
@@ -54,11 +57,26 @@ public sealed class KyrolusExternalLoginHandler(
                 $"No local account is linked to this {info.ProviderName} identity.");
         }
 
+        if (!string.IsNullOrWhiteSpace(options.DefaultTenantId) &&
+            !string.Equals(user.TenantId, options.DefaultTenantId, StringComparison.OrdinalIgnoreCase))
+        {
+            return KyrolusExternalLoginResult.Fail(
+                KyrolusAuthConstants.Errors.ExternalLoginDenied,
+                "The linked account does not belong to the tenant configured for this provider.");
+        }
+
         if (!user.IsActive)
         {
             return KyrolusExternalLoginResult.Fail(
                 KyrolusAuthConstants.Errors.UserInactive,
                 "The account is disabled.");
+        }
+
+        if (user.IsLockedOut(_timeProvider.GetUtcNow()))
+        {
+            return KyrolusExternalLoginResult.Fail(
+                KyrolusAuthConstants.Errors.UserLockedOut,
+                "The account is temporarily locked.");
         }
 
         return KyrolusExternalLoginResult.Success(BuildLocalClaims(user));
@@ -82,6 +100,19 @@ public sealed class KyrolusExternalLoginHandler(
             return null;
         }
 
+        // Prevent OAuth pre-hijacking of unconfirmed accounts, linking disabled/locked accounts,
+        // and cross-tenant account linking when a tenant-scoped provider is configured.
+        if (!existing.EmailConfirmed || !existing.IsActive || existing.IsLockedOut(_timeProvider.GetUtcNow()))
+        {
+            return null;
+        }
+
+        if (!string.IsNullOrWhiteSpace(options.DefaultTenantId) &&
+            !string.Equals(existing.TenantId, options.DefaultTenantId, StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
         await userStore
             .AddExternalLoginAsync(existing.Id, info.ProviderName, info.ProviderKey, cancellationToken)
             .ConfigureAwait(false);
@@ -99,12 +130,30 @@ public sealed class KyrolusExternalLoginHandler(
         KyrolusExternalLoginOptions options,
         CancellationToken cancellationToken)
     {
-        var safeEmail = !string.IsNullOrWhiteSpace(info.Email) ? info.Email.Trim() : null;
+        var fallbackUserName = $"{info.ProviderName.ToLowerInvariant()}:{info.ProviderKey}";
+        string? verifiedEmail = null;
+        var userName = fallbackUserName;
+
+        if (info.EmailVerified && !string.IsNullOrWhiteSpace(info.Email))
+        {
+            var candidateEmail = info.Email.Trim();
+            var existingByEmail = await userStore.FindByEmailAsync(candidateEmail, cancellationToken).ConfigureAwait(false);
+            if (existingByEmail is null)
+            {
+                verifiedEmail = candidateEmail;
+                var existingByUserName = await userStore.FindByUserNameAsync(candidateEmail, cancellationToken).ConfigureAwait(false);
+                if (existingByUserName is null)
+                {
+                    userName = candidateEmail;
+                }
+            }
+        }
+
         var user = new KyrolusAuthUser
         {
-            UserName = safeEmail ?? $"{info.ProviderName.ToLowerInvariant()}:{info.ProviderKey}",
-            Email = safeEmail,
-            EmailConfirmed = info.EmailVerified,
+            UserName = userName,
+            Email = verifiedEmail,
+            EmailConfirmed = verifiedEmail is not null && info.EmailVerified,
             DisplayName = info.DisplayName,
             IsActive = true,
             TenantId = options.DefaultTenantId

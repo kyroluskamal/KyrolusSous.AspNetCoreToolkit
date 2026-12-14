@@ -43,7 +43,17 @@ public sealed class KyrolusTotpService : IKyrolusTotpService
     }
 
     public bool ValidateCode(string base32Secret, string code, int allowedClockDriftWindows = 1, DateTimeOffset? timestamp = null)
+        => ValidateCode(base32Secret, code, out _, lastUsedTimeStep: null, allowedClockDriftWindows, timestamp);
+
+    public bool ValidateCode(
+        string base32Secret,
+        string code,
+        out long matchedTimeStep,
+        long? lastUsedTimeStep = null,
+        int allowedClockDriftWindows = 1,
+        DateTimeOffset? timestamp = null)
     {
+        matchedTimeStep = 0;
         if (string.IsNullOrWhiteSpace(base32Secret) || string.IsNullOrWhiteSpace(code))
         {
             return false;
@@ -70,18 +80,29 @@ public sealed class KyrolusTotpService : IKyrolusTotpService
         }
 
         var time = timestamp ?? DateTimeOffset.UtcNow;
-        var currentStep = (ulong)(time.ToUnixTimeSeconds() / StepSeconds);
+        var currentStep = time.ToUnixTimeSeconds() / StepSeconds;
         var codeBytes = Encoding.UTF8.GetBytes(normalizedCode);
         var drift = Math.Clamp(allowedClockDriftWindows, 0, 10);
 
         for (var window = -drift; window <= drift; window++)
         {
-            var testStep = (ulong)((long)currentStep + window);
-            var expectedCode = ComputeTotp(keyBytes, testStep);
+            var testStep = currentStep + window;
+            if (testStep < 0)
+            {
+                continue;
+            }
+
+            if (lastUsedTimeStep.HasValue && testStep <= lastUsedTimeStep.Value)
+            {
+                continue;
+            }
+
+            var expectedCode = ComputeTotp(keyBytes, (ulong)testStep);
             var expectedBytes = Encoding.UTF8.GetBytes(expectedCode);
 
             if (CryptographicOperations.FixedTimeEquals(codeBytes, expectedBytes))
             {
+                matchedTimeStep = testStep;
                 return true;
             }
         }

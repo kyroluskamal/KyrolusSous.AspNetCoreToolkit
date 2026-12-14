@@ -26,8 +26,12 @@ public static class ServiceCollectionExtensions
         // 1. Authenticated user token claim (unspoofable, cryptographically signed)
         services.TryAddSingleton(new KyrolusClaimTenantResolver(options.ClaimType));
 
-        // 2. Client host subdomain (tamper-resistant DNS host)
-        services.TryAddSingleton<KyrolusSubdomainTenantResolver>();
+        // 2. Client host subdomain (only if explicitly opted in with allowed base domains)
+        var enableSubdomain = options.AllowSubdomainResolution && options.AllowedBaseDomains is { Count: > 0 };
+        if (enableSubdomain)
+        {
+            services.TryAddSingleton(new KyrolusSubdomainTenantResolver(allowedBaseDomains: options.AllowedBaseDomains));
+        }
 
         // 3. Client HTTP header (only if explicitly enabled to prevent tenant spoofing)
         if (options.AllowHeaderResolution)
@@ -40,9 +44,13 @@ public static class ServiceCollectionExtensions
         {
             var resolvers = new List<IKyrolusTenantResolver>
             {
-                sp.GetRequiredService<KyrolusClaimTenantResolver>(),
-                sp.GetRequiredService<KyrolusSubdomainTenantResolver>()
+                sp.GetRequiredService<KyrolusClaimTenantResolver>()
             };
+
+            if (enableSubdomain)
+            {
+                resolvers.Add(sp.GetRequiredService<KyrolusSubdomainTenantResolver>());
+            }
 
             if (options.AllowHeaderResolution)
             {

@@ -149,8 +149,8 @@ public class MultiTenancyTests
         result.ShouldBeOfType<Microsoft.AspNetCore.Http.HttpResults.ForbidHttpResult>();
     }
 
-    [Fact(DisplayName = "Composite Resolver Falls Back When Earlier Resolver Throws")]
-    public async Task CompositeResolver_FallsBack_WhenEarlierResolverThrows()
+    [Fact(DisplayName = "Composite Resolver Propagates Exceptions Fail Closed")]
+    public async Task CompositeResolver_PropagatesExceptions_FailClosed()
     {
         var throwingResolver = new ThrowingTenantResolver();
         var fallbackResolver = new KyrolusHeaderTenantResolver();
@@ -160,9 +160,8 @@ public class MultiTenancyTests
         var context = new DefaultHttpContext();
         context.Request.Headers["X-Tenant-Id"] = "tenant-fallback";
 
-        var tenantId = await composite.ResolveTenantIdAsync(context);
-
-        tenantId.ShouldBe("tenant-fallback");
+        await Should.ThrowAsync<InvalidOperationException>(async () =>
+            await composite.ResolveTenantIdAsync(context));
     }
 
     [Theory(DisplayName = "Header Resolver Rejects Non Ascii And Homoglyph Tenant Ids")]
@@ -261,6 +260,54 @@ public class MultiTenancyTests
 
         var result = await resolver.ResolveTenantIdAsync(context);
         result.ShouldBe(expected);
+    }
+
+    [Theory(DisplayName = "Tenant Resolvers Reject Dot Path Traversal Segments")]
+    [InlineData(".")]
+    [InlineData("..")]
+    [InlineData("a..b")]
+    [InlineData(".hidden")]
+    [InlineData("trailing.")]
+    public async Task TenantResolvers_RejectDotPathTraversalSegments(string badTenant)
+    {
+        var headerResolver = new KyrolusHeaderTenantResolver();
+        var context = new DefaultHttpContext();
+        context.Request.Headers["X-Tenant-Id"] = badTenant;
+
+        (await headerResolver.ResolveTenantIdAsync(context)).ShouldBeNull();
+
+        var claimResolver = new KyrolusClaimTenantResolver();
+        context.User = new ClaimsPrincipal(new ClaimsIdentity([new Claim("tenant_id", badTenant)], "Bearer"));
+        (await claimResolver.ResolveTenantIdAsync(context)).ShouldBeNull();
+    }
+
+    [Fact(DisplayName = "DI Registration Disables Subdomain Resolution By Default")]
+    public async Task DiRegistration_DisablesSubdomainResolutionByDefault()
+    {
+        var services = new ServiceCollection();
+        services.AddKyrolusMultiTenancy();
+        var sp = services.BuildServiceProvider();
+        var resolver = sp.GetRequiredService<IKyrolusTenantResolver>();
+
+        var context = new DefaultHttpContext();
+        context.Request.Host = new HostString("spoofed.example.com");
+
+        (await resolver.ResolveTenantIdAsync(context)).ShouldBeNull();
+    }
+
+    [Fact(DisplayName = "Tenant Endpoint Filter Returns Unauthorized For Anonymous Caller")]
+    public async Task TenantEndpointFilter_ReturnsUnauthorized_ForAnonymousCaller()
+    {
+        var filter = new KyrolusTenantEndpointFilter();
+        var services = new ServiceCollection();
+        services.AddSingleton<IKyrolusTenantContext>(new KyrolusTenantContext { TenantId = "tenant-a" });
+        var provider = services.BuildServiceProvider();
+
+        var httpContext = new DefaultHttpContext { RequestServices = provider };
+        var filterContext = new TestEndpointFilterInvocationContext(httpContext);
+
+        var result = await filter.InvokeAsync(filterContext, _ => ValueTask.FromResult<object?>("OK"));
+        result.ShouldBeOfType<Microsoft.AspNetCore.Http.HttpResults.UnauthorizedHttpResult>();
     }
 
     private sealed class ThrowingTenantResolver : IKyrolusTenantResolver

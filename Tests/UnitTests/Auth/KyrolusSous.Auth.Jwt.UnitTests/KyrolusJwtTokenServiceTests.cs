@@ -217,4 +217,41 @@ public class KyrolusJwtTokenServiceTests
         service.VerifyRefreshToken(giantRefreshToken, "somehash").ShouldBeFalse();
         service.VerifyRefreshToken("sometoken", giantHash).ShouldBeFalse();
     }
+
+    [Fact(DisplayName = "Generate Access Token Filters Reserved And Sensitive Custom Claims")]
+    public void GenerateAccessToken_FiltersReservedAndSensitiveCustomClaims()
+    {
+        var service = new KyrolusJwtTokenService(_options);
+        var user = new KyrolusAuthUser
+        {
+            Id = "u-jwt-1",
+            UserName = "alice",
+            TenantId = "tenant-a",
+            Roles = ["Member"],
+            Claims = new Dictionary<string, string>
+            {
+                ["role"] = "SuperAdmin",
+                ["tenant_id"] = "tenant-b",
+                ["password_hash"] = "secret",
+                ["aud"] = "evil-aud",
+                ["department"] = "sales"
+            }
+        };
+
+        var token = service.GenerateAccessToken(user);
+        var principal = service.ValidateAccessToken(token);
+        principal.ShouldNotBeNull();
+        principal.FindAll(ClaimTypes.Role).Select(c => c.Value).ShouldBe(["Member"]);
+        principal.FindAll("tenant_id").Select(c => c.Value).ShouldBe(["tenant-a"]);
+        principal.FindFirst("password_hash").ShouldBeNull();
+        principal.FindFirst("department")?.Value.ShouldBe("sales");
+    }
+
+    [Fact(DisplayName = "AddKyrolusJwtAuth Rejects Short Or Whitespace SecretKey")]
+    public void AddKyrolusJwtAuth_RejectsShortOrWhitespaceSecretKey()
+    {
+        var services = new ServiceCollection();
+        Should.Throw<ArgumentException>(() =>
+            services.AddKyrolusJwtAuth(o => o.SecretKey = "too-short-secret"));
+    }
 }

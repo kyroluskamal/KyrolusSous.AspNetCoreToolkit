@@ -21,6 +21,15 @@ public interface IKyrolusPasskeyService
         KyrolusPasskeyRegistrationResponse response,
         CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Verifies a WebAuthn passkey registration response and enforces that the consumed registration challenge
+    /// belongs to <paramref name="expectedUserId"/> before persisting the credential.
+    /// </summary>
+    Task<KyrolusPasskeyVerificationResult> VerifyRegistrationAsync(
+        KyrolusPasskeyRegistrationResponse response,
+        string expectedUserId,
+        CancellationToken cancellationToken = default);
+
     Task<KyrolusPasskeyAuthenticationOptions> CreateAuthenticationOptionsAsync(
         string? userId = null,
         CancellationToken cancellationToken = default);
@@ -82,15 +91,33 @@ public sealed class KyrolusPasskeyService(
             _options.RequireUserVerification ? "required" : "preferred");
     }
 
-    public async Task<KyrolusPasskeyVerificationResult> VerifyRegistrationAsync(
+    public Task<KyrolusPasskeyVerificationResult> VerifyRegistrationAsync(
         KyrolusPasskeyRegistrationResponse response,
         CancellationToken cancellationToken = default)
+        => VerifyRegistrationCoreAsync(response, expectedUserId: null, cancellationToken);
+
+    public Task<KyrolusPasskeyVerificationResult> VerifyRegistrationAsync(
+        KyrolusPasskeyRegistrationResponse response,
+        string expectedUserId,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(expectedUserId);
+        return VerifyRegistrationCoreAsync(response, expectedUserId, cancellationToken);
+    }
+
+    private async Task<KyrolusPasskeyVerificationResult> VerifyRegistrationCoreAsync(
+        KyrolusPasskeyRegistrationResponse response,
+        string? expectedUserId,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(response);
 
         var challenge = await _store.ConsumeChallengeAsync(response.ChallengeId, cancellationToken).ConfigureAwait(false);
         if (challenge is null || challenge.Purpose != KyrolusPasskeyChallengePurpose.Registration || string.IsNullOrWhiteSpace(challenge.UserId))
             return KyrolusPasskeyVerificationResult.Fail("Invalid or already-consumed registration challenge.");
+
+        if (expectedUserId is not null && !string.Equals(challenge.UserId, expectedUserId, StringComparison.Ordinal))
+            return KyrolusPasskeyVerificationResult.Fail("Registration challenge does not belong to the authenticated user.");
 
         if (_timeProvider.GetUtcNow() > challenge.ExpiresAtUtc)
             return KyrolusPasskeyVerificationResult.Fail("Registration challenge has expired.");
@@ -128,7 +155,8 @@ public sealed class KyrolusPasskeyService(
             response.FriendlyName,
             LastUsedAtUtc: null,
             IsBackupEligible: (flags & FlagBackupEligible) != 0,
-            IsBackedUp: (flags & FlagBackupState) != 0);
+            IsBackedUp: (flags & FlagBackupState) != 0,
+            IsUserVerified: (flags & FlagUserVerified) != 0);
 
         await _store.AddCredentialAsync(credential, cancellationToken).ConfigureAwait(false);
         return KyrolusPasskeyVerificationResult.Success(credential);
@@ -189,7 +217,7 @@ public sealed class KyrolusPasskeyService(
         if (clientDataError is not null)
             return KyrolusPasskeyVerificationResult.Fail(clientDataError);
 
-        var authDataError = ValidateAuthenticatorData(response.AuthenticatorData, out _, out var signCount);
+        var authDataError = ValidateAuthenticatorData(response.AuthenticatorData, out var flags, out var signCount);
         if (authDataError is not null)
             return KyrolusPasskeyVerificationResult.Fail(authDataError);
 
@@ -219,8 +247,25 @@ public sealed class KyrolusPasskeyService(
             return KyrolusPasskeyVerificationResult.Fail("Invalid passkey cryptographic signature.");
 
         var now = _timeProvider.GetUtcNow();
-        await _store.UpdateSignCountAsync(credential.CredentialId, signCount, now, cancellationToken).ConfigureAwait(false);
-        var updated = credential with { SignCount = signCount, LastUsedAtUtc = now };
+        if (_store is IKyrolusAtomicPasskeyStore atomicStore)
+        {
+            var advanced = await atomicStore
+                .TryAdvanceSignCountAsync(credential.CredentialId, credential.SignCount, signCount, now, _options.EnforceSignCount, cancellationToken)
+                .ConfigureAwait(false);
+            if (!advanced)
+                return KyrolusPasskeyVerificationResult.Fail("Sign count did not advance; possible cloned authenticator.");
+        }
+        else
+        {
+            await _store.UpdateSignCountAsync(credential.CredentialId, signCount, now, cancellationToken).ConfigureAwait(false);
+        }
+
+        var updated = credential with
+        {
+            SignCount = signCount,
+            LastUsedAtUtc = now,
+            IsUserVerified = (flags & FlagUserVerified) != 0
+        };
         return KyrolusPasskeyVerificationResult.Success(updated);
     }
 
@@ -254,6 +299,13 @@ public sealed class KyrolusPasskeyService(
             var origin = originProp.GetString();
             if (string.IsNullOrWhiteSpace(origin) || !_options.AllowedOrigins.Contains(origin))
                 return $"Origin '{origin}' is not in AllowedOrigins.";
+
+            if (!_options.AllowCrossOrigin &&
+                root.TryGetProperty("crossOrigin", out var crossOriginProp) &&
+                crossOriginProp.ValueKind == JsonValueKind.True)
+            {
+                return "Cross-origin WebAuthn ceremonies are not allowed.";
+            }
 
             return null;
         }

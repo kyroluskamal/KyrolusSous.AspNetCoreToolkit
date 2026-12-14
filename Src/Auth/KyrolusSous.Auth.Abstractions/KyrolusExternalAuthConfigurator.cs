@@ -118,12 +118,17 @@ public static class KyrolusExternalAuthConfigurator
     {
         // Chained, not replaced: whatever the caller wired up still runs.
         var previous = target.Events.OnCreatingTicket;
+        var resolvedScheme = source.ResolveScheme(providerName);
 
         target.Events.OnCreatingTicket = async context =>
         {
             await previous(context).ConfigureAwait(false);
 
-            var info = CreateLoginInfo(context, providerName);
+            var effectiveProviderName = !string.IsNullOrWhiteSpace(resolvedScheme)
+                ? resolvedScheme
+                : (!string.IsNullOrWhiteSpace(context.Scheme?.Name) ? context.Scheme.Name : providerName);
+
+            var info = CreateLoginInfo(context, effectiveProviderName);
 
             if (string.IsNullOrWhiteSpace(info.ProviderKey))
             {
@@ -169,11 +174,47 @@ public static class KyrolusExternalAuthConfigurator
             else if (result.AdditionalClaims.Count > 0 &&
                      context.Principal?.Identities.FirstOrDefault() is { } identity)
             {
-                identity.AddClaims(result.AdditionalClaims);
+                StripUntrustedProviderClaims(identity, result.AdditionalClaims);
+                foreach (var claim in result.AdditionalClaims)
+                {
+                    if (string.Equals(claim.Type, KyrolusAuthConstants.Claims.Role, StringComparison.OrdinalIgnoreCase) &&
+                        !string.Equals(identity.RoleClaimType, claim.Type, StringComparison.Ordinal))
+                    {
+                        identity.AddClaim(new Claim(identity.RoleClaimType, claim.Value, claim.ValueType, claim.Issuer));
+                    }
+
+                    identity.AddClaim(claim);
+                }
             }
 
             StampProviderClaims(context.Principal, info);
         };
+    }
+
+    private static void StripUntrustedProviderClaims(ClaimsIdentity identity, IReadOnlyList<Claim> localClaims)
+    {
+        var typesToStrip = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            KyrolusAuthConstants.Claims.Sub,
+            KyrolusAuthConstants.Claims.Role,
+            ClaimTypes.Role,
+            identity.RoleClaimType,
+            KyrolusAuthConstants.Claims.TenantId,
+            "tenant",
+            KyrolusAuthConstants.Claims.Provider,
+            KyrolusAuthConstants.Claims.ProviderKey
+        };
+
+        foreach (var claim in localClaims)
+        {
+            typesToStrip.Add(claim.Type);
+        }
+
+        var existingToRemove = identity.Claims.Where(c => typesToStrip.Contains(c.Type)).ToList();
+        foreach (var existing in existingToRemove)
+        {
+            identity.RemoveClaim(existing);
+        }
     }
 
     /// <summary>
@@ -187,13 +228,16 @@ public static class KyrolusExternalAuthConfigurator
             return;
         }
 
-        if (!identity.HasClaim(c => c.Type == KyrolusAuthConstants.Claims.Provider))
+        foreach (var existing in identity.Claims.Where(c =>
+                     string.Equals(c.Type, KyrolusAuthConstants.Claims.Provider, StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(c.Type, KyrolusAuthConstants.Claims.ProviderKey, StringComparison.OrdinalIgnoreCase)).ToList())
         {
-            identity.AddClaim(new Claim(KyrolusAuthConstants.Claims.Provider, info.ProviderName));
+            identity.RemoveClaim(existing);
         }
 
-        if (info.ProviderKey.Length > 0 &&
-            !identity.HasClaim(c => c.Type == KyrolusAuthConstants.Claims.ProviderKey))
+        identity.AddClaim(new Claim(KyrolusAuthConstants.Claims.Provider, info.ProviderName));
+
+        if (info.ProviderKey.Length > 0)
         {
             identity.AddClaim(new Claim(KyrolusAuthConstants.Claims.ProviderKey, info.ProviderKey));
         }

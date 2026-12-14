@@ -6,7 +6,8 @@ namespace KyrolusSous.Auth.Tokens.UnitTests;
 
 public class UserTokenServiceTests
 {
-    private readonly KyrolusUserTokenService _service = new();
+    private const string TestSecretKey = "test-user-token-signing-secret-key-at-least-32-chars!";
+    private readonly KyrolusUserTokenService _service = new(new KyrolusUserTokenOptions { SecretKey = TestSecretKey });
 
     private readonly KyrolusAuthUser _user = new()
     {
@@ -99,11 +100,20 @@ public class UserTokenServiceTests
     public void DiRegistration_AddKyrolusUserTokens_RegistersService()
     {
         var services = new ServiceCollection();
-        services.AddKyrolusUserTokens();
+        services.AddKyrolusUserTokens(o => o.SecretKey = TestSecretKey);
 
         var provider = services.BuildServiceProvider();
 
         provider.GetService<IKyrolusUserTokenService>().ShouldNotBeNull();
+    }
+
+    [Fact(DisplayName = "Default Options Without SecretKey Are Rejected")]
+    public void DefaultOptions_WithoutSecretKey_AreRejected()
+    {
+        Should.Throw<ArgumentException>(() => new KyrolusUserTokenService());
+
+        var services = new ServiceCollection();
+        Should.Throw<ArgumentException>(() => services.AddKyrolusUserTokens());
     }
 
     [Fact(DisplayName = "Validate Token Fails Fast When Token Segments Have Modulo One Length")]
@@ -120,6 +130,7 @@ public class UserTokenServiceTests
     {
         var options = new KyrolusUserTokenOptions
         {
+            SecretKey = TestSecretKey,
             ClockSkew = TimeSpan.FromMinutes(1)
         };
         var serviceWithSkew = new KyrolusUserTokenService(options);
@@ -147,7 +158,7 @@ public class UserTokenServiceTests
         var payloadBytes = System.Text.Encoding.UTF8.GetBytes($"{_user.Id}|-100|{KyrolusTokenPurposes.PasswordReset}|{_user.SecurityStamp}");
         var payloadB64 = Convert.ToBase64String(payloadBytes).Replace("+", "-").Replace("/", "_").TrimEnd('=');
 
-        using var hmac = new System.Security.Cryptography.HMACSHA256(System.Text.Encoding.UTF8.GetBytes(new KyrolusUserTokenOptions().SecretKey));
+        using var hmac = new System.Security.Cryptography.HMACSHA256(System.Text.Encoding.UTF8.GetBytes(TestSecretKey));
         var sig = hmac.ComputeHash(payloadBytes);
         var sigB64 = Convert.ToBase64String(sig).Replace("+", "-").Replace("/", "_").TrimEnd('=');
 
@@ -174,5 +185,26 @@ public class UserTokenServiceTests
 
         var isPurposeMismatch = dpService.ValidateToken(_user, KyrolusTokenPurposes.PasswordReset, token);
         isPurposeMismatch.ShouldBeFalse();
+    }
+
+    [Fact(DisplayName = "Tokens Are Bound To Tenant Id Preventing Cross Tenant Replay")]
+    public void Tokens_AreBoundToTenantId_PreventingCrossTenantReplay()
+    {
+        var tenantAUser = new KyrolusAuthUser { Id = "u-1", SecurityStamp = "s-1", TenantId = "tenant-a" };
+        var tenantBUser = new KyrolusAuthUser { Id = "u-1", SecurityStamp = "s-1", TenantId = "tenant-b" };
+
+        var hmacToken = _service.GenerateToken(tenantAUser, KyrolusTokenPurposes.PasswordReset);
+        _service.ValidateToken(tenantAUser, KyrolusTokenPurposes.PasswordReset, hmacToken).ShouldBeTrue();
+        _service.ValidateToken(tenantBUser, KyrolusTokenPurposes.PasswordReset, hmacToken).ShouldBeFalse();
+
+        var services = new ServiceCollection();
+        services.AddDataProtection();
+        var sp = services.BuildServiceProvider();
+        var dpService = new KyrolusDataProtectionUserTokenService(
+            sp.GetRequiredService<Microsoft.AspNetCore.DataProtection.IDataProtectionProvider>());
+
+        var dpToken = dpService.GenerateToken(tenantAUser, KyrolusTokenPurposes.PasswordReset);
+        dpService.ValidateToken(tenantAUser, KyrolusTokenPurposes.PasswordReset, dpToken).ShouldBeTrue();
+        dpService.ValidateToken(tenantBUser, KyrolusTokenPurposes.PasswordReset, dpToken).ShouldBeFalse();
     }
 }

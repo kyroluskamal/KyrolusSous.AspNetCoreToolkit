@@ -27,13 +27,26 @@ public class TokenRevocationTests
     [Fact(DisplayName = "Expired Revoked Token Cleans Up Automatically")]
     public async Task ExpiredRevokedToken_CleansUpAutomatically()
     {
+        var zeroSkewBlacklist = new KyrolusInMemoryTokenBlacklist(new KyrolusTokenRevocationOptions { ClockSkew = TimeSpan.Zero });
         var jti = "expired-token-jti";
         var pastExpiry = DateTimeOffset.UtcNow.AddSeconds(-5);
 
-        await _blacklist.RevokeTokenAsync(jti, pastExpiry);
+        await zeroSkewBlacklist.RevokeTokenAsync(jti, pastExpiry);
 
-        // Since expiresAt is in the past, checking it will clean it up and return false
-        (await _blacklist.IsTokenRevokedAsync(jti)).ShouldBeFalse();
+        // Since expiresAt is in the past with zero clock skew, checking it returns false
+        (await zeroSkewBlacklist.IsTokenRevokedAsync(jti)).ShouldBeFalse();
+    }
+
+    [Fact(DisplayName = "Revoked Token Remains Blacklisted Within Default ClockSkew Window")]
+    public async Task RevokedToken_RemainsBlacklisted_WithinDefaultClockSkewWindow()
+    {
+        var jti = "clock-skew-protected-jti";
+        var justExpired = DateTimeOffset.UtcNow.AddSeconds(-30);
+
+        await _blacklist.RevokeTokenAsync(jti, justExpired);
+
+        // Default 5-minute clock skew prevents token resurrection during JWT validation skew window
+        (await _blacklist.IsTokenRevokedAsync(jti)).ShouldBeTrue();
     }
 
     [Fact(DisplayName = "User Revocation Revokes Older Tokens And Allows Newer")]
@@ -95,11 +108,12 @@ public class TokenRevocationTests
     [Fact(DisplayName = "Purge Expired Revocations Cleans Up Unqueried Jtis")]
     public async Task PurgeExpiredRevocations_CleansUpUnqueriedJtis()
     {
+        var zeroSkewBlacklist = new KyrolusInMemoryTokenBlacklist(new KyrolusTokenRevocationOptions { ClockSkew = TimeSpan.Zero });
         // Add revocation that expires shortly
-        await _blacklist.RevokeTokenAsync("unqueried-expired-jti", DateTimeOffset.UtcNow.AddMilliseconds(50));
+        await zeroSkewBlacklist.RevokeTokenAsync("unqueried-expired-jti", DateTimeOffset.UtcNow.AddMilliseconds(50));
         await Task.Delay(100);
 
-        var count = await _blacklist.PurgeExpiredRevocationsAsync();
+        var count = await zeroSkewBlacklist.PurgeExpiredRevocationsAsync();
         count.ShouldBeGreaterThanOrEqualTo(1);
     }
 
@@ -187,7 +201,7 @@ public class TokenRevocationTests
     public async Task RevokeTokenAsync_IgnoresTokens_AlreadyExpired()
     {
         var expiredJti = "already-expired-jti";
-        var pastExpiry = DateTimeOffset.UtcNow.AddMinutes(-5);
+        var pastExpiry = DateTimeOffset.UtcNow.AddMinutes(-10);
 
         await _blacklist.RevokeTokenAsync(expiredJti, pastExpiry);
 
@@ -203,15 +217,16 @@ public class TokenRevocationTests
 
         var jti = "distributed-jti-123";
         var expiresAt = DateTimeOffset.UtcNow.AddMinutes(30);
+        var expectedEffectiveExpiry = expiresAt.Add(TimeSpan.FromMinutes(5));
 
         cache.GetAsync<long?>($"auth:revoked:jti:{jti}", Arg.Any<CancellationToken>())
-            .Returns(expiresAt.ToUnixTimeSeconds());
+            .Returns(expectedEffectiveExpiry.ToUnixTimeSeconds());
 
         var isRevoked = await blacklist.IsTokenRevokedAsync(jti);
         isRevoked.ShouldBeTrue();
 
         await blacklist.RevokeTokenAsync(jti, expiresAt);
-        await cache.Received(1).SetAsync($"auth:revoked:jti:{jti}", expiresAt.ToUnixTimeSeconds(), Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>());
+        await cache.Received(1).SetAsync($"auth:revoked:jti:{jti}", expectedEffectiveExpiry.ToUnixTimeSeconds(), Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>());
     }
 
     [Fact(DisplayName = "Cache Token Blacklist Revokes User Tokens Correctly")]
@@ -348,6 +363,50 @@ public class TokenRevocationTests
         await pipeline(context);
 
         context.Response.StatusCode.ShouldBe(StatusCodes.Status401Unauthorized);
+    }
+
+    [Fact(DisplayName = "Validator Rejects Revoked Impersonator Actor Id")]
+    public async Task Validator_RejectsRevokedImpersonatorActorId()
+    {
+        var adminId = "revoked-admin-1";
+        var cutoff = DateTimeOffset.UtcNow;
+        await _blacklist.RevokeUserTokensAsync(adminId, cutoff);
+
+        var impersonated = new ClaimsPrincipal(new ClaimsIdentity([
+            new Claim("sub", "victim-user-1"),
+            new Claim("is_impersonating", "true"),
+            new Claim("actor_id", adminId),
+            new Claim("iat", cutoff.AddMinutes(-2).ToUnixTimeSeconds().ToString())
+        ], "Bearer"));
+
+        (await KyrolusTokenRevocationValidator.IsValidAsync(impersonated, _blacklist)).ShouldBeFalse();
+    }
+
+    [Fact(DisplayName = "Validator Fails Closed When Revoked User Token Lacks Iat")]
+    public async Task Validator_FailsClosed_WhenRevokedUserTokenLacksIat()
+    {
+        var userId = "user-missing-iat";
+        await _blacklist.RevokeUserTokensAsync(userId, DateTimeOffset.UtcNow);
+
+        var principal = new ClaimsPrincipal(new ClaimsIdentity([
+            new Claim("sub", userId)
+        ], "Bearer"));
+
+        (await KyrolusTokenRevocationValidator.IsValidAsync(principal, _blacklist)).ShouldBeFalse();
+    }
+
+    [Fact(DisplayName = "Middleware Fails Closed When Blacklist Not Registered")]
+    public async Task Middleware_FailsClosed_WhenBlacklistNotRegistered()
+    {
+        var services = new ServiceCollection().BuildServiceProvider();
+        var middleware = new KyrolusTokenRevocationMiddleware(_ => Task.CompletedTask);
+        var context = new DefaultHttpContext
+        {
+            RequestServices = services,
+            User = new ClaimsPrincipal(new ClaimsIdentity([new Claim("sub", "user-1")], "Bearer"))
+        };
+
+        await Should.ThrowAsync<InvalidOperationException>(() => middleware.InvokeAsync(context));
     }
 }
 

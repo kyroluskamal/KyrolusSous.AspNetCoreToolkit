@@ -60,28 +60,31 @@ public sealed class KyrolusJwtTokenService : IKyrolusJwtTokenService
 
         foreach (var (key, value) in user.Claims)
         {
-            claims.Add(new Claim(key, value));
+            if (KyrolusClaimSanitizer.IsDisallowedCustomClaimType(key))
+            {
+                continue;
+            }
+
+            claims.Add(new Claim(key.Trim(), value));
         }
 
         if (additionalClaims is not null)
         {
-            var singleValuedCoreClaimTypes = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-            {
-                JwtRegisteredClaimNames.Sub,
-                JwtRegisteredClaimNames.Name,
-                JwtRegisteredClaimNames.Jti,
-                JwtRegisteredClaimNames.Iat,
-                JwtRegisteredClaimNames.Email,
-                "email_verified",
-                "tenant_id"
-            };
-
             foreach (var claim in additionalClaims)
             {
-                if (!singleValuedCoreClaimTypes.Contains(claim.Type))
+                if (string.IsNullOrWhiteSpace(claim.Type))
                 {
-                    claims.Add(claim);
+                    continue;
                 }
+
+                var trimmedType = claim.Type.Trim();
+                if (KyrolusClaimSanitizer.ProtectedJwtCoreClaimTypes.Contains(trimmedType)
+                    || KyrolusClaimSanitizer.IsSensitiveClaimType(trimmedType))
+                {
+                    continue;
+                }
+
+                claims.Add(claim);
             }
         }
 

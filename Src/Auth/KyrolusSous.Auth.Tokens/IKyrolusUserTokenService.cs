@@ -55,9 +55,10 @@ public sealed class KyrolusUserTokenService : IKyrolusUserTokenService
 
         var expiresUnixSeconds = DateTimeOffset.UtcNow.Add(lifetime).ToUnixTimeSeconds();
         var stamp = user.SecurityStamp ?? string.Empty;
+        var tenantId = user.TenantId ?? string.Empty;
 
-        // Payload format: EscapedUserId|ExpiresUnixSeconds|EscapedPurpose|EscapedSecurityStamp
-        var payloadString = $"{Uri.EscapeDataString(user.Id)}|{expiresUnixSeconds}|{Uri.EscapeDataString(purpose)}|{Uri.EscapeDataString(stamp)}";
+        // Payload format: EscapedUserId|ExpiresUnixSeconds|EscapedPurpose|EscapedSecurityStamp|EscapedTenantId
+        var payloadString = $"{Uri.EscapeDataString(user.Id)}|{expiresUnixSeconds}|{Uri.EscapeDataString(purpose)}|{Uri.EscapeDataString(stamp)}|{Uri.EscapeDataString(tenantId)}";
         var payloadBytes = Encoding.UTF8.GetBytes(payloadString);
         var payloadBase64 = ToBase64Url(payloadBytes);
 
@@ -111,7 +112,7 @@ public sealed class KyrolusUserTokenService : IKyrolusUserTokenService
         }
 
         var segments = payloadString.Split('|');
-        if (segments.Length != 4)
+        if (segments.Length != 5)
         {
             return false;
         }
@@ -120,12 +121,14 @@ public sealed class KyrolusUserTokenService : IKyrolusUserTokenService
         string expiresUnixStr;
         string tokenPurpose;
         string tokenSecurityStamp;
+        string tokenTenantId;
         try
         {
             userId = Uri.UnescapeDataString(segments[0]);
             expiresUnixStr = segments[1];
             tokenPurpose = Uri.UnescapeDataString(segments[2]);
             tokenSecurityStamp = Uri.UnescapeDataString(segments[3]);
+            tokenTenantId = Uri.UnescapeDataString(segments[4]);
         }
         catch
         {
@@ -138,7 +141,14 @@ public sealed class KyrolusUserTokenService : IKyrolusUserTokenService
             return false;
         }
 
-        // 2. Verify Purpose
+        // 2. Verify Tenant ID
+        var currentTenantId = user.TenantId ?? string.Empty;
+        if (!string.Equals(tokenTenantId, currentTenantId, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        // 3. Verify Purpose
         if (!string.Equals(tokenPurpose, purpose, StringComparison.Ordinal))
         {
             return false;

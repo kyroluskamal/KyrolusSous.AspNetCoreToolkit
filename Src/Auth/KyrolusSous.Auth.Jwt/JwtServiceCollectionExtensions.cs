@@ -26,6 +26,11 @@ public static class JwtServiceCollectionExtensions
         var options = new KyrolusJwtOptions();
         configure(options);
 
+        if (string.IsNullOrWhiteSpace(options.SecretKey) || options.SecretKey.Length < 32)
+        {
+            throw new ArgumentException("SecretKey must be at least 32 characters (256 bits) long.", nameof(configure));
+        }
+
         services.TryAddSingleton(options);
         services.TryAddSingleton<IKyrolusJwtTokenService, KyrolusJwtTokenService>();
 
@@ -60,6 +65,11 @@ public static class JwtServiceCollectionExtensions
 
         var options = new KyrolusJwtOptions();
         configure(options);
+
+        if (string.IsNullOrWhiteSpace(options.SecretKey) || options.SecretKey.Length < 32)
+        {
+            throw new ArgumentException("SecretKey must be at least 32 characters (256 bits) long.", nameof(configure));
+        }
 
         services.TryAddSingleton(options);
         services.TryAddSingleton<IKyrolusJwtTokenService, KyrolusJwtTokenService>();

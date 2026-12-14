@@ -18,7 +18,7 @@ public static class ServiceCollectionExtensions
 
         services.TryAddSingleton(options);
         services.TryAddSingleton<IKyrolusSessionStore, KyrolusInMemorySessionStore>();
-        services.TryAddSingleton<IKyrolusSessionManager, KyrolusSessionManager>();
+        services.TryAddScoped<IKyrolusSessionManager, KyrolusSessionManager>();
 
         return services;
     }

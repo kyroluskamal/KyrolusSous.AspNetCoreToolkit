@@ -63,10 +63,10 @@ public sealed class KyrolusExternalLoginHandlerTests
         result.ErrorCode.ShouldBe(KyrolusAuthConstants.Errors.ExternalLoginFailed);
     }
 
-    [Fact(DisplayName = "A verified email links to an existing account when allowed")]
+    [Fact(DisplayName = "A verified email links to an existing confirmed account when allowed")]
     public async Task A_verified_email_links_to_an_existing_account_when_allowed()
     {
-        var existing = _store.Add(new KyrolusAuthUser { UserName = "ada", Email = "ada@contoso.com" });
+        var existing = _store.Add(new KyrolusAuthUser { UserName = "ada", Email = "ada@contoso.com", EmailConfirmed = true });
         var options = new KyrolusGoogleAuthOptions { LinkToExistingUserByEmail = true };
 
         var result = await CreateHandler().HandleAsync(LoginInfo(), options);
@@ -77,6 +77,18 @@ public sealed class KyrolusExternalLoginHandlerTests
 
         var linked = await _store.FindByExternalLoginAsync(KyrolusAuthConstants.Providers.Google, "google-123");
         linked!.Id.ShouldBe(existing.Id);
+    }
+
+    [Fact(DisplayName = "An unconfirmed local account is never linked by email")]
+    public async Task An_unconfirmed_local_account_is_never_linked_by_email()
+    {
+        _store.Add(new KyrolusAuthUser { UserName = "ada", Email = "ada@contoso.com", EmailConfirmed = false });
+        var options = new KyrolusGoogleAuthOptions { LinkToExistingUserByEmail = true };
+
+        var result = await CreateHandler().HandleAsync(LoginInfo(), options);
+
+        result.Succeeded.ShouldBeFalse();
+        result.ErrorCode.ShouldBe(KyrolusAuthConstants.Errors.UserNotFound);
     }
 
     [Fact(DisplayName = "An unverified email never links to an existing account")]

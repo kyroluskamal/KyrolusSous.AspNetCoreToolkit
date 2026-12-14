@@ -201,4 +201,47 @@ public class EfAuthUserStoreTests
         userAfter.ShouldNotBeNull();
         userAfter.AccessFailedCount.ShouldBe(0);
     }
+
+    [Fact(DisplayName = "Create Async Rejects Case Insensitive Duplicate UserName And Email")]
+    public async Task CreateAsync_RejectsCaseInsensitiveDuplicateUserNameAndEmail()
+    {
+        using var db = CreateDbContext(nameof(CreateAsync_RejectsCaseInsensitiveDuplicateUserNameAndEmail));
+        var store = new KyrolusEfAuthUserStore<TestAuthDbContext>(db);
+
+        await store.CreateAsync(new KyrolusAuthUser { UserName = "Alice", Email = "Alice@Example.com" });
+
+        await Should.ThrowAsync<InvalidOperationException>(async () =>
+            await store.CreateAsync(new KyrolusAuthUser { UserName = "  alice  ", Email = "other@example.com" }));
+
+        await Should.ThrowAsync<InvalidOperationException>(async () =>
+            await store.CreateAsync(new KyrolusAuthUser { UserName = "bob", Email = "ALICE@EXAMPLE.COM" }));
+    }
+
+    [Fact(DisplayName = "EF Token Blacklist Retains Revoked Token Across Default ClockSkew")]
+    public async Task EfTokenBlacklist_RetainsRevokedTokenAcrossDefaultClockSkew()
+    {
+        using var db = CreateDbContext(nameof(EfTokenBlacklist_RetainsRevokedTokenAcrossDefaultClockSkew));
+        var blacklist = new KyrolusEfTokenBlacklist<TestAuthDbContext>(db);
+
+        await blacklist.RevokeTokenAsync("ef-skew-jti", DateTimeOffset.UtcNow.AddSeconds(-30));
+        (await blacklist.IsTokenRevokedAsync("ef-skew-jti")).ShouldBeTrue();
+    }
+
+    [Fact(DisplayName = "EF Record Failed Attempt Is Monotonic")]
+    public async Task EfRecordFailedAttempt_IsMonotonic()
+    {
+        using var db = CreateDbContext(nameof(EfRecordFailedAttempt_IsMonotonic));
+        var store = new KyrolusEfAuthUserStore<TestAuthDbContext>(db);
+
+        var user = await store.CreateAsync(new KyrolusAuthUser { UserName = "mono-user" });
+        var laterLockout = DateTimeOffset.UtcNow.AddMinutes(30);
+        await store.RecordFailedAttemptAsync(user.Id, 5, laterLockout);
+
+        // Stale lower count / earlier lockout must not regress state
+        await store.RecordFailedAttemptAsync(user.Id, 2, DateTimeOffset.UtcNow.AddMinutes(5));
+
+        var updated = await store.FindByIdAsync(user.Id);
+        updated!.AccessFailedCount.ShouldBe(5);
+        updated.LockoutEnd.ShouldBe(laterLockout);
+    }
 }

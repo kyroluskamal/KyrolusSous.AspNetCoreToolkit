@@ -17,7 +17,8 @@ public sealed record KyrolusPasskeyCredential(
     string? FriendlyName = null,
     DateTimeOffset? LastUsedAtUtc = null,
     bool IsBackupEligible = false,
-    bool IsBackedUp = false)
+    bool IsBackedUp = false,
+    bool IsUserVerified = false)
 {
     /// <summary>
     /// Converts this credential into .NET 11 ASP.NET Core Identity's <see cref="UserPasskeyInfo"/> representation.
@@ -29,7 +30,7 @@ public sealed record KyrolusPasskeyCredential(
             CreatedAtUtc,
             SignCount,
             transports: null,
-            isUserVerified: true,
+            isUserVerified: IsUserVerified,
             isBackupEligible: IsBackupEligible,
             isBackedUp: IsBackedUp,
             attestationObject: attestationObject ?? [],
@@ -55,7 +56,8 @@ public sealed record KyrolusPasskeyCredential(
             info.Name,
             LastUsedAtUtc: null,
             IsBackupEligible: info.IsBackupEligible,
-            IsBackedUp: info.IsBackedUp);
+            IsBackedUp: info.IsBackedUp,
+            IsUserVerified: info.IsUserVerified);
     }
 }
 

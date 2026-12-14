@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using KyrolusSous.Auth.Abstractions;
 using OpenIddict.Abstractions;
 using static OpenIddict.Abstractions.OpenIddictConstants;
 
@@ -18,21 +19,6 @@ namespace KyrolusSous.Auth.OpenIddict;
 public static class KyrolusClaimDestinations
 {
     /// <summary>
-    /// Claim types that must never leave the server: they exist to validate a session, and putting
-    /// them in a token hands an attacker the material to forge one.
-    /// </summary>
-    private static readonly string[] NeverEmitted =
-    [
-        "AspNet.Identity.SecurityStamp",
-        "security_stamp",
-        "SecurityStamp",
-        "password_hash",
-        "PasswordHash",
-        "concurrency_stamp",
-        "ConcurrencyStamp",
-    ];
-
-    /// <summary>
     /// Returns the destinations for a single claim, following OpenID Connect scope rules:
     /// the access token always gets the claim, and the identity token only gets it when the
     /// matching scope was granted.
@@ -44,7 +30,7 @@ public static class KyrolusClaimDestinations
         ArgumentNullException.ThrowIfNull(claim);
         ArgumentNullException.ThrowIfNull(principal);
 
-        if (Array.IndexOf(NeverEmitted, claim.Type) >= 0)
+        if (KyrolusClaimSanitizer.IsSensitiveClaimType(claim.Type))
         {
             yield break;
         }

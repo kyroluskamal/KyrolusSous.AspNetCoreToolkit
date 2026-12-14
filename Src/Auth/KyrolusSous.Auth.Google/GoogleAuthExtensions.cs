@@ -81,7 +81,31 @@ public static class GoogleAuthExtensions
             // and silently skipped encoding.
             if (!string.IsNullOrWhiteSpace(options.HostedDomain))
             {
-                google.AdditionalAuthorizationParameters["hd"] = options.HostedDomain;
+                var expectedDomain = options.HostedDomain.Trim();
+                google.AdditionalAuthorizationParameters["hd"] = expectedDomain;
+                google.ClaimActions.MapJsonKey("hd", "hd");
+
+                var priorOnCreatingTicket = google.Events.OnCreatingTicket;
+                google.Events.OnCreatingTicket = async context =>
+                {
+                    await priorOnCreatingTicket(context).ConfigureAwait(false);
+
+                    string? returnedHd = null;
+                    if (context.User.ValueKind == System.Text.Json.JsonValueKind.Object &&
+                        context.User.TryGetProperty("hd", out var hdElement) &&
+                        hdElement.ValueKind == System.Text.Json.JsonValueKind.String)
+                    {
+                        returnedHd = hdElement.GetString()?.Trim();
+                    }
+
+                    if (!string.Equals(returnedHd, expectedDomain, StringComparison.OrdinalIgnoreCase))
+                    {
+                        throw new KyrolusExternalLoginException(
+                            provider,
+                            KyrolusAuthConstants.Errors.ExternalLoginDenied,
+                            $"Google account does not belong to required hosted domain '{expectedDomain}'.");
+                    }
+                };
             }
 
             if (!string.IsNullOrWhiteSpace(options.Prompt))

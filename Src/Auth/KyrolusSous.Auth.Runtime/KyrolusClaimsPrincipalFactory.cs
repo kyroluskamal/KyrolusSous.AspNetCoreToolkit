@@ -61,9 +61,8 @@ public sealed class KyrolusClaimsPrincipalFactory(IOptions<KyrolusAuthOptions> o
                 ClaimValueTypes.Boolean));
         }
 
-        // Roles drive authorization, not disclosure, so they are not withheld unless the
-        // application explicitly asked for scope gating and did not grant the roles scope.
-        if (!_options.EnforceScopeBasedClaims || IsGranted(grantedScopes, RolesScope) || grantedScopes.Count == 0)
+        // Roles are emitted only when scope-based claim gating is disabled or the roles scope was granted.
+        if (!_options.EnforceScopeBasedClaims || IsGranted(grantedScopes, RolesScope))
         {
             foreach (var role in user.Roles)
             {
@@ -78,26 +77,42 @@ public sealed class KyrolusClaimsPrincipalFactory(IOptions<KyrolusAuthOptions> o
 
         foreach (var claim in user.Claims)
         {
-            if (!string.IsNullOrWhiteSpace(claim.Key) &&
-                !SensitiveClaimKeys.Contains(claim.Key) &&
-                !identity.HasClaim(claim.Key, claim.Value))
+            if (KyrolusClaimSanitizer.IsDisallowedCustomClaimType(claim.Key))
             {
-                identity.AddClaim(new Claim(claim.Key, claim.Value));
+                continue;
+            }
+
+            var claimType = claim.Key.Trim();
+            if (ProfileClaimKeys.Contains(claimType) && !IsGranted(grantedScopes, ProfileScope))
+            {
+                continue;
+            }
+
+            if (!identity.HasClaim(claimType, claim.Value))
+            {
+                identity.AddClaim(new Claim(claimType, claim.Value));
             }
         }
 
         return ValueTask.FromResult(new ClaimsPrincipal(identity));
     }
 
-    private static readonly HashSet<string> SensitiveClaimKeys = new(StringComparer.OrdinalIgnoreCase)
+    private static readonly HashSet<string> ProfileClaimKeys = new(StringComparer.OrdinalIgnoreCase)
     {
-        "password_hash",
-        "PasswordHash",
-        "security_stamp",
-        "SecurityStamp",
-        "concurrency_stamp",
-        "ConcurrencyStamp",
-        "AspNet.Identity.SecurityStamp"
+        "name",
+        "given_name",
+        "family_name",
+        "middle_name",
+        "nickname",
+        "preferred_username",
+        "profile",
+        "picture",
+        "website",
+        "gender",
+        "birthdate",
+        "zoneinfo",
+        "locale",
+        "updated_at"
     };
 
     private bool IsGranted(IReadOnlyCollection<string> grantedScopes, string scope)

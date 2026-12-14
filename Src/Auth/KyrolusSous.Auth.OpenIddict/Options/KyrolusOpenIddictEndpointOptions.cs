@@ -71,4 +71,10 @@ public sealed class KyrolusOpenIddictEndpointOptions
     /// challenging a scheme with nowhere to redirect produces a confusing loop.
     /// </remarks>
     public bool RequireExistingSession { get; set; }
+
+    /// <summary>
+    /// Gets or sets whether <c>GET</c> requests to the end-session endpoint must carry a valid
+    /// <c>id_token_hint</c> to prevent cross-site forced logout CSRF. Defaults to <c>true</c>.
+    /// </summary>
+    public bool RequireIdTokenHintForGetEndSession { get; set; } = true;
 }

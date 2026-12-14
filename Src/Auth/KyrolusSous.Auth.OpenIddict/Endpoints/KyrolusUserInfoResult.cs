@@ -17,6 +17,24 @@ namespace KyrolusSous.Auth.OpenIddict;
 /// </remarks>
 internal sealed class KyrolusUserInfoResult(KyrolusAuthUser user, ClaimsPrincipal principal) : IResult
 {
+    private static readonly HashSet<string> ProfileClaimKeys = new(StringComparer.OrdinalIgnoreCase)
+    {
+        Claims.Name,
+        Claims.GivenName,
+        Claims.FamilyName,
+        Claims.MiddleName,
+        Claims.Nickname,
+        Claims.PreferredUsername,
+        Claims.Profile,
+        Claims.Picture,
+        Claims.Website,
+        Claims.Gender,
+        Claims.Birthdate,
+        Claims.Zoneinfo,
+        Claims.Locale,
+        Claims.UpdatedAt
+    };
+
     public async Task ExecuteAsync(HttpContext httpContext)
     {
         ArgumentNullException.ThrowIfNull(httpContext);
@@ -25,29 +43,35 @@ internal sealed class KyrolusUserInfoResult(KyrolusAuthUser user, ClaimsPrincipa
         httpContext.Response.ContentType = "application/json; charset=utf-8";
 
         await using var writer = new Utf8JsonWriter(httpContext.Response.BodyWriter);
+        var writtenKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         writer.WriteStartObject();
 
         // sub is the one claim userinfo must always return, whatever the scopes.
         writer.WriteString(Claims.Subject, user.Id);
+        writtenKeys.Add(Claims.Subject);
 
         if (principal.HasScope(Scopes.Profile))
         {
-            WriteIfPresent(writer, Claims.Name, user.DisplayName ?? user.UserName);
-            WriteIfPresent(writer, Claims.PreferredUsername, user.UserName);
-            WriteIfPresent(writer, Claims.Picture, GetUserClaim(KyrolusAuthConstants.Claims.Picture));
+            WriteIfPresent(writer, writtenKeys, Claims.Name, user.DisplayName ?? user.UserName);
+            WriteIfPresent(writer, writtenKeys, Claims.PreferredUsername, user.UserName);
+            WriteIfPresent(writer, writtenKeys, Claims.Picture, GetUserClaim(KyrolusAuthConstants.Claims.Picture));
         }
 
         if (principal.HasScope(Scopes.Email) && !string.IsNullOrWhiteSpace(user.Email))
         {
             writer.WriteString(Claims.Email, user.Email);
+            writtenKeys.Add(Claims.Email);
             writer.WriteBoolean(Claims.EmailVerified, user.EmailConfirmed);
+            writtenKeys.Add(Claims.EmailVerified);
         }
 
         if (principal.HasScope(Scopes.Phone) && !string.IsNullOrWhiteSpace(user.PhoneNumber))
         {
             writer.WriteString(Claims.PhoneNumber, user.PhoneNumber);
+            writtenKeys.Add(Claims.PhoneNumber);
             writer.WriteBoolean(Claims.PhoneNumberVerified, user.PhoneNumberConfirmed);
+            writtenKeys.Add(Claims.PhoneNumberVerified);
         }
 
         if (principal.HasScope(Scopes.Roles) && user.Roles.Count > 0)
@@ -62,20 +86,30 @@ internal sealed class KyrolusUserInfoResult(KyrolusAuthUser user, ClaimsPrincipa
             }
 
             writer.WriteEndArray();
+            writtenKeys.Add(Claims.Role);
         }
 
-        WriteIfPresent(writer, KyrolusAuthConstants.Claims.TenantId, user.TenantId);
+        WriteIfPresent(writer, writtenKeys, KyrolusAuthConstants.Claims.TenantId, user.TenantId);
 
         foreach (var claim in user.Claims)
         {
-            // Picture is already emitted under the profile scope; re-emitting it here would
-            // disclose it to a client that only asked for openid.
-            if (string.Equals(claim.Key, KyrolusAuthConstants.Claims.Picture, StringComparison.Ordinal))
+            if (KyrolusClaimSanitizer.IsDisallowedCustomClaimType(claim.Key))
             {
                 continue;
             }
 
-            WriteIfPresent(writer, claim.Key, claim.Value);
+            var claimKey = claim.Key.Trim();
+            if (writtenKeys.Contains(claimKey))
+            {
+                continue;
+            }
+
+            if (ProfileClaimKeys.Contains(claimKey) && !principal.HasScope(Scopes.Profile))
+            {
+                continue;
+            }
+
+            WriteIfPresent(writer, writtenKeys, claimKey, claim.Value);
         }
 
         writer.WriteEndObject();
@@ -85,9 +119,9 @@ internal sealed class KyrolusUserInfoResult(KyrolusAuthUser user, ClaimsPrincipa
     private string? GetUserClaim(string claimType)
         => user.Claims.TryGetValue(claimType, out var value) ? value : null;
 
-    private static void WriteIfPresent(Utf8JsonWriter writer, string name, string? value)
+    private static void WriteIfPresent(Utf8JsonWriter writer, HashSet<string> writtenKeys, string name, string? value)
     {
-        if (!string.IsNullOrWhiteSpace(value))
+        if (!string.IsNullOrWhiteSpace(value) && writtenKeys.Add(name))
         {
             writer.WriteString(name, value);
         }

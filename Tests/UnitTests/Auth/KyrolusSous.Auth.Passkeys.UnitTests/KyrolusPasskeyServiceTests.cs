@@ -212,4 +212,61 @@ public sealed class KyrolusPasskeyServiceTests
         provider.GetRequiredService<IKyrolusPasskeyService>().ShouldNotBeNull();
         provider.GetRequiredService<IKyrolusPasskeyStore>().ShouldNotBeNull();
     }
+
+    [Fact(DisplayName = "PasskeyService: Rejects CrossOrigin ClientData And Enforces ExpectedUserId")]
+    public async Task PasskeyService_RejectsCrossOrigin_AndEnforcesExpectedUserId()
+    {
+        var (service, _) = CreateService();
+        using var ecdsa = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var credentialId = RandomNumberGenerator.GetBytes(16);
+
+        // 1. crossOrigin: true rejected by default
+        var crossOriginOpts = await service.CreateRegistrationOptionsAsync("user-1", "u1");
+        var crossOriginClientData = System.Text.Encoding.UTF8.GetBytes(
+            $$"""{"type":"webauthn.create","challenge":"{{crossOriginOpts.ChallengeBase64Url}}","origin":"{{Origin}}","crossOrigin":true}""");
+        var crossOriginResult = await service.VerifyRegistrationAsync(new KyrolusPasskeyRegistrationResponse(
+            crossOriginOpts.ChallengeId,
+            credentialId,
+            crossOriginClientData,
+            BuildAuthenticatorData(RpId, 0x05, 1),
+            ecdsa.ExportSubjectPublicKeyInfo()));
+        crossOriginResult.Succeeded.ShouldBeFalse();
+        crossOriginResult.Error.ShouldNotBeNull();
+        crossOriginResult.Error.ShouldContain("Cross-origin");
+
+        // 2. Expected user ID mismatch rejected
+        var mismatchOpts = await service.CreateRegistrationOptionsAsync("user-a", "ua");
+        var mismatchResult = await service.VerifyRegistrationAsync(
+            new KyrolusPasskeyRegistrationResponse(
+                mismatchOpts.ChallengeId,
+                credentialId,
+                BuildClientData("webauthn.create", mismatchOpts.ChallengeBase64Url),
+                BuildAuthenticatorData(RpId, 0x05, 1),
+                ecdsa.ExportSubjectPublicKeyInfo()),
+            expectedUserId: "user-b");
+        mismatchResult.Succeeded.ShouldBeFalse();
+        mismatchResult.Error.ShouldNotBeNull();
+        mismatchResult.Error.ShouldContain("authenticated user");
+
+        // 3. IsUserVerified flag preserved when RequireUserVerification = false (0x01 = UP only, UV = false)
+        var uvOptionalService = new KyrolusPasskeyService(new KyrolusInMemoryPasskeyStore(), new KyrolusPasskeyOptions
+        {
+            RelyingPartyId = RpId,
+            RelyingPartyName = "Kyrolus App",
+            AllowedOrigins = [with(StringComparer.OrdinalIgnoreCase), Origin],
+            RequireUserVerification = false
+        });
+        var uvFalseOpts = await uvOptionalService.CreateRegistrationOptionsAsync("user-uv", "uv");
+        var uvFalseResult = await uvOptionalService.VerifyRegistrationAsync(
+            new KyrolusPasskeyRegistrationResponse(
+                uvFalseOpts.ChallengeId,
+                credentialId,
+                BuildClientData("webauthn.create", uvFalseOpts.ChallengeBase64Url),
+                BuildAuthenticatorData(RpId, 0x01, 1),
+                ecdsa.ExportSubjectPublicKeyInfo()),
+            expectedUserId: "user-uv");
+        uvFalseResult.Succeeded.ShouldBeTrue();
+        uvFalseResult.Credential!.IsUserVerified.ShouldBeFalse();
+        uvFalseResult.Credential.ToIdentityPasskeyInfo().IsUserVerified.ShouldBeFalse();
+    }
 }

@@ -6,7 +6,7 @@ namespace KyrolusSous.Auth.Permissions;
 /// Specifies that the class or method that this attribute is applied to requires the specified permission(s).
 /// </summary>
 [AttributeUsage(AttributeTargets.Class | AttributeTargets.Method, AllowMultiple = true, Inherited = true)]
-public sealed class KyrolusRequirePermissionAttribute : AuthorizeAttribute
+public sealed class KyrolusRequirePermissionAttribute : AuthorizeAttribute, IAuthorizationRequirementData
 {
     public IReadOnlyList<string> Permissions { get; }
     public PermissionLogicalOperator LogicalOperator { get; set; } = PermissionLogicalOperator.And;
@@ -20,6 +20,9 @@ public sealed class KyrolusRequirePermissionAttribute : AuthorizeAttribute
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
     }
+
+    public IEnumerable<IAuthorizationRequirement> GetRequirements()
+        => [new KyrolusPermissionRequirement(Permissions, LogicalOperator)];
 }
 
 /// <summary>

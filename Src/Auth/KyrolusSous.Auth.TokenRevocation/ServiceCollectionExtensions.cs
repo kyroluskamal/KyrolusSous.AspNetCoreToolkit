@@ -11,8 +11,13 @@ public static class ServiceCollectionExtensions
     /// <summary>
     /// Adds Kyrolus token revocation and blacklist services with the in-memory blacklist.
     /// </summary>
-    public static IServiceCollection AddKyrolusTokenRevocation(this IServiceCollection services)
+    public static IServiceCollection AddKyrolusTokenRevocation(
+        this IServiceCollection services,
+        Action<KyrolusTokenRevocationOptions>? configure = null)
     {
+        var options = new KyrolusTokenRevocationOptions();
+        configure?.Invoke(options);
+        services.TryAddSingleton(options);
         services.TryAddSingleton<IKyrolusTokenBlacklist, KyrolusInMemoryTokenBlacklist>();
         return services;
     }
@@ -24,6 +29,7 @@ public static class ServiceCollectionExtensions
         this IServiceCollection services)
         where TBlacklist : class, IKyrolusTokenBlacklist
     {
+        services.TryAddSingleton(new KyrolusTokenRevocationOptions());
         services.Replace(ServiceDescriptor.Singleton<IKyrolusTokenBlacklist, TBlacklist>());
         return services;
     }
@@ -31,8 +37,13 @@ public static class ServiceCollectionExtensions
     /// <summary>
     /// Registers the distributed cache-backed token blacklist using <see cref="KyrolusSous.Caching.Abstractions.IKyrolusCacheProvider"/>.
     /// </summary>
-    public static IServiceCollection AddKyrolusCacheTokenBlacklist(this IServiceCollection services)
+    public static IServiceCollection AddKyrolusCacheTokenBlacklist(
+        this IServiceCollection services,
+        Action<KyrolusTokenRevocationOptions>? configure = null)
     {
+        var options = new KyrolusTokenRevocationOptions();
+        configure?.Invoke(options);
+        services.Replace(ServiceDescriptor.Singleton(options));
         services.Replace(ServiceDescriptor.Singleton<IKyrolusTokenBlacklist, KyrolusCacheTokenBlacklist>());
         return services;
     }

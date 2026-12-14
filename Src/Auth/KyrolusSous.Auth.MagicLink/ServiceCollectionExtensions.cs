@@ -18,7 +18,7 @@ public static class ServiceCollectionExtensions
 
         services.TryAddSingleton(options);
         services.TryAddSingleton<IKyrolusMagicLinkStore, KyrolusInMemoryMagicLinkStore>();
-        services.TryAddSingleton<IKyrolusMagicLinkService, KyrolusMagicLinkService>();
+        services.TryAddScoped<IKyrolusMagicLinkService, KyrolusMagicLinkService>();
 
         return services;
     }

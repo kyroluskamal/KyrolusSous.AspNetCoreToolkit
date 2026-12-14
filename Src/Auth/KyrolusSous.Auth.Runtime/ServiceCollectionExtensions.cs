@@ -62,7 +62,36 @@ public static class ServiceCollectionExtensions
     {
         ArgumentNullException.ThrowIfNull(services);
 
-        services.Add(ServiceDescriptor.Describe(typeof(IKyrolusAuthUserStore), typeof(TStore), lifetime));
+        services.Add(ServiceDescriptor.Describe(typeof(TStore), typeof(TStore), lifetime));
+        services.Add(ServiceDescriptor.Describe(
+            typeof(IKyrolusAuthUserStore),
+            static sp => sp.GetRequiredService<TStore>(),
+            lifetime));
+
+        if (typeof(IKyrolusAuthUserLockoutStore).IsAssignableFrom(typeof(TStore)))
+        {
+            services.Add(ServiceDescriptor.Describe(
+                typeof(IKyrolusAuthUserLockoutStore),
+                static sp => (IKyrolusAuthUserLockoutStore)sp.GetRequiredService<TStore>(),
+                lifetime));
+        }
+
+        if (typeof(IKyrolusAtomicAuthUserLockoutStore).IsAssignableFrom(typeof(TStore)))
+        {
+            services.Add(ServiceDescriptor.Describe(
+                typeof(IKyrolusAtomicAuthUserLockoutStore),
+                static sp => (IKyrolusAtomicAuthUserLockoutStore)sp.GetRequiredService<TStore>(),
+                lifetime));
+        }
+
+        if (typeof(IKyrolusAuthUserPasswordStore).IsAssignableFrom(typeof(TStore)))
+        {
+            services.Add(ServiceDescriptor.Describe(
+                typeof(IKyrolusAuthUserPasswordStore),
+                static sp => (IKyrolusAuthUserPasswordStore)sp.GetRequiredService<TStore>(),
+                lifetime));
+        }
+
         return services;
     }
 
@@ -88,6 +117,10 @@ public static class ServiceCollectionExtensions
         services.TryAddSingleton<IKyrolusAuthUserStore>(
             sp => sp.GetRequiredService<KyrolusInMemoryAuthUserStore>());
         services.TryAddSingleton<IKyrolusAuthUserLockoutStore>(
+            sp => sp.GetRequiredService<KyrolusInMemoryAuthUserStore>());
+        services.TryAddSingleton<IKyrolusAtomicAuthUserLockoutStore>(
+            sp => sp.GetRequiredService<KyrolusInMemoryAuthUserStore>());
+        services.TryAddSingleton<IKyrolusAuthUserPasswordStore>(
             sp => sp.GetRequiredService<KyrolusInMemoryAuthUserStore>());
 
         return services;

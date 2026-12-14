@@ -209,6 +209,12 @@ public class MagicLinkTests
 
         cache.GetAsync<KyrolusMagicLinkRecord>($"auth:magiclink:{tokenHash}", Arg.Any<CancellationToken>())
             .Returns(record);
+        cache.SetIfNotExistsAsync(
+                $"auth:magiclink:consumed:{tokenHash}",
+                true,
+                Arg.Any<KyrolusSous.Caching.Abstractions.KyrolusCacheEntryOptions>(),
+                Arg.Any<CancellationToken>())
+            .Returns(true);
 
         await store.SaveTokenAsync(tokenHash, "user-ml-1", "ml@example.com", expiresAt);
         await cache.Received(1).SetAsync($"auth:magiclink:{tokenHash}", Arg.Any<KyrolusMagicLinkRecord>(), Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>());
@@ -217,5 +223,38 @@ public class MagicLinkTests
         consumed.ShouldNotBeNull();
         consumed.UserId.ShouldBe("user-ml-1");
         await cache.Received(1).RemoveAsync($"auth:magiclink:{tokenHash}", Arg.Any<CancellationToken>());
+    }
+
+    [Fact(DisplayName = "Cache Magic Link Store Rejects Replay When Claim Marker Exists")]
+    public async Task CacheMagicLinkStore_RejectsReplay_WhenClaimMarkerExists()
+    {
+        var cache = NSubstitute.Substitute.For<KyrolusSous.Caching.Abstractions.IKyrolusCacheProvider>();
+        var store = new KyrolusCacheMagicLinkStore(cache);
+
+        var tokenHash = "replay-hash";
+        var expiresAt = DateTimeOffset.UtcNow.AddMinutes(15);
+        var record = new KyrolusMagicLinkRecord(tokenHash, "user-ml-2", "ml2@example.com", expiresAt);
+
+        cache.GetAsync<KyrolusMagicLinkRecord>($"auth:magiclink:{tokenHash}", Arg.Any<CancellationToken>())
+            .Returns(record);
+        cache.SetIfNotExistsAsync(
+                $"auth:magiclink:consumed:{tokenHash}",
+                true,
+                Arg.Any<KyrolusSous.Caching.Abstractions.KyrolusCacheEntryOptions>(),
+                Arg.Any<CancellationToken>())
+            .Returns(false);
+
+        var consumed = await store.ConsumeTokenAsync(tokenHash);
+        consumed.ShouldBeNull();
+    }
+
+    [Fact(DisplayName = "DI Registration Registers MagicLink Service As Scoped")]
+    public void DiRegistration_RegistersMagicLinkServiceAsScoped()
+    {
+        var services = new ServiceCollection();
+        services.AddKyrolusMagicLink();
+
+        var descriptor = services.Single(d => d.ServiceType == typeof(IKyrolusMagicLinkService));
+        descriptor.Lifetime.ShouldBe(ServiceLifetime.Scoped);
     }
 }

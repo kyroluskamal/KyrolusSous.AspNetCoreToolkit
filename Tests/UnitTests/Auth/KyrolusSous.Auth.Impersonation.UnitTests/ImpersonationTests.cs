@@ -14,7 +14,8 @@ public class ImpersonationTests
     {
         var adminIdentity = new ClaimsIdentity([
             new Claim(ClaimTypes.NameIdentifier, "admin-999"),
-            new Claim(ClaimTypes.Name, "Support SuperAdmin")
+            new Claim(ClaimTypes.Name, "Support SuperAdmin"),
+            new Claim(ClaimTypes.Role, "Admin")
         ], "AdminCookie");
 
         var adminUser = new ClaimsPrincipal(adminIdentity);
@@ -99,7 +100,8 @@ public class ImpersonationTests
     public void CreateImpersonatedPrincipal_Throws_WhenAdminImpersonatesSelf()
     {
         var adminUser = new ClaimsPrincipal(new ClaimsIdentity([
-            new Claim(ClaimTypes.NameIdentifier, "same-id")
+            new Claim(ClaimTypes.NameIdentifier, "same-id"),
+            new Claim(ClaimTypes.Role, "Admin")
         ], "AdminCookie"));
 
         var targetUser = new KyrolusAuthUser { Id = "same-id" };
@@ -114,7 +116,8 @@ public class ImpersonationTests
     public void CreateImpersonatedPrincipal_SanitizesTargetUserExistingImpersonationClaims()
     {
         var adminUser = new ClaimsPrincipal(new ClaimsIdentity([
-            new Claim(ClaimTypes.NameIdentifier, "admin-real")
+            new Claim(ClaimTypes.NameIdentifier, "admin-real"),
+            new Claim(ClaimTypes.Role, "Admin")
         ], "AdminCookie"));
 
         var maliciousTarget = new KyrolusAuthUser
@@ -137,7 +140,8 @@ public class ImpersonationTests
     public void IsImpersonationExpired_DetectsExpiredImpersonationSession()
     {
         var adminUser = new ClaimsPrincipal(new ClaimsIdentity([
-            new Claim(ClaimTypes.NameIdentifier, "admin-1")
+            new Claim(ClaimTypes.NameIdentifier, "admin-1"),
+            new Claim(ClaimTypes.Role, "Admin")
         ], "AdminCookie"));
         var targetUser = new KyrolusAuthUser { Id = "target-1" };
 
@@ -169,7 +173,8 @@ public class ImpersonationTests
     public void CreateImpersonatedPrincipal_TruncatesExcessiveReasonLength()
     {
         var admin = new ClaimsPrincipal(new ClaimsIdentity([
-            new Claim(ClaimTypes.NameIdentifier, "admin-1")
+            new Claim(ClaimTypes.NameIdentifier, "admin-1"),
+            new Claim(ClaimTypes.Role, "Admin")
         ], "AdminCookie"));
 
         var targetUser = new KyrolusAuthUser { Id = "target-user" };
@@ -186,12 +191,75 @@ public class ImpersonationTests
     public void CreateImpersonatedPrincipal_PreservesTenantId()
     {
         var admin = new ClaimsPrincipal(new ClaimsIdentity([
-            new Claim(ClaimTypes.NameIdentifier, "admin-1")
+            new Claim(ClaimTypes.NameIdentifier, "admin-1"),
+            new Claim(ClaimTypes.Role, "Admin"),
+            new Claim("tenant_id", "tenant-impersonate")
         ], "AdminCookie"));
 
         var targetUser = new KyrolusAuthUser { Id = "target-user", TenantId = "tenant-impersonate" };
 
         var principal = _service.CreateImpersonatedPrincipal(targetUser, admin);
         principal.FindFirst("tenant_id")?.Value.ShouldBe("tenant-impersonate");
+    }
+
+    [Fact(DisplayName = "Create Impersonated Principal Rejects Unauthorized Caller Role")]
+    public void CreateImpersonatedPrincipal_Rejects_UnauthorizedCallerRole()
+    {
+        var nonAdmin = new ClaimsPrincipal(new ClaimsIdentity([
+            new Claim(ClaimTypes.NameIdentifier, "user-1"),
+            new Claim(ClaimTypes.Role, "Customer")
+        ], "Cookie"));
+        var target = new KyrolusAuthUser { Id = "user-2", UserName = "victim" };
+
+        Should.Throw<UnauthorizedAccessException>(() =>
+            _service.CreateImpersonatedPrincipal(target, nonAdmin));
+    }
+
+    [Fact(DisplayName = "Create Impersonated Principal Rejects Cross Tenant And Protected Target")]
+    public void CreateImpersonatedPrincipal_Rejects_CrossTenantAndProtectedTarget()
+    {
+        var tenantAdmin = new ClaimsPrincipal(new ClaimsIdentity([
+            new Claim(ClaimTypes.NameIdentifier, "admin-1"),
+            new Claim(ClaimTypes.Role, "Admin"),
+            new Claim("tenant_id", "tenant-a")
+        ], "Cookie"));
+
+        var otherTenantTarget = new KyrolusAuthUser { Id = "u-2", UserName = "bob", TenantId = "tenant-b" };
+        Should.Throw<UnauthorizedAccessException>(() =>
+            _service.CreateImpersonatedPrincipal(otherTenantTarget, tenantAdmin));
+
+        var superAdminTarget = new KyrolusAuthUser { Id = "u-3", UserName = "root", TenantId = "tenant-a", Roles = ["SuperAdmin"] };
+        Should.Throw<UnauthorizedAccessException>(() =>
+            _service.CreateImpersonatedPrincipal(superAdminTarget, tenantAdmin));
+    }
+
+    [Fact(DisplayName = "Create Impersonated Principal Filters Sensitive And Reserved Target Claims")]
+    public void CreateImpersonatedPrincipal_Filters_SensitiveAndReservedTargetClaims()
+    {
+        var admin = new ClaimsPrincipal(new ClaimsIdentity([
+            new Claim(ClaimTypes.NameIdentifier, "admin-1"),
+            new Claim(ClaimTypes.Role, "Admin"),
+            new Claim("tenant_id", "tenant-a")
+        ], "Cookie"));
+
+        var target = new KyrolusAuthUser
+        {
+            Id = "u-4",
+            UserName = "alice",
+            TenantId = "tenant-a",
+            Claims = new Dictionary<string, string>
+            {
+                ["password_hash"] = "secret-hash",
+                ["role"] = "SuperAdmin",
+                ["tenant_id"] = "tenant-b",
+                ["department"] = "support"
+            }
+        };
+
+        var principal = _service.CreateImpersonatedPrincipal(target, admin);
+        principal.FindFirst("password_hash").ShouldBeNull();
+        principal.FindAll("role").ShouldBeEmpty();
+        principal.FindAll("tenant_id").Select(c => c.Value).ShouldBe(["tenant-a"]);
+        principal.FindFirst("department")?.Value.ShouldBe("support");
     }
 }

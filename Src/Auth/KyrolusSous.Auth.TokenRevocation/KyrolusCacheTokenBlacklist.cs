@@ -6,25 +6,29 @@ namespace KyrolusSous.Auth.TokenRevocation;
 /// Distributed implementation of <see cref="IKyrolusTokenBlacklist"/> using <see cref="IKyrolusCacheProvider"/> (e.g. Redis, HybridCache).
 /// Automatically synchronizes revoked JTIs and user revocation stamps across multi-node Kubernetes clusters.
 /// </summary>
-public sealed class KyrolusCacheTokenBlacklist(IKyrolusCacheProvider cacheProvider) : IKyrolusTokenBlacklist
+public sealed class KyrolusCacheTokenBlacklist(
+    IKyrolusCacheProvider cacheProvider,
+    KyrolusTokenRevocationOptions? options = null) : IKyrolusTokenBlacklist
 {
     private const string JtiPrefix = "auth:revoked:jti:";
     private const string UserPrefix = "auth:revoked:user:";
 
     private readonly IKyrolusCacheProvider _cache = cacheProvider ?? throw new ArgumentNullException(nameof(cacheProvider));
+    private readonly KyrolusTokenRevocationOptions _options = options ?? new KyrolusTokenRevocationOptions();
 
     public async Task RevokeTokenAsync(string jti, DateTimeOffset expiresAtUtc, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(jti);
         var now = DateTimeOffset.UtcNow;
-        if (expiresAtUtc <= now)
+        var effectiveExpiresAtUtc = expiresAtUtc.Add(_options.GetEffectiveClockSkew());
+        if (effectiveExpiresAtUtc <= now)
         {
             return;
         }
 
-        var ttl = expiresAtUtc - now;
+        var ttl = effectiveExpiresAtUtc - now;
         var key = $"{JtiPrefix}{jti.Trim()}";
-        await _cache.SetAsync(key, expiresAtUtc.ToUnixTimeSeconds(), ttl, cancellationToken);
+        await _cache.SetAsync(key, effectiveExpiresAtUtc.ToUnixTimeSeconds(), ttl, cancellationToken);
     }
 
     public async Task<bool> IsTokenRevokedAsync(string jti, CancellationToken cancellationToken = default)

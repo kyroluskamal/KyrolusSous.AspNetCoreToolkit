@@ -175,4 +175,34 @@ public class TotpAndRecoveryTests
         Should.Throw<ArgumentException>(() => _totp.GenerateCode(lowEntropySecret));
         _totp.ValidateCode(lowEntropySecret, "123456").ShouldBeFalse();
     }
+
+    [Fact(DisplayName = "Totp ValidateCode Rejects Replayed And Older TimeSteps")]
+    public void Totp_ValidateCode_RejectsReplayedAndOlderTimeSteps()
+    {
+        var secret = _totp.GenerateSecret();
+        var now = DateTimeOffset.UtcNow;
+        var code = _totp.GenerateCode(secret, now);
+
+        _totp.ValidateCode(secret, code, out var matchedStep, timestamp: now).ShouldBeTrue();
+        matchedStep.ShouldBeGreaterThan(0);
+
+        // Replay of the exact same time-step must fail
+        _totp.ValidateCode(secret, code, out _, lastUsedTimeStep: matchedStep, timestamp: now).ShouldBeFalse();
+    }
+
+    [Fact(DisplayName = "Recovery Code Hashing Uses Salted PBKDF2 And Preserves Legacy Verification")]
+    public void RecoveryCode_Hashing_UsesSaltedPbkdf2_AndPreservesLegacyVerification()
+    {
+        var hash1 = _recovery.HashRecoveryCode("ABCD1234EF");
+        var hash2 = _recovery.HashRecoveryCode("ABCD1234EF");
+
+        hash1.ShouldStartWith("$pbkdf2-sha256$");
+        hash1.ShouldNotBe(hash2);
+        _recovery.VerifyRecoveryCode("ABCD-1234-EF", hash1).ShouldBeTrue();
+        _recovery.VerifyRecoveryCode("WRONG12345", hash1).ShouldBeFalse();
+
+        // Minimum generated code length is at least 10 characters
+        var codes = _recovery.GenerateRecoveryCodes(count: 3, length: 4);
+        codes.All(c => c.Length >= 10).ShouldBeTrue();
+    }
 }

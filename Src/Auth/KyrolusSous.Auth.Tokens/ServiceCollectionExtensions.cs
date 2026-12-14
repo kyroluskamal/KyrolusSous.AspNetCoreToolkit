@@ -15,6 +15,11 @@ public static class ServiceCollectionExtensions
         var options = new KyrolusUserTokenOptions();
         configure?.Invoke(options);
 
+        if (string.IsNullOrWhiteSpace(options.SecretKey) || options.SecretKey.Length < 32)
+        {
+            throw new ArgumentException("SecretKey must be explicitly configured and at least 32 characters (256 bits) long.", nameof(configure));
+        }
+
         services.TryAddSingleton(options);
         services.TryAddSingleton<IKyrolusUserTokenService, KyrolusUserTokenService>();
 

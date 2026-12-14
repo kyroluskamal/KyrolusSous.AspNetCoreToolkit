@@ -9,7 +9,9 @@ public sealed class KyrolusMartenAuthUser
 {
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
     public string UserName { get; set; } = string.Empty;
+    public string NormalizedUserName { get; set; } = string.Empty;
     public string? Email { get; set; }
+    public string? NormalizedEmail { get; set; }
     public bool EmailConfirmed { get; set; }
     public string? PhoneNumber { get; set; }
     public bool PhoneNumberConfirmed { get; set; }
@@ -25,6 +27,11 @@ public sealed class KyrolusMartenAuthUser
     public string? SecurityStamp { get; set; }
 
     public IList<KyrolusMartenExternalLogin> ExternalLogins { get; set; } = [];
+
+    public static string NormalizeIdentifier(string value) => value.Trim().ToUpperInvariant();
+
+    public static string BuildExternalLoginId(string provider, string providerKey) =>
+        $"{provider.Trim()}\0{providerKey.Trim()}";
 
     public KyrolusAuthUser ToAuthUser()
     {
@@ -52,8 +59,10 @@ public sealed class KyrolusMartenAuthUser
     public void CopyFrom(KyrolusAuthUser user)
     {
         Id = user.Id;
-        UserName = user.UserName;
-        Email = user.Email;
+        UserName = user.UserName.Trim();
+        NormalizedUserName = NormalizeIdentifier(UserName);
+        Email = string.IsNullOrWhiteSpace(user.Email) ? null : user.Email.Trim();
+        NormalizedEmail = Email is null ? null : NormalizeIdentifier(Email);
         EmailConfirmed = user.EmailConfirmed;
         PhoneNumber = user.PhoneNumber;
         PhoneNumberConfirmed = user.PhoneNumberConfirmed;
@@ -72,6 +81,35 @@ public sealed class KyrolusMartenAuthUser
 
 public sealed class KyrolusMartenExternalLogin
 {
+    public string Provider { get; set; } = string.Empty;
+    public string ProviderKey { get; set; } = string.Empty;
+}
+
+/// <summary>
+/// Primary-key uniqueness reservation document enforcing normalized username uniqueness in Marten.
+/// </summary>
+public sealed class KyrolusMartenUniqueUserName
+{
+    public string Id { get; set; } = string.Empty;
+    public string UserId { get; set; } = string.Empty;
+}
+
+/// <summary>
+/// Primary-key uniqueness reservation document enforcing normalized email uniqueness in Marten.
+/// </summary>
+public sealed class KyrolusMartenUniqueEmail
+{
+    public string Id { get; set; } = string.Empty;
+    public string UserId { get; set; } = string.Empty;
+}
+
+/// <summary>
+/// Primary-key uniqueness reservation document enforcing external login uniqueness across all users in Marten.
+/// </summary>
+public sealed class KyrolusMartenExternalLoginMapping
+{
+    public string Id { get; set; } = string.Empty;
+    public string UserId { get; set; } = string.Empty;
     public string Provider { get; set; } = string.Empty;
     public string ProviderKey { get; set; } = string.Empty;
 }

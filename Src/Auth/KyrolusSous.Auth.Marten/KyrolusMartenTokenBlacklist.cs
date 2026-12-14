@@ -15,22 +15,29 @@ public class KyrolusMartenUserRevocation
     public DateTimeOffset RevokedBeforeUtc { get; set; }
 }
 
-public class KyrolusMartenTokenBlacklist(IDocumentSession session) : IKyrolusTokenBlacklist
+public class KyrolusMartenTokenBlacklist(IDocumentSession session, KyrolusTokenRevocationOptions? options = null) : IKyrolusTokenBlacklist
 {
     private readonly IDocumentSession _session = session ?? throw new ArgumentNullException(nameof(session));
+    private readonly KyrolusTokenRevocationOptions _options = options ?? new KyrolusTokenRevocationOptions();
 
     public async Task RevokeTokenAsync(string jti, DateTimeOffset expiresAtUtc, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(jti);
-        if (expiresAtUtc <= DateTimeOffset.UtcNow) return;
+        var effectiveExpiresAtUtc = expiresAtUtc.Add(_options.GetEffectiveClockSkew());
+        if (effectiveExpiresAtUtc <= DateTimeOffset.UtcNow) return;
 
-        _session.Store(new KyrolusMartenRevokedToken
+        var trimmedJti = jti.Trim();
+        var existing = await _session.LoadAsync<KyrolusMartenRevokedToken>(trimmedJti, cancellationToken);
+        if (existing is null || effectiveExpiresAtUtc > existing.ExpiresAtUtc)
         {
-            Id = jti.Trim(),
-            ExpiresAtUtc = expiresAtUtc
-        });
+            _session.Store(new KyrolusMartenRevokedToken
+            {
+                Id = trimmedJti,
+                ExpiresAtUtc = effectiveExpiresAtUtc
+            });
 
-        await _session.SaveChangesAsync(cancellationToken);
+            await _session.SaveChangesAsync(cancellationToken);
+        }
     }
 
     public async Task<bool> IsTokenRevokedAsync(string jti, CancellationToken cancellationToken = default)

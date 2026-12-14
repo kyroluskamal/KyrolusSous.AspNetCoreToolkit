@@ -14,8 +14,7 @@ public sealed class KyrolusClaimTenantResolver(string claimType = "tenant_id") :
         if (!string.IsNullOrWhiteSpace(rawClaim))
         {
             var trimmed = rawClaim.Trim();
-            if (trimmed.Length <= 64 &&
-                trimmed.All(c => (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c is '-' or '_' or '.'))
+            if (KyrolusTenantIdValidator.IsValid(trimmed))
             {
                 return ValueTask.FromResult<string?>(trimmed);
             }

@@ -237,4 +237,38 @@ public class SessionManagerTests
         fetched.ShouldNotBeNull();
         fetched.UserId.ShouldBe("user-cache-1");
     }
+
+    [Fact(DisplayName = "DI Registration Registers Session Manager As Scoped")]
+    public void DiRegistration_RegistersSessionManagerAsScoped()
+    {
+        var services = new ServiceCollection();
+        services.AddKyrolusSessions();
+
+        var descriptor = services.Single(d => d.ServiceType == typeof(IKyrolusSessionManager));
+        descriptor.Lifetime.ShouldBe(ServiceLifetime.Scoped);
+    }
+
+    [Fact(DisplayName = "Cache Session Store Does Not Resurrect Revoked Session On Activity Update")]
+    public async Task CacheSessionStore_DoesNotResurrectRevokedSession_OnActivityUpdate()
+    {
+        var cache = NSubstitute.Substitute.For<KyrolusSous.Caching.Abstractions.IKyrolusCacheProvider>();
+        var store = new KyrolusCacheSessionStore(cache);
+        var session = new KyrolusUserSession
+        {
+            SessionId = "revoked-sess",
+            UserId = "u-1",
+            CreatedAt = DateTimeOffset.UtcNow,
+            ExpiresAt = DateTimeOffset.UtcNow.AddHours(1),
+            IsRevoked = false
+        };
+
+        cache.GetAsync<KyrolusUserSession>("auth:session:id:revoked-sess", Arg.Any<CancellationToken>())
+            .Returns(session);
+        cache.GetAsync<bool?>("auth:session:revoked:revoked-sess", Arg.Any<CancellationToken>())
+            .Returns((bool?)true);
+
+        var fetched = await store.GetSessionAsync("revoked-sess");
+        fetched.ShouldNotBeNull();
+        fetched.IsRevoked.ShouldBeTrue();
+    }
 }

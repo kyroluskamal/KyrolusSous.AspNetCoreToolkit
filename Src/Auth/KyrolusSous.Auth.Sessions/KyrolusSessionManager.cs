@@ -5,21 +5,42 @@ namespace KyrolusSous.Auth.Sessions;
 /// <summary>
 /// Thread-safe in-memory session store for device sessions and revocation.
 /// </summary>
-public sealed class KyrolusInMemorySessionStore : IKyrolusSessionStore
+public sealed class KyrolusInMemorySessionStore(int maxEntries = 50_000) : IKyrolusSessionStore
 {
     private readonly ConcurrentDictionary<string, KyrolusUserSession> _sessions = new(StringComparer.Ordinal);
+    private readonly int _maxEntries = Math.Max(1, maxEntries);
+    private long _lastPurgeTicks;
 
     public Task CreateSessionAsync(KyrolusUserSession session, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(session);
 
-        if (_sessions.Count > 50_000)
+        if (_sessions.Count >= _maxEntries)
         {
-            _ = PurgeInactiveSessionsAsync(cancellationToken: cancellationToken);
+            var nowTicks = DateTimeOffset.UtcNow.UtcTicks;
+            var lastTicks = Volatile.Read(ref _lastPurgeTicks);
+            if (nowTicks - lastTicks >= TimeSpan.FromSeconds(30).Ticks &&
+                Interlocked.CompareExchange(ref _lastPurgeTicks, nowTicks, lastTicks) == lastTicks)
+            {
+                _ = PurgeInactiveSessionsAsync(cancellationToken: cancellationToken);
+            }
+
+            if (_sessions.Count >= _maxEntries)
+            {
+                EvictOldestEntries(Math.Max(1, _maxEntries / 20));
+            }
         }
 
         _sessions[session.SessionId] = session;
         return Task.CompletedTask;
+    }
+
+    private void EvictOldestEntries(int countToEvict)
+    {
+        foreach (var entry in _sessions.OrderBy(static kv => kv.Value.LastActiveAt).Take(countToEvict))
+        {
+            _sessions.TryRemove(entry);
+        }
     }
 
     public Task<KyrolusUserSession?> GetSessionAsync(string sessionId, CancellationToken cancellationToken = default)
@@ -83,11 +104,11 @@ public sealed class KyrolusInMemorySessionStore : IKyrolusSessionStore
     {
         var cutoff = olderThanUtc ?? DateTimeOffset.UtcNow;
         var purged = 0;
-        foreach (var (k, v) in _sessions.ToArray())
+        foreach (var entry in _sessions)
         {
-            if (v.IsRevoked || cutoff >= v.ExpiresAt)
+            if (entry.Value.IsRevoked || cutoff >= entry.Value.ExpiresAt)
             {
-                if (_sessions.TryRemove(k, out _))
+                if (_sessions.TryRemove(entry))
                 {
                     purged++;
                 }
@@ -103,6 +124,8 @@ public sealed class KyrolusInMemorySessionStore : IKyrolusSessionStore
 /// </summary>
 public sealed class KyrolusSessionManager : IKyrolusSessionManager
 {
+    private static readonly ConcurrentDictionary<string, SemaphoreSlim> UserCreationLocks = new(StringComparer.Ordinal);
+
     private readonly IKyrolusSessionStore _store;
     private readonly KyrolusSessionOptions _options;
 
@@ -152,19 +175,47 @@ public sealed class KyrolusSessionManager : IKyrolusSessionManager
 
         if (_options.MaxActiveSessionsPerUser.HasValue && _options.MaxActiveSessionsPerUser.Value > 0)
         {
-            var activeSessions = await _store.GetActiveUserSessionsAsync(userId, cancellationToken).ConfigureAwait(false);
-            if (activeSessions.Count >= _options.MaxActiveSessionsPerUser.Value)
+            var maxSessions = _options.MaxActiveSessionsPerUser.Value;
+            var userLock = UserCreationLocks.GetOrAdd(userId, static _ => new SemaphoreSlim(1, 1));
+            await userLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
             {
-                var toRevokeCount = activeSessions.Count - _options.MaxActiveSessionsPerUser.Value + 1;
-                var oldestSessions = activeSessions.OrderBy(s => s.LastActiveAt).Take(toRevokeCount);
-                foreach (var oldSession in oldestSessions)
+                var activeSessions = await _store.GetActiveUserSessionsAsync(userId, cancellationToken).ConfigureAwait(false);
+                if (activeSessions.Count >= maxSessions)
                 {
-                    await _store.RevokeSessionAsync(oldSession.SessionId, cancellationToken).ConfigureAwait(false);
+                    var toRevokeCount = activeSessions.Count - maxSessions + 1;
+                    var oldestSessions = activeSessions.OrderBy(s => s.LastActiveAt).Take(toRevokeCount);
+                    foreach (var oldSession in oldestSessions)
+                    {
+                        await _store.RevokeSessionAsync(oldSession.SessionId, cancellationToken).ConfigureAwait(false);
+                    }
+                }
+
+                await _store.CreateSessionAsync(session, cancellationToken).ConfigureAwait(false);
+
+                // Post-creation defensive prune for multi-node deployments sharing a store.
+                var postActive = await _store.GetActiveUserSessionsAsync(userId, cancellationToken).ConfigureAwait(false);
+                if (postActive.Count > maxSessions)
+                {
+                    var overflow = postActive
+                        .Where(s => !string.Equals(s.SessionId, session.SessionId, StringComparison.Ordinal))
+                        .OrderBy(s => s.LastActiveAt)
+                        .Take(postActive.Count - maxSessions);
+                    foreach (var extra in overflow)
+                    {
+                        await _store.RevokeSessionAsync(extra.SessionId, cancellationToken).ConfigureAwait(false);
+                    }
                 }
             }
+            finally
+            {
+                userLock.Release();
+            }
+
+            return session;
         }
 
-        await _store.CreateSessionAsync(session, cancellationToken);
+        await _store.CreateSessionAsync(session, cancellationToken).ConfigureAwait(false);
         return session;
     }
 

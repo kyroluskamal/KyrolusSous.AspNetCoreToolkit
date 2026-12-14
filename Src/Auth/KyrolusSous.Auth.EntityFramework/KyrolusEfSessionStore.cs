@@ -45,8 +45,33 @@ public class KyrolusEfSessionStore<TContext>(TContext context) : IKyrolusSession
     {
         if (string.IsNullOrWhiteSpace(sessionId)) return;
 
-        var entity = await _context.Set<KyrolusEfSessionEntity>().FindAsync([sessionId.Trim()], cancellationToken);
-        if (entity is not null)
+        var trimmedId = sessionId.Trim();
+        if (!string.IsNullOrEmpty(_context.Database.ProviderName)
+            && !string.Equals(_context.Database.ProviderName, "Microsoft.EntityFrameworkCore.InMemory", StringComparison.Ordinal))
+        {
+            if (!string.IsNullOrEmpty(ipAddress))
+            {
+                await _context.Set<KyrolusEfSessionEntity>()
+                    .Where(s => s.SessionId == trimmedId && !s.IsRevoked)
+                    .ExecuteUpdateAsync(setters => setters
+                        .SetProperty(s => s.LastActiveAt, lastActiveAt)
+                        .SetProperty(s => s.IpAddress, ipAddress),
+                        cancellationToken);
+            }
+            else
+            {
+                await _context.Set<KyrolusEfSessionEntity>()
+                    .Where(s => s.SessionId == trimmedId && !s.IsRevoked)
+                    .ExecuteUpdateAsync(setters => setters
+                        .SetProperty(s => s.LastActiveAt, lastActiveAt),
+                        cancellationToken);
+            }
+
+            return;
+        }
+
+        var entity = await _context.Set<KyrolusEfSessionEntity>().FindAsync([trimmedId], cancellationToken);
+        if (entity is not null && !entity.IsRevoked)
         {
             entity.LastActiveAt = lastActiveAt;
             if (!string.IsNullOrEmpty(ipAddress))

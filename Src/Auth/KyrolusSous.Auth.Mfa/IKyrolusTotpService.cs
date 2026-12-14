@@ -18,12 +18,27 @@ public interface IKyrolusTotpService
 
     /// <summary>
     /// Validates a user-supplied 6-digit TOTP code against the secret key, allowing for clock drift.
+    /// Callers enforcing RFC 6238 single-use replay protection should prefer the overload accepting
+    /// <c>lastUsedTimeStep</c> and persist the returned <c>matchedTimeStep</c>.
     /// </summary>
     /// <param name="base32Secret">The user's Base32 secret key.</param>
     /// <param name="code">The 6-digit code supplied by the user.</param>
     /// <param name="allowedClockDriftWindows">Allowable 30-second windows before and after current time (default: 1 window = ±30s).</param>
     /// <param name="timestamp">Optional evaluation timestamp, defaults to current UTC time.</param>
     bool ValidateCode(string base32Secret, string code, int allowedClockDriftWindows = 1, DateTimeOffset? timestamp = null);
+
+    /// <summary>
+    /// Validates a user-supplied 6-digit TOTP code with RFC 6238 §5.2 monotonic time-step replay protection.
+    /// Rejects any matching time-step less than or equal to <paramref name="lastUsedTimeStep"/> and outputs
+    /// <paramref name="matchedTimeStep"/> so the caller can persist it per user.
+    /// </summary>
+    bool ValidateCode(
+        string base32Secret,
+        string code,
+        out long matchedTimeStep,
+        long? lastUsedTimeStep = null,
+        int allowedClockDriftWindows = 1,
+        DateTimeOffset? timestamp = null);
 
     /// <summary>
     /// Generates a standard <c>otpauth://</c> URI suitable for QR code generation.

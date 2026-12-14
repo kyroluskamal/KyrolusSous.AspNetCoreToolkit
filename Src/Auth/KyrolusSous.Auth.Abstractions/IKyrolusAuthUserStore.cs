@@ -62,3 +62,34 @@ public interface IKyrolusAuthUserLockoutStore
     /// <summary>Clears the failure counter after a successful sign-in.</summary>
     ValueTask ResetFailedAttemptsAsync(string userId, CancellationToken cancellationToken = default);
 }
+
+/// <summary>
+/// Optional extension to <see cref="IKyrolusAuthUserLockoutStore"/> providing atomic store-side
+/// failure increment and lockout computation to prevent concurrent brute-force race bypasses.
+/// </summary>
+public interface IKyrolusAtomicAuthUserLockoutStore : IKyrolusAuthUserLockoutStore
+{
+    /// <summary>
+    /// Atomically increments the user's failed access count and applies a lockout when
+    /// <paramref name="maxFailedAttempts"/> is reached. Returns the updated failure count.
+    /// </summary>
+    ValueTask<int> IncrementFailedAttemptAsync(
+        string userId,
+        int maxFailedAttempts,
+        TimeSpan lockoutDuration,
+        DateTimeOffset now,
+        CancellationToken cancellationToken = default);
+}
+
+/// <summary>
+/// Optional companion to <see cref="IKyrolusAuthUserStore"/> that persists upgraded password hashes
+/// when a legacy or weaker-parameter hash succeeds verification with <see cref="KyrolusPasswordVerificationResult.SuccessRehashNeeded"/>.
+/// </summary>
+public interface IKyrolusAuthUserPasswordStore
+{
+    /// <summary>Updates the stored password hash for the specified user.</summary>
+    ValueTask UpdatePasswordHashAsync(
+        string userId,
+        string newPasswordHash,
+        CancellationToken cancellationToken = default);
+}

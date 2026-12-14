@@ -57,7 +57,9 @@ public class MartenAuthUserStoreTests
         var created = await store.CreateAsync(user);
 
         created.ShouldNotBeNull();
-        session.Received(1).Store(Arg.Any<KyrolusMartenAuthUser>());
+        session.Received(1).Insert(Arg.Any<KyrolusMartenAuthUser>());
+        session.Received(1).Insert(Arg.Any<KyrolusMartenUniqueUserName>());
+        session.Received(1).Insert(Arg.Any<KyrolusMartenUniqueEmail>());
         await session.Received(1).SaveChangesAsync(Arg.Any<CancellationToken>());
     }
 
@@ -140,5 +142,47 @@ public class MartenAuthUserStoreTests
         await store.RecordFailedAttemptAsync("user-marten", -10, null);
 
         user.AccessFailedCount.ShouldBe(0);
+    }
+
+    [Fact(DisplayName = "Create Async Rejects Duplicate Normalized UserName")]
+    public async Task CreateAsync_RejectsDuplicateNormalizedUserName()
+    {
+        var session = Substitute.For<IDocumentSession>();
+        session.LoadAsync<KyrolusMartenUniqueUserName>("DOC-USER", Arg.Any<CancellationToken>())
+            .Returns(new KyrolusMartenUniqueUserName { Id = "DOC-USER", UserId = "existing-id" });
+
+        var store = new KyrolusMartenAuthUserStore(session);
+        await Should.ThrowAsync<InvalidOperationException>(async () =>
+            await store.CreateAsync(new KyrolusAuthUser { UserName = "  doc-user  " }));
+    }
+
+    [Fact(DisplayName = "Marten Token Blacklist Retains Revocation Across Default ClockSkew")]
+    public async Task MartenTokenBlacklist_RetainsRevocationAcrossDefaultClockSkew()
+    {
+        var session = Substitute.For<IDocumentSession>();
+        KyrolusMartenRevokedToken? stored = null;
+        session.When(s => s.Store(Arg.Any<KyrolusMartenRevokedToken[]>()))
+            .Do(ci => stored = ci.Arg<KyrolusMartenRevokedToken[]>()[0]);
+        session.LoadAsync<KyrolusMartenRevokedToken>("skew-jti", Arg.Any<CancellationToken>())
+            .Returns(_ => stored);
+
+        var blacklist = new KyrolusMartenTokenBlacklist(session);
+        await blacklist.RevokeTokenAsync("skew-jti", DateTimeOffset.UtcNow.AddSeconds(-30));
+
+        (await blacklist.IsTokenRevokedAsync("skew-jti")).ShouldBeTrue();
+    }
+
+    [Fact(DisplayName = "Marten Session Store UpdateActivity Does Not Unrevoke Revoked Session")]
+    public async Task MartenSessionStore_UpdateActivity_DoesNotUnrevokeRevokedSession()
+    {
+        var session = Substitute.For<IDocumentSession>();
+        var doc = new KyrolusMartenSessionDocument { Id = "s-1", UserId = "u-1", IsRevoked = true };
+        session.LoadAsync<KyrolusMartenSessionDocument>("s-1", Arg.Any<CancellationToken>()).Returns(doc);
+
+        var store = new KyrolusMartenSessionStore(session);
+        await store.UpdateActivityAsync("s-1", DateTimeOffset.UtcNow, "1.2.3.4");
+
+        session.DidNotReceive().Store(Arg.Any<KyrolusMartenSessionDocument>());
+        doc.IsRevoked.ShouldBeTrue();
     }
 }

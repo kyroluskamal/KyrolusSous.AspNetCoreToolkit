@@ -1,5 +1,7 @@
 using KyrolusSous.Auth.Sessions;
 using Marten;
+using Marten.Internal.Sessions;
+using Marten.Patching;
 
 namespace KyrolusSous.Auth.Marten;
 
@@ -86,8 +88,22 @@ public class KyrolusMartenSessionStore(IDocumentSession session) : IKyrolusSessi
     {
         if (string.IsNullOrWhiteSpace(sessionId)) return;
 
-        var doc = await _session.LoadAsync<KyrolusMartenSessionDocument>(sessionId.Trim(), cancellationToken);
-        if (doc is not null)
+        var trimmedId = sessionId.Trim();
+        if (_session is DocumentSessionBase)
+        {
+            var patch = _session.Patch<KyrolusMartenSessionDocument>(s => s.Id == trimmedId && !s.IsRevoked);
+            patch.Set(s => s.LastActiveAt, lastActiveAt);
+            if (!string.IsNullOrEmpty(ipAddress))
+            {
+                patch.Set(s => s.IpAddress, ipAddress);
+            }
+
+            await _session.SaveChangesAsync(cancellationToken);
+            return;
+        }
+
+        var doc = await _session.LoadAsync<KyrolusMartenSessionDocument>(trimmedId, cancellationToken);
+        if (doc is not null && !doc.IsRevoked)
         {
             doc.LastActiveAt = lastActiveAt;
             if (!string.IsNullOrEmpty(ipAddress))
@@ -103,7 +119,15 @@ public class KyrolusMartenSessionStore(IDocumentSession session) : IKyrolusSessi
     {
         if (string.IsNullOrWhiteSpace(sessionId)) return;
 
-        var doc = await _session.LoadAsync<KyrolusMartenSessionDocument>(sessionId.Trim(), cancellationToken);
+        var trimmedId = sessionId.Trim();
+        if (_session is DocumentSessionBase)
+        {
+            _session.Patch<KyrolusMartenSessionDocument>(trimmedId).Set(s => s.IsRevoked, true);
+            await _session.SaveChangesAsync(cancellationToken);
+            return;
+        }
+
+        var doc = await _session.LoadAsync<KyrolusMartenSessionDocument>(trimmedId, cancellationToken);
         if (doc is not null)
         {
             doc.IsRevoked = true;
@@ -116,12 +140,34 @@ public class KyrolusMartenSessionStore(IDocumentSession session) : IKyrolusSessi
     {
         if (string.IsNullOrWhiteSpace(userId)) return;
 
-        var query = _session.Query<KyrolusMartenSessionDocument>()
-            .Where(s => s.UserId == userId.Trim() && !s.IsRevoked);
+        var trimmedUserId = userId.Trim();
+        var trimmedExcept = string.IsNullOrEmpty(exceptSessionId) ? null : exceptSessionId.Trim();
 
-        if (!string.IsNullOrEmpty(exceptSessionId))
+        if (_session is DocumentSessionBase)
         {
-            query = query.Where(s => s.Id != exceptSessionId.Trim());
+            if (trimmedExcept is not null)
+            {
+                _session.Patch<KyrolusMartenSessionDocument>(
+                        s => s.UserId == trimmedUserId && !s.IsRevoked && s.Id != trimmedExcept)
+                    .Set(s => s.IsRevoked, true);
+            }
+            else
+            {
+                _session.Patch<KyrolusMartenSessionDocument>(
+                        s => s.UserId == trimmedUserId && !s.IsRevoked)
+                    .Set(s => s.IsRevoked, true);
+            }
+
+            await _session.SaveChangesAsync(cancellationToken);
+            return;
+        }
+
+        var query = _session.Query<KyrolusMartenSessionDocument>()
+            .Where(s => s.UserId == trimmedUserId && !s.IsRevoked);
+
+        if (trimmedExcept is not null)
+        {
+            query = query.Where(s => s.Id != trimmedExcept);
         }
 
         var docs = await query.ToListAsync(cancellationToken);

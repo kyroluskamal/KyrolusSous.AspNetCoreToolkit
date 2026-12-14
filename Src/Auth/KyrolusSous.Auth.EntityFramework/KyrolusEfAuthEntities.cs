@@ -10,7 +10,9 @@ public class KyrolusEfAuthUserEntity
 {
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
     public string UserName { get; set; } = string.Empty;
+    public string NormalizedUserName { get; set; } = string.Empty;
     public string? Email { get; set; }
+    public string? NormalizedEmail { get; set; }
     public bool EmailConfirmed { get; set; }
     public string? PhoneNumber { get; set; }
     public bool PhoneNumberConfirmed { get; set; }
@@ -53,11 +55,15 @@ public class KyrolusEfAuthUserEntity
         };
     }
 
+    public static string NormalizeIdentifier(string value) => value.Trim().ToUpperInvariant();
+
     public void CopyFrom(KyrolusAuthUser user)
     {
         Id = user.Id;
-        UserName = user.UserName;
-        Email = user.Email;
+        UserName = user.UserName.Trim();
+        NormalizedUserName = NormalizeIdentifier(UserName);
+        Email = string.IsNullOrWhiteSpace(user.Email) ? null : user.Email.Trim();
+        NormalizedEmail = Email is null ? null : NormalizeIdentifier(Email);
         EmailConfirmed = user.EmailConfirmed;
         PhoneNumber = user.PhoneNumber;
         PhoneNumberConfirmed = user.PhoneNumberConfirmed;
@@ -167,9 +173,13 @@ public static class ModelBuilderExtensions
         {
             b.HasKey(u => u.Id);
             b.HasIndex(u => u.UserName).IsUnique();
+            b.HasIndex(u => u.NormalizedUserName).IsUnique();
             b.HasIndex(u => u.Email);
+            b.HasIndex(u => u.NormalizedEmail).IsUnique();
             b.Property(u => u.UserName).HasMaxLength(256).IsRequired();
+            b.Property(u => u.NormalizedUserName).HasMaxLength(256).IsRequired();
             b.Property(u => u.Email).HasMaxLength(256);
+            b.Property(u => u.NormalizedEmail).HasMaxLength(256);
             b.Property(u => u.DisplayName).HasMaxLength(256);
             b.HasMany(u => u.ExternalLogins)
                 .WithOne(l => l.User)
@@ -207,6 +217,7 @@ public static class ModelBuilderExtensions
         {
             b.HasKey(m => m.TokenHash);
             b.HasIndex(m => m.ExpiresAtUtc);
+            b.Property(m => m.IsConsumed).IsConcurrencyToken();
         });
 
         return modelBuilder;

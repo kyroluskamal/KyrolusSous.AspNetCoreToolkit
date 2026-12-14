@@ -38,15 +38,44 @@ public class KyrolusEfMagicLinkStore<TContext>(TContext context) : IKyrolusMagic
     {
         if (string.IsNullOrWhiteSpace(tokenHash)) return null;
 
+        var trimmedHash = tokenHash.Trim();
+        var now = DateTimeOffset.UtcNow;
+
+        if (!string.IsNullOrEmpty(_context.Database.ProviderName)
+            && !string.Equals(_context.Database.ProviderName, "Microsoft.EntityFrameworkCore.InMemory", StringComparison.Ordinal))
+        {
+            var affected = await _context.Set<KyrolusEfMagicLinkEntity>()
+                .Where(m => m.TokenHash == trimmedHash && !m.IsConsumed && m.ExpiresAtUtc >= now)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(m => m.IsConsumed, true), cancellationToken);
+
+            if (affected != 1)
+            {
+                return null;
+            }
+
+            var consumed = await _context.Set<KyrolusEfMagicLinkEntity>()
+                .AsNoTracking()
+                .FirstOrDefaultAsync(m => m.TokenHash == trimmedHash, cancellationToken);
+
+            return consumed?.ToRecord();
+        }
+
         var entity = await _context.Set<KyrolusEfMagicLinkEntity>()
-            .FirstOrDefaultAsync(m => m.TokenHash == tokenHash.Trim() && !m.IsConsumed, cancellationToken);
+            .FirstOrDefaultAsync(m => m.TokenHash == trimmedHash && !m.IsConsumed, cancellationToken);
 
         if (entity is null) return null;
 
         entity.IsConsumed = true;
-        await _context.SaveChangesAsync(cancellationToken);
+        try
+        {
+            await _context.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            return null;
+        }
 
-        if (DateTimeOffset.UtcNow > entity.ExpiresAtUtc)
+        if (now > entity.ExpiresAtUtc)
         {
             return null;
         }

@@ -2,12 +2,14 @@ using System.Collections.Immutable;
 using System.Security.Claims;
 using KyrolusSous.Auth.Abstractions;
 using KyrolusSous.Auth.OpenIddict.Options;
+using KyrolusSous.Auth.Runtime;
 using Microsoft.AspNetCore;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using OpenIddict.Abstractions;
 using OpenIddict.Server.AspNetCore;
 using static OpenIddict.Abstractions.OpenIddictConstants;
@@ -237,16 +239,43 @@ public static class KyrolusOpenIddictEndpoints
             return Forbid(Errors.InvalidGrant, "The account is disabled.");
         }
 
-        if (user.LockoutEnd.HasValue && user.LockoutEnd.Value > DateTimeOffset.UtcNow)
+        var now = GetNow(context);
+        if (user.IsLockedOut(now))
         {
             return Forbid(Errors.InvalidGrant, "The account is locked out.");
         }
 
-        // A refresh request may narrow the scopes; OpenIddict has already rejected anything that
-        // is not a subset of the original grant. An authorization-code request carries no scope
-        // parameter at all, so the scopes come from the stored principal instead.
-        var requested = request.GetScopes();
-        var scopes = requested.Length > 0 ? requested : result.Principal.GetScopes();
+        if (RequiresConfirmedEmail(context) && !user.EmailConfirmed)
+        {
+            return Forbid(Errors.InvalidGrant, "The email address on this account has not been confirmed.");
+        }
+
+        // Only refresh_token grants may narrow the originally granted scopes; authorization_code
+        // and device_code grants must always preserve the scopes bound to the stored principal.
+        var grantedScopes = result.Principal.GetScopes();
+        ImmutableArray<string> scopes;
+        if (request.IsRefreshTokenGrantType())
+        {
+            var requested = request.GetScopes();
+            if (requested.Length > 0)
+            {
+                var grantedSet = new HashSet<string>(grantedScopes, StringComparer.Ordinal);
+                if (requested.Any(s => !grantedSet.Contains(s)))
+                {
+                    return Forbid(Errors.InvalidScope, "Requested scopes exceed the originally granted scopes.");
+                }
+
+                scopes = requested;
+            }
+            else
+            {
+                scopes = grantedScopes;
+            }
+        }
+        else
+        {
+            scopes = grantedScopes;
+        }
 
         var principal = await BuildPrincipalAsync(context, options, user, scopes).ConfigureAwait(false);
 
@@ -323,6 +352,15 @@ public static class KyrolusOpenIddictEndpoints
                 [options.InteractiveAuthenticationScheme]);
         }
 
+        // Refuse minting native OAuth/OIDC tokens from an impersonated interactive session,
+        // which would strip impersonation audit attribution and bypass impersonation expiry.
+        if (session.Principal?.HasClaim(c =>
+                string.Equals(c.Type, "is_impersonating", StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(c.Value, "true", StringComparison.OrdinalIgnoreCase)) == true)
+        {
+            return Forbid(Errors.AccessDenied, "Impersonated sessions cannot be used to mint OAuth/OIDC tokens.");
+        }
+
         var subject = session.Principal?.GetClaim(Claims.Subject)
                       ?? session.Principal?.FindFirstValue(ClaimTypes.NameIdentifier);
 
@@ -337,6 +375,16 @@ public static class KyrolusOpenIddictEndpoints
         if (user is null || !user.IsActive)
         {
             return Forbid(Errors.LoginRequired, "The account is no longer available.");
+        }
+
+        if (user.IsLockedOut(GetNow(context)))
+        {
+            return Forbid(Errors.LoginRequired, "The account is locked out.");
+        }
+
+        if (RequiresConfirmedEmail(context) && !user.EmailConfirmed)
+        {
+            return Forbid(Errors.LoginRequired, "The email address on this account has not been confirmed.");
         }
 
         var scopes = request.GetScopes();
@@ -356,7 +404,31 @@ public static class KyrolusOpenIddictEndpoints
             .AuthenticateAsync(OpenIddictServerAspNetCoreDefaults.AuthenticationScheme)
             .ConfigureAwait(false);
 
-        var principal = result.Principal ?? context.User;
+        if (!result.Succeeded || result.Principal is null)
+        {
+            return Results.Challenge(
+                new AuthenticationProperties(new Dictionary<string, string?>
+                {
+                    [OpenIddictServerAspNetCoreConstants.Properties.Error] = Errors.InvalidToken,
+                    [OpenIddictServerAspNetCoreConstants.Properties.ErrorDescription] =
+                        "The access token is not valid.",
+                }),
+                [OpenIddictServerAspNetCoreDefaults.AuthenticationScheme]);
+        }
+
+        var principal = result.Principal;
+        if (!principal.HasScope(Scopes.OpenId))
+        {
+            return Results.Challenge(
+                new AuthenticationProperties(new Dictionary<string, string?>
+                {
+                    [OpenIddictServerAspNetCoreConstants.Properties.Error] = Errors.InsufficientScope,
+                    [OpenIddictServerAspNetCoreConstants.Properties.ErrorDescription] =
+                        "The access token does not carry the required 'openid' scope.",
+                }),
+                [OpenIddictServerAspNetCoreDefaults.AuthenticationScheme]);
+        }
+
         var subject = principal.GetClaim(Claims.Subject);
 
         if (string.IsNullOrWhiteSpace(subject))
@@ -398,6 +470,30 @@ public static class KyrolusOpenIddictEndpoints
                 [OpenIddictServerAspNetCoreDefaults.AuthenticationScheme]);
         }
 
+        if (user.IsLockedOut(GetNow(context)))
+        {
+            return Results.Challenge(
+                new AuthenticationProperties(new Dictionary<string, string?>
+                {
+                    [OpenIddictServerAspNetCoreConstants.Properties.Error] = Errors.InvalidToken,
+                    [OpenIddictServerAspNetCoreConstants.Properties.ErrorDescription] =
+                        "The account is locked out.",
+                }),
+                [OpenIddictServerAspNetCoreDefaults.AuthenticationScheme]);
+        }
+
+        if (RequiresConfirmedEmail(context) && !user.EmailConfirmed)
+        {
+            return Results.Challenge(
+                new AuthenticationProperties(new Dictionary<string, string?>
+                {
+                    [OpenIddictServerAspNetCoreConstants.Properties.Error] = Errors.InvalidToken,
+                    [OpenIddictServerAspNetCoreConstants.Properties.ErrorDescription] =
+                        "The email address on this account has not been confirmed.",
+                }),
+                [OpenIddictServerAspNetCoreDefaults.AuthenticationScheme]);
+        }
+
         return new KyrolusUserInfoResult(user, principal);
     }
 
@@ -407,6 +503,17 @@ public static class KyrolusOpenIddictEndpoints
         HttpContext context,
         KyrolusOpenIddictEndpointOptions options)
     {
+        if (HttpMethods.IsGet(context.Request.Method) && options.RequireIdTokenHintForGetEndSession)
+        {
+            var endSessionRequest = context.GetOpenIddictServerRequest();
+            if (string.IsNullOrWhiteSpace(endSessionRequest?.IdTokenHint))
+            {
+                return Forbid(
+                    Errors.InvalidRequest,
+                    "GET end-session requests require a valid id_token_hint to prevent cross-site logout CSRF.");
+            }
+        }
+
         // Clearing the interactive session first means a client that ignores the redirect still
         // ends up signed out locally. Skipped when no such scheme is registered - SignOutAsync
         // throws on an unknown scheme, and a headless server has nothing to clear anyway.
@@ -535,6 +642,12 @@ public static class KyrolusOpenIddictEndpoints
            ?? throw new InvalidOperationException(
                "The OpenIddict request could not be read. This endpoint only works when the matching " +
                "OpenIddict pass-through is enabled - check the Enable*EndpointPassthrough options.");
+
+    private static DateTimeOffset GetNow(HttpContext context)
+        => (context.RequestServices.GetService<TimeProvider>() ?? TimeProvider.System).GetUtcNow();
+
+    private static bool RequiresConfirmedEmail(HttpContext context)
+        => context.RequestServices.GetService<IOptions<KyrolusAuthOptions>>()?.Value.RequireConfirmedEmail == true;
 
     private static IResult SignIn(ClaimsPrincipal principal)
         => Results.SignIn(principal, properties: null, OpenIddictServerAspNetCoreDefaults.AuthenticationScheme);

@@ -202,8 +202,13 @@ public sealed class KyrolusTenantRoutingTransformProvider : ITransformProvider
 
     private static bool IsValidTenantIdentifier(string value)
     {
-        if (string.IsNullOrWhiteSpace(value) || value.Length > 64) return false;
+        if (string.IsNullOrWhiteSpace(value)) return false;
 
-        return !value.Any(c => !char.IsAsciiLetterOrDigit(c) && c != '-' && c != '_' && c != '.');
+        var trimmed = value.Trim();
+        if (trimmed.Length == 0 || trimmed.Length > 64) return false;
+        if (trimmed == "." || trimmed == ".." || trimmed.Contains("..", StringComparison.Ordinal) ||
+            trimmed[0] == '.' || trimmed[^1] == '.') return false;
+
+        return !trimmed.Any(c => !char.IsAsciiLetterOrDigit(c) && c != '-' && c != '_' && c != '.');
     }
 }

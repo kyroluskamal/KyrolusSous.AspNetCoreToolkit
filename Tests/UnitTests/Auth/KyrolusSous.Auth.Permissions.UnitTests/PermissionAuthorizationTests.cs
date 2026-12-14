@@ -186,4 +186,17 @@ public class PermissionAuthorizationTests
         requirement.Permissions.ShouldContain("orders.read");
         requirement.Permissions.ShouldContain("orders.write");
     }
+
+    [Fact(DisplayName = "Require Permission Attribute Implements IAuthorizationRequirementData")]
+    public void RequirePermissionAttribute_Implements_IAuthorizationRequirementData()
+    {
+        var attr = new KyrolusRequirePermissionAttribute("orders.read", "orders.write");
+        var data = attr.ShouldBeAssignableTo<IAuthorizationRequirementData>();
+
+        var reqs = data.GetRequirements().ToList();
+        reqs.Count.ShouldBe(1);
+        var permReq = reqs[0].ShouldBeOfType<KyrolusPermissionRequirement>();
+        permReq.Permissions.ShouldContain("orders.read");
+        permReq.Permissions.ShouldContain("orders.write");
+    }
 }

@@ -3,23 +3,31 @@ using Microsoft.EntityFrameworkCore;
 
 namespace KyrolusSous.Auth.EntityFramework;
 
-public class KyrolusEfTokenBlacklist<TContext>(TContext context) : IKyrolusTokenBlacklist where TContext : DbContext
+public class KyrolusEfTokenBlacklist<TContext>(TContext context, KyrolusTokenRevocationOptions? options = null) : IKyrolusTokenBlacklist where TContext : DbContext
 {
     private readonly TContext _context = context ?? throw new ArgumentNullException(nameof(context));
+    private readonly KyrolusTokenRevocationOptions _options = options ?? new KyrolusTokenRevocationOptions();
 
     public async Task RevokeTokenAsync(string jti, DateTimeOffset expiresAtUtc, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(jti);
-        if (expiresAtUtc <= DateTimeOffset.UtcNow) return;
+        var effectiveExpiresAtUtc = expiresAtUtc.Add(_options.GetEffectiveClockSkew());
+        if (effectiveExpiresAtUtc <= DateTimeOffset.UtcNow) return;
 
-        var existing = await _context.Set<KyrolusEfRevokedTokenEntity>().FindAsync([jti.Trim()], cancellationToken);
+        var trimmedJti = jti.Trim();
+        var existing = await _context.Set<KyrolusEfRevokedTokenEntity>().FindAsync([trimmedJti], cancellationToken);
         if (existing is null)
         {
             _context.Set<KyrolusEfRevokedTokenEntity>().Add(new KyrolusEfRevokedTokenEntity
             {
-                Jti = jti.Trim(),
-                ExpiresAtUtc = expiresAtUtc
+                Jti = trimmedJti,
+                ExpiresAtUtc = effectiveExpiresAtUtc
             });
+            await _context.SaveChangesAsync(cancellationToken);
+        }
+        else if (effectiveExpiresAtUtc > existing.ExpiresAtUtc)
+        {
+            existing.ExpiresAtUtc = effectiveExpiresAtUtc;
             await _context.SaveChangesAsync(cancellationToken);
         }
     }

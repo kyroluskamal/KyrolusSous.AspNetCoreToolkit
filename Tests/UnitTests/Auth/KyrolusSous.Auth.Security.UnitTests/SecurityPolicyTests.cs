@@ -214,4 +214,17 @@ public class SecurityPolicyTests
         (await guard.IsLockedOutAsync("alice")).ShouldBeTrue();
         (await guard.IsLockedOutAsync(" alice ")).ShouldBeTrue();
     }
+
+    [Fact(DisplayName = "Brute Force Guard Locks Immediately When MaxFailedAttempts Is One")]
+    public async Task BruteForceGuard_LocksImmediately_WhenMaxFailedAttemptsIsOne()
+    {
+        var guard = new KyrolusInMemoryBruteForceGuard(new KyrolusBruteForceOptions
+        {
+            MaxFailedAttempts = 1,
+            LockoutDuration = TimeSpan.FromMinutes(5)
+        });
+
+        await guard.RecordFailedAttemptAsync("one-strike-user");
+        (await guard.IsLockedOutAsync("one-strike-user")).ShouldBeTrue();
+    }
 }

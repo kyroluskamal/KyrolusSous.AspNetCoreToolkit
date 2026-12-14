@@ -30,8 +30,10 @@ public interface IKyrolusImpersonationService
 /// <summary>
 /// High-performance implementation of <see cref="IKyrolusImpersonationService"/>.
 /// </summary>
-public sealed class KyrolusImpersonationService : IKyrolusImpersonationService
+public sealed class KyrolusImpersonationService(KyrolusImpersonationOptions? options = null) : IKyrolusImpersonationService
 {
+    private readonly KyrolusImpersonationOptions _options = options ?? new KyrolusImpersonationOptions();
+
     public ClaimsPrincipal CreateImpersonatedPrincipal(
         KyrolusAuthUser targetUser,
         ClaimsPrincipal adminUser,
@@ -57,6 +59,46 @@ public sealed class KyrolusImpersonationService : IKyrolusImpersonationService
         if (string.IsNullOrWhiteSpace(adminId))
         {
             throw new InvalidOperationException("The administrator attempting impersonation must have a valid identifier (NameIdentifier or sub).");
+        }
+
+        if (!_options.AllowInactiveTargets && !targetUser.IsActive)
+        {
+            throw new InvalidOperationException("Cannot impersonate an inactive user account.");
+        }
+
+        var isSuperAdmin = !string.IsNullOrWhiteSpace(_options.SuperAdminRole) && adminUser.IsInRole(_options.SuperAdminRole);
+        if (_options.EnforceRoleChecks)
+        {
+            var hasAllowedRole = _options.AllowedImpersonatorRoles is { Count: > 0 } &&
+                                 _options.AllowedImpersonatorRoles.Any(r => !string.IsNullOrWhiteSpace(r) && adminUser.IsInRole(r));
+            if (!hasAllowedRole)
+            {
+                throw new UnauthorizedAccessException("The caller does not hold an authorized impersonation role.");
+            }
+        }
+
+        if (_options.ProtectedTargetRoles is { Count: > 0 } &&
+            targetUser.Roles.Any(r => _options.ProtectedTargetRoles.Contains(r, StringComparer.OrdinalIgnoreCase)))
+        {
+            throw new UnauthorizedAccessException("Cannot impersonate a user holding a protected privileged role.");
+        }
+
+        if (!(isSuperAdmin && _options.AllowCrossTenantForSuperAdmin))
+        {
+            var adminTenant = adminUser.FindFirst("tenant_id")?.Value
+                           ?? adminUser.FindFirst("tenant")?.Value;
+            if (!string.IsNullOrWhiteSpace(targetUser.TenantId))
+            {
+                if (string.IsNullOrWhiteSpace(adminTenant) ||
+                    !string.Equals(adminTenant.Trim(), targetUser.TenantId.Trim(), StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new UnauthorizedAccessException("Cannot impersonate a user belonging to a different tenant.");
+                }
+            }
+            else if (!string.IsNullOrWhiteSpace(adminTenant))
+            {
+                throw new UnauthorizedAccessException("A tenant-scoped administrator cannot impersonate a global (non-tenant) user.");
+            }
         }
 
         if (string.Equals(adminId, targetUser.Id, StringComparison.Ordinal))
@@ -102,14 +144,12 @@ public sealed class KyrolusImpersonationService : IKyrolusImpersonationService
 
         foreach (var (key, value) in targetUser.Claims)
         {
-            if (!string.Equals(key, KyrolusImpersonationClaimTypes.IsImpersonating, StringComparison.OrdinalIgnoreCase) &&
-                !string.Equals(key, KyrolusImpersonationClaimTypes.ActorId, StringComparison.OrdinalIgnoreCase) &&
-                !string.Equals(key, KyrolusImpersonationClaimTypes.ActorName, StringComparison.OrdinalIgnoreCase) &&
-                !string.Equals(key, KyrolusImpersonationClaimTypes.Reason, StringComparison.OrdinalIgnoreCase) &&
-                !string.Equals(key, KyrolusImpersonationClaimTypes.ImpersonatedAt, StringComparison.OrdinalIgnoreCase))
+            if (KyrolusClaimSanitizer.IsDisallowedCustomClaimType(key))
             {
-                claims.Add(new(key, value));
+                continue;
             }
+
+            claims.Add(new(key.Trim(), value));
         }
 
         var identity = new ClaimsIdentity(claims, "KyrolusImpersonation");

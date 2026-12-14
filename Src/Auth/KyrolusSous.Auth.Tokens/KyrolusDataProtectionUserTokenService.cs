@@ -31,12 +31,13 @@ public sealed class KyrolusDataProtectionUserTokenService(
 
         var expiresUnixSeconds = DateTimeOffset.UtcNow.Add(lifetime).ToUnixTimeSeconds();
         var stamp = user.SecurityStamp ?? string.Empty;
+        var tenantId = user.TenantId ?? string.Empty;
 
-        // Payload format: EscapedUserId|ExpiresUnixSeconds|EscapedPurpose|EscapedSecurityStamp
-        var payloadString = $"{Uri.EscapeDataString(user.Id)}|{expiresUnixSeconds}|{Uri.EscapeDataString(purpose)}|{Uri.EscapeDataString(stamp)}";
+        // Payload format: EscapedUserId|ExpiresUnixSeconds|EscapedPurpose|EscapedSecurityStamp|EscapedTenantId
+        var payloadString = $"{Uri.EscapeDataString(user.Id)}|{expiresUnixSeconds}|{Uri.EscapeDataString(purpose)}|{Uri.EscapeDataString(stamp)}|{Uri.EscapeDataString(tenantId)}";
         var payloadBytes = Encoding.UTF8.GetBytes(payloadString);
 
-        var protector = _provider.CreateProtector($"{BasePurpose}:{purpose}");
+        var protector = _provider.CreateProtector($"{BasePurpose}:{Uri.EscapeDataString(purpose)}:{Uri.EscapeDataString(tenantId)}");
         var protectedBytes = protector.Protect(payloadBytes);
 
         return Convert.ToBase64String(protectedBytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
@@ -59,26 +60,33 @@ public sealed class KyrolusDataProtectionUserTokenService(
             }
 
             var protectedBytes = Convert.FromBase64String(padded);
-            var protector = _provider.CreateProtector($"{BasePurpose}:{purpose}");
+            var currentTenantId = user.TenantId ?? string.Empty;
+            var protector = _provider.CreateProtector($"{BasePurpose}:{Uri.EscapeDataString(purpose)}:{Uri.EscapeDataString(currentTenantId)}");
             var payloadBytes = protector.Unprotect(protectedBytes);
             var payloadString = Encoding.UTF8.GetString(payloadBytes);
 
             var parts = payloadString.Split('|');
-            if (parts.Length != 4)
+            if (parts.Length != 5)
             {
                 return false;
             }
 
             var userId = Uri.UnescapeDataString(parts[0]);
-            if (!long.TryParse(parts[1], out var expiresUnixSeconds))
+            if (!long.TryParse(parts[1], out var expiresUnixSeconds) || expiresUnixSeconds <= 0)
             {
                 return false;
             }
 
             var payloadPurpose = Uri.UnescapeDataString(parts[2]);
             var stamp = Uri.UnescapeDataString(parts[3]);
+            var tokenTenantId = Uri.UnescapeDataString(parts[4]);
 
             if (!string.Equals(userId, user.Id, StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            if (!string.Equals(tokenTenantId, currentTenantId, StringComparison.Ordinal))
             {
                 return false;
             }
@@ -88,7 +96,8 @@ public sealed class KyrolusDataProtectionUserTokenService(
                 return false;
             }
 
-            if (DateTimeOffset.UtcNow.ToUnixTimeSeconds() > expiresUnixSeconds)
+            var skewSeconds = (long)Math.Max(0, _options.ClockSkew.TotalSeconds);
+            if (DateTimeOffset.UtcNow.ToUnixTimeSeconds() - skewSeconds > expiresUnixSeconds)
             {
                 return false;
             }

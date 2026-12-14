@@ -63,6 +63,13 @@ public static class MicrosoftAuthExtensions
         KyrolusExternalAuthConfigurator.ValidateSchemeAndCallback(options, provider);
         KyrolusExternalAuthConfigurator.ValidateConfigured(options, provider, isConfigured, "ClientId, ClientSecret");
 
+        if (string.IsNullOrWhiteSpace(options.Tenant))
+        {
+            throw new ArgumentException(
+                "Microsoft auth Tenant cannot be null or whitespace. Leave the default \"common\" or specify a valid tenant ID/domain.",
+                nameof(configure));
+        }
+
         var scheme = options.ResolveScheme(provider);
 
         builder.AddMicrosoftAccount(scheme, options.ResolveDisplayName(provider), microsoft =>
@@ -73,7 +80,7 @@ public static class MicrosoftAuthExtensions
             // The tenant is part of the endpoint path, not a query parameter. Pointing the
             // handler at the tenant-specific authority is what actually stops accounts from
             // other tenants signing in - a hint parameter would not.
-            var tenant = string.IsNullOrWhiteSpace(options.Tenant) ? "common" : options.Tenant.Trim();
+            var tenant = options.Tenant.Trim();
             if (!string.Equals(tenant, "common", StringComparison.OrdinalIgnoreCase))
             {
                 microsoft.AuthorizationEndpoint =

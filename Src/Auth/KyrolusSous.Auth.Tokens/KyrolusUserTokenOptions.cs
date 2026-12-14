@@ -18,8 +18,9 @@ public sealed class KyrolusUserTokenOptions
 {
     /// <summary>
     /// Master application signing key used to sign tokens (minimum 256 bits / 32 characters).
+    /// Must be explicitly configured by the consuming application; there is no insecure default.
     /// </summary>
-    public string SecretKey { get; set; } = "KyrolusSous_Default_UserToken_SecretKey_Minimum_32_Chars!";
+    public string SecretKey { get; set; } = string.Empty;
 
     /// <summary>
     /// Default token lifetime if not specified per purpose. Defaults to 24 hours.

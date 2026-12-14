@@ -15,8 +15,7 @@ public sealed class KyrolusHeaderTenantResolver(string headerName = "X-Tenant-Id
         if (httpContext.Request.Headers.TryGetValue(_effectiveHeader, out var values))
         {
             var value = values.ToString().Trim();
-            if (!string.IsNullOrEmpty(value) && value.Length <= 64 &&
-                value.All(c => (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c is '-' or '_' or '.'))
+            if (KyrolusTenantIdValidator.IsValid(value))
             {
                 return ValueTask.FromResult<string?>(value);
             }

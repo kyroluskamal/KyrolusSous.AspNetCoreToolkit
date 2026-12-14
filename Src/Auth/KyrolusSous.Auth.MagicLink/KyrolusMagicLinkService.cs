@@ -8,12 +8,34 @@ namespace KyrolusSous.Auth.MagicLink;
 /// <summary>
 /// Thread-safe in-memory store for magic link tokens with atomic single-use consumption.
 /// </summary>
-public sealed class KyrolusInMemoryMagicLinkStore : IKyrolusMagicLinkStore
+public sealed class KyrolusInMemoryMagicLinkStore(int maxEntries = 50_000) : IKyrolusMagicLinkStore
 {
     private readonly ConcurrentDictionary<string, KyrolusMagicLinkRecord> _tokens = new(StringComparer.Ordinal);
+    private readonly int _maxEntries = Math.Max(1, maxEntries);
+    private long _lastPurgeTicks;
 
     public Task SaveTokenAsync(string tokenHash, string userId, string email, DateTimeOffset expiresAtUtc, CancellationToken cancellationToken = default)
     {
+        var now = DateTimeOffset.UtcNow;
+        if (_tokens.Count >= _maxEntries)
+        {
+            var nowTicks = now.UtcTicks;
+            var lastTicks = Volatile.Read(ref _lastPurgeTicks);
+            if (nowTicks - lastTicks >= TimeSpan.FromSeconds(30).Ticks &&
+                Interlocked.CompareExchange(ref _lastPurgeTicks, nowTicks, lastTicks) == lastTicks)
+            {
+                _ = PurgeExpiredTokensAsync(cancellationToken);
+            }
+
+            if (_tokens.Count >= _maxEntries)
+            {
+                foreach (var entry in _tokens.OrderBy(static kv => kv.Value.ExpiresAtUtc).Take(Math.Max(1, _maxEntries / 20)))
+                {
+                    _tokens.TryRemove(entry);
+                }
+            }
+        }
+
         _tokens[tokenHash] = new KyrolusMagicLinkRecord(tokenHash, userId, email, expiresAtUtc);
         return Task.CompletedTask;
     }
@@ -28,11 +50,11 @@ public sealed class KyrolusInMemoryMagicLinkStore : IKyrolusMagicLinkStore
     {
         var now = DateTimeOffset.UtcNow;
         var count = 0;
-        foreach (var (key, record) in _tokens)
+        foreach (var entry in _tokens)
         {
-            if (now > record.ExpiresAtUtc)
+            if (now > entry.Value.ExpiresAtUtc)
             {
-                if (_tokens.TryRemove(key, out _))
+                if (_tokens.TryRemove(entry))
                 {
                     count++;
                 }
