@@ -10,6 +10,10 @@ public sealed class KyrolusDefaultLoyaltyRewardsEngine : IKyrolusLoyaltyRewardsE
     public void AwardPoints(string customerId, decimal transactionAmount, decimal pointsPerUnitCurrency = 1.0m)
     {
         if (string.IsNullOrWhiteSpace(customerId)) return;
+        if (transactionAmount <= 0m)
+            throw new ArgumentOutOfRangeException(nameof(transactionAmount), "Transaction amount must be positive.");
+        if (pointsPerUnitCurrency <= 0m)
+            throw new ArgumentOutOfRangeException(nameof(pointsPerUnitCurrency), "Points per unit currency must be positive.");
 
         var points = Math.Round(transactionAmount * pointsPerUnitCurrency, 0);
         _balances.AddOrUpdate(customerId, points, (_, cur) => cur + points);
@@ -24,6 +28,30 @@ public sealed class KyrolusDefaultLoyaltyRewardsEngine : IKyrolusLoyaltyRewardsE
 
     public KyrolusRedeemPointsResult RedeemPoints(KyrolusRedeemPointsRequest request)
     {
+        if (request.PointsToRedeem <= 0m)
+        {
+            return new KyrolusRedeemPointsResult
+            {
+                Succeeded = false,
+                RedeemedPoints = 0m,
+                DiscountAmount = 0m,
+                RemainingPointsBalance = GetBalance(request.CustomerId),
+                ErrorMessage = "PointsToRedeem must be positive."
+            };
+        }
+
+        if (request.PointValueInCurrency <= 0m)
+        {
+            return new KyrolusRedeemPointsResult
+            {
+                Succeeded = false,
+                RedeemedPoints = 0m,
+                DiscountAmount = 0m,
+                RemainingPointsBalance = GetBalance(request.CustomerId),
+                ErrorMessage = "PointValueInCurrency must be positive."
+            };
+        }
+
         while (true)
         {
             if (!_balances.TryGetValue(request.CustomerId, out var balance) || balance < request.PointsToRedeem)

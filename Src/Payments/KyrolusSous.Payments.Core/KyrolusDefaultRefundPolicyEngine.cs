@@ -6,6 +6,34 @@ public sealed class KyrolusDefaultRefundPolicyEngine : IKyrolusRefundPolicyEngin
 {
     public KyrolusRefundCalculationResult CalculateRefund(KyrolusRefundCalculationRequest request)
     {
+        if (request.RequestedRefundAmount <= 0m || request.OriginalOrderAmount < 0m
+            || request.RestockingFeePercent < 0m || request.RestockingFeePercent > 100m
+            || request.OriginalShippingCost < 0m)
+        {
+            return new KyrolusRefundCalculationResult
+            {
+                IsEligibleForRefund = false,
+                GrossRefundAmount = request.RequestedRefundAmount,
+                RestockingFeeDeduction = 0m,
+                NonRefundableShippingDeduction = 0m,
+                NetApprovedRefundAmount = 0m,
+                IneligibilityReason = "Invalid refund calculation parameters."
+            };
+        }
+
+        if (request.OriginalOrderAmount > 0m && request.RequestedRefundAmount > request.OriginalOrderAmount)
+        {
+            return new KyrolusRefundCalculationResult
+            {
+                IsEligibleForRefund = false,
+                GrossRefundAmount = request.RequestedRefundAmount,
+                RestockingFeeDeduction = 0m,
+                NonRefundableShippingDeduction = 0m,
+                NetApprovedRefundAmount = 0m,
+                IneligibilityReason = $"Requested refund ({request.RequestedRefundAmount}) exceeds original order amount ({request.OriginalOrderAmount})."
+            };
+        }
+
         var ageDays = (DateTimeOffset.UtcNow - request.OrderCompletedAtUtc).TotalDays;
 
         if (ageDays > request.AllowedRefundWindowDays)

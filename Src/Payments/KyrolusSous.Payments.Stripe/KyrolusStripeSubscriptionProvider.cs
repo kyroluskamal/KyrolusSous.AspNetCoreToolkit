@@ -18,7 +18,7 @@ public sealed class KyrolusStripeSubscriptionProvider(
     {
         try
         {
-            var amountCents = (long)Math.Round(plan.Amount * 100, MidpointRounding.AwayFromZero);
+            var amountCents = KyrolusCurrencyHelper.ToSmallestUnit(plan.Amount, plan.Currency);
             var formValues = new List<KeyValuePair<string, string>>
             {
                 new("nickname", plan.Name),
@@ -102,12 +102,22 @@ public sealed class KyrolusStripeSubscriptionProvider(
                     clientSecret = cs.GetString();
                 }
 
+                var subStatus = statusStr switch
+                {
+                    "active" => KyrolusSubscriptionStatus.Active,
+                    "trialing" => KyrolusSubscriptionStatus.Trailing,
+                    "past_due" => KyrolusSubscriptionStatus.PastDue,
+                    "paused" => KyrolusSubscriptionStatus.Paused,
+                    "canceled" => KyrolusSubscriptionStatus.Cancelled,
+                    _ => KyrolusSubscriptionStatus.Incomplete
+                };
+
                 return new KyrolusSubscriptionResult
                 {
                     SubscriptionId = subId,
                     CustomerId = request.CustomerId,
                     PlanId = request.PlanId,
-                    Status = statusStr == "active" ? KyrolusSubscriptionStatus.Active : KyrolusSubscriptionStatus.Trailing,
+                    Status = subStatus,
                     ClientSecret = clientSecret
                 };
             }
@@ -134,7 +144,8 @@ public sealed class KyrolusStripeSubscriptionProvider(
     {
         try
         {
-            var httpRequest = new HttpRequestMessage(HttpMethod.Get, $"{_options.BaseUrl.TrimEnd('/')}/subscriptions/{subscriptionId}");
+            var safeSubId = KyrolusPaymentSecurityHelper.ValidateAndEscapePathSegment(subscriptionId, nameof(subscriptionId));
+            var httpRequest = new HttpRequestMessage(HttpMethod.Get, $"{_options.BaseUrl.TrimEnd('/')}/subscriptions/{safeSubId}");
             httpRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _options.ApiKey);
 
             var response = await httpClient.SendAsync(httpRequest, cancellationToken).ConfigureAwait(false);
@@ -165,11 +176,11 @@ public sealed class KyrolusStripeSubscriptionProvider(
                 };
             }
 
-            return new KyrolusSubscriptionResult { SubscriptionId = subscriptionId, Status = KyrolusSubscriptionStatus.Cancelled };
+            return new KyrolusSubscriptionResult { SubscriptionId = subscriptionId, Status = KyrolusSubscriptionStatus.Incomplete, ErrorMessage = KyrolusPaymentSecurityHelper.SanitizeErrorMessage(response.StatusCode, "Stripe get subscription") };
         }
         catch (Exception ex)
         {
-            return new KyrolusSubscriptionResult { SubscriptionId = subscriptionId, Status = KyrolusSubscriptionStatus.Cancelled, ErrorMessage = ex.Message };
+            return new KyrolusSubscriptionResult { SubscriptionId = subscriptionId, Status = KyrolusSubscriptionStatus.Incomplete, ErrorMessage = ex.Message };
         }
     }
 
@@ -177,9 +188,8 @@ public sealed class KyrolusStripeSubscriptionProvider(
     {
         try
         {
-            var url = cancelImmediately
-                ? $"{_options.BaseUrl.TrimEnd('/')}/subscriptions/{subscriptionId}"
-                : $"{_options.BaseUrl.TrimEnd('/')}/subscriptions/{subscriptionId}";
+            var safeSubId = KyrolusPaymentSecurityHelper.ValidateAndEscapePathSegment(subscriptionId, nameof(subscriptionId));
+            var url = $"{_options.BaseUrl.TrimEnd('/')}/subscriptions/{safeSubId}";
 
             var httpRequest = cancelImmediately
                 ? new HttpRequestMessage(HttpMethod.Delete, url)
@@ -193,13 +203,14 @@ public sealed class KyrolusStripeSubscriptionProvider(
             return new KyrolusSubscriptionResult
             {
                 SubscriptionId = subscriptionId,
-                Status = response.IsSuccessStatusCode ? KyrolusSubscriptionStatus.Cancelled : KyrolusSubscriptionStatus.Active,
-                CancelAtPeriodEnd = !cancelImmediately
+                Status = response.IsSuccessStatusCode ? KyrolusSubscriptionStatus.Cancelled : KyrolusSubscriptionStatus.Incomplete,
+                CancelAtPeriodEnd = response.IsSuccessStatusCode && !cancelImmediately,
+                ErrorMessage = response.IsSuccessStatusCode ? null : KyrolusPaymentSecurityHelper.SanitizeErrorMessage(response.StatusCode, "Stripe cancel subscription")
             };
         }
         catch (Exception ex)
         {
-            return new KyrolusSubscriptionResult { SubscriptionId = subscriptionId, Status = KyrolusSubscriptionStatus.Cancelled, ErrorMessage = ex.Message };
+            return new KyrolusSubscriptionResult { SubscriptionId = subscriptionId, Status = KyrolusSubscriptionStatus.Incomplete, ErrorMessage = ex.Message };
         }
     }
 
@@ -207,17 +218,23 @@ public sealed class KyrolusStripeSubscriptionProvider(
     {
         try
         {
-            var httpRequest = new HttpRequestMessage(HttpMethod.Post, $"{_options.BaseUrl.TrimEnd('/')}/subscriptions/{subscriptionId}")
+            var safeSubId = KyrolusPaymentSecurityHelper.ValidateAndEscapePathSegment(subscriptionId, nameof(subscriptionId));
+            var httpRequest = new HttpRequestMessage(HttpMethod.Post, $"{_options.BaseUrl.TrimEnd('/')}/subscriptions/{safeSubId}")
             {
                 Content = new FormUrlEncodedContent([new("pause_collection[behavior]", "void")])
             };
             httpRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _options.ApiKey);
             var response = await httpClient.SendAsync(httpRequest, cancellationToken).ConfigureAwait(false);
-            return new KyrolusSubscriptionResult { SubscriptionId = subscriptionId, Status = response.IsSuccessStatusCode ? KyrolusSubscriptionStatus.Paused : KyrolusSubscriptionStatus.Active };
+            return new KyrolusSubscriptionResult
+            {
+                SubscriptionId = subscriptionId,
+                Status = response.IsSuccessStatusCode ? KyrolusSubscriptionStatus.Paused : KyrolusSubscriptionStatus.Incomplete,
+                ErrorMessage = response.IsSuccessStatusCode ? null : KyrolusPaymentSecurityHelper.SanitizeErrorMessage(response.StatusCode, "Stripe pause subscription")
+            };
         }
-        catch
+        catch (Exception ex)
         {
-            return new KyrolusSubscriptionResult { SubscriptionId = subscriptionId, Status = KyrolusSubscriptionStatus.Cancelled };
+            return new KyrolusSubscriptionResult { SubscriptionId = subscriptionId, Status = KyrolusSubscriptionStatus.Incomplete, ErrorMessage = ex.Message };
         }
     }
 
@@ -225,17 +242,23 @@ public sealed class KyrolusStripeSubscriptionProvider(
     {
         try
         {
-            var httpRequest = new HttpRequestMessage(HttpMethod.Post, $"{_options.BaseUrl.TrimEnd('/')}/subscriptions/{subscriptionId}")
+            var safeSubId = KyrolusPaymentSecurityHelper.ValidateAndEscapePathSegment(subscriptionId, nameof(subscriptionId));
+            var httpRequest = new HttpRequestMessage(HttpMethod.Post, $"{_options.BaseUrl.TrimEnd('/')}/subscriptions/{safeSubId}")
             {
                 Content = new FormUrlEncodedContent([new("pause_collection", "")])
             };
             httpRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _options.ApiKey);
             var response = await httpClient.SendAsync(httpRequest, cancellationToken).ConfigureAwait(false);
-            return new KyrolusSubscriptionResult { SubscriptionId = subscriptionId, Status = response.IsSuccessStatusCode ? KyrolusSubscriptionStatus.Active : KyrolusSubscriptionStatus.Paused };
+            return new KyrolusSubscriptionResult
+            {
+                SubscriptionId = subscriptionId,
+                Status = response.IsSuccessStatusCode ? KyrolusSubscriptionStatus.Active : KyrolusSubscriptionStatus.Incomplete,
+                ErrorMessage = response.IsSuccessStatusCode ? null : KyrolusPaymentSecurityHelper.SanitizeErrorMessage(response.StatusCode, "Stripe resume subscription")
+            };
         }
-        catch
+        catch (Exception ex)
         {
-            return new KyrolusSubscriptionResult { SubscriptionId = subscriptionId, Status = KyrolusSubscriptionStatus.Cancelled };
+            return new KyrolusSubscriptionResult { SubscriptionId = subscriptionId, Status = KyrolusSubscriptionStatus.Incomplete, ErrorMessage = ex.Message };
         }
     }
 }

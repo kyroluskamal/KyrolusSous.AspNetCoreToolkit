@@ -82,14 +82,20 @@ public sealed class KyrolusMolliePaymentProvider(
 
     public Task<KyrolusPaymentResult> CapturePaymentAsync(string transactionId, decimal? amount = null, CancellationToken cancellationToken = default)
     {
-        return Task.FromResult(new KyrolusPaymentResult { TransactionId = transactionId, Status = KyrolusPaymentStatus.Succeeded });
+        return Task.FromResult(new KyrolusPaymentResult
+        {
+            TransactionId = transactionId,
+            Status = KyrolusPaymentStatus.Failed,
+            ErrorMessage = "Capture is not implemented for Mollie."
+        });
     }
 
     public async Task<KyrolusPaymentResult> GetPaymentStatusAsync(string transactionId, CancellationToken cancellationToken = default)
     {
         try
         {
-            var httpRequest = new HttpRequestMessage(HttpMethod.Get, $"{_options.BaseUrl}/payments/{transactionId}");
+            var safeTxId = KyrolusPaymentSecurityHelper.ValidateAndEscapePathSegment(transactionId, nameof(transactionId));
+            var httpRequest = new HttpRequestMessage(HttpMethod.Get, $"{_options.BaseUrl}/payments/{safeTxId}");
             httpRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _options.ApiKey);
 
             var response = await httpClient.SendAsync(httpRequest, cancellationToken).ConfigureAwait(false);
@@ -110,7 +116,7 @@ public sealed class KyrolusMolliePaymentProvider(
                 return new KyrolusPaymentResult { TransactionId = transactionId, ProviderTransactionId = transactionId, Status = status };
             }
 
-            return new KyrolusPaymentResult { TransactionId = transactionId, Status = KyrolusPaymentStatus.Failed };
+            return new KyrolusPaymentResult { TransactionId = transactionId, Status = KyrolusPaymentStatus.Failed, ErrorCode = ((int)response.StatusCode).ToString() };
         }
         catch (Exception ex)
         {
@@ -142,7 +148,8 @@ public sealed class KyrolusMolliePaymentProvider(
                 payload = new { description = request.Reason ?? "Refund request" };
             }
 
-            var httpRequest = new HttpRequestMessage(HttpMethod.Post, $"{_options.BaseUrl}/payments/{request.TransactionId}/refunds")
+            var safeTxId = KyrolusPaymentSecurityHelper.ValidateAndEscapePathSegment(request.TransactionId, nameof(request.TransactionId));
+            var httpRequest = new HttpRequestMessage(HttpMethod.Post, $"{_options.BaseUrl}/payments/{safeTxId}/refunds")
             {
                 Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json")
             };
@@ -158,7 +165,7 @@ public sealed class KyrolusMolliePaymentProvider(
                 return new KyrolusRefundResult { RefundId = id, TransactionId = request.TransactionId, Succeeded = true, RefundedAmount = request.Amount };
             }
 
-            return new KyrolusRefundResult { RefundId = string.Empty, TransactionId = request.TransactionId, Succeeded = false, ErrorMessage = content };
+            return new KyrolusRefundResult { RefundId = string.Empty, TransactionId = request.TransactionId, Succeeded = false, ErrorMessage = KyrolusPaymentSecurityHelper.SanitizeErrorMessage(response.StatusCode, "Mollie refund") };
         }
         catch (Exception ex)
         {
@@ -168,6 +175,6 @@ public sealed class KyrolusMolliePaymentProvider(
 
     public Task<bool> CancelPaymentAsync(string transactionId, CancellationToken cancellationToken = default)
     {
-        return Task.FromResult(true);
+        return Task.FromResult(false);
     }
 }

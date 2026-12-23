@@ -47,15 +47,44 @@ public sealed class KyrolusCheckoutWebhookHandler(IOptions<KyrolusCheckoutOption
         {
             using var doc = JsonDocument.Parse(payload);
             var root = doc.RootElement;
-            var id = root.TryGetProperty("id", out var i) ? i.GetString() : Guid.NewGuid().ToString("N");
-            var type = root.TryGetProperty("type", out var t) ? t.GetString() : "payment_approved";
+            var id = root.TryGetProperty("id", out var i) && i.ValueKind == JsonValueKind.String ? i.GetString() : null;
+            var type = root.TryGetProperty("type", out var t) && t.ValueKind == JsonValueKind.String ? t.GetString() : null;
+
+            if (string.IsNullOrWhiteSpace(id) || string.IsNullOrWhiteSpace(type))
+                return Task.FromResult<KyrolusWebhookEvent?>(null);
+
+            var timestampUtc = DateTimeOffset.MinValue;
+            if (root.TryGetProperty("created_on", out var createdProp)
+                && createdProp.ValueKind == JsonValueKind.String
+                && DateTimeOffset.TryParse(createdProp.GetString(), out var parsedTs))
+            {
+                timestampUtc = parsedTs.ToUniversalTime();
+            }
+
+            KyrolusPaymentStatus? status = type.ToLowerInvariant() switch
+            {
+                "payment_captured" or "payment_paid" => KyrolusPaymentStatus.Succeeded,
+                "payment_approved" => KyrolusPaymentStatus.Pending,
+                "payment_declined" or "payment_capture_declined" or "payment_expired" => KyrolusPaymentStatus.Failed,
+                "payment_voided" or "payment_canceled" => KyrolusPaymentStatus.Cancelled,
+                "payment_refunded" => KyrolusPaymentStatus.Refunded,
+                _ => null
+            };
+
+            string? transactionId = null;
+            if (root.TryGetProperty("data", out var data) && data.ValueKind == JsonValueKind.Object)
+            {
+                transactionId = data.TryGetProperty("id", out var tid) && tid.ValueKind == JsonValueKind.String ? tid.GetString() : null;
+            }
 
             return Task.FromResult<KyrolusWebhookEvent?>(new KyrolusWebhookEvent
             {
-                EventId = id ?? Guid.NewGuid().ToString("N"),
-                EventType = type ?? "payment_approved",
+                EventId = id,
+                EventType = type,
                 ProviderName = "Checkout",
-                PaymentStatus = type?.Contains("approved") == true || type?.Contains("captured") == true ? KyrolusPaymentStatus.Succeeded : KyrolusPaymentStatus.Pending,
+                TransactionId = transactionId,
+                PaymentStatus = status,
+                TimestampUtc = timestampUtc,
                 RawPayload = payload
             });
         }

@@ -830,10 +830,11 @@ public sealed class PaymentTests
         meeza.Scheme.ShouldBe(KyrolusCardScheme.Meeza);
         meeza.CountryCode.ShouldBe("EG");
 
-        // 2. Visa
+        // 2. Visa (default provider identifies scheme only; does not fabricate country or card type)
         var visa = await provider.LookupBinAsync("4111111111111111");
         visa.Scheme.ShouldBe(KyrolusCardScheme.Visa);
-        visa.CardType.ShouldBe(KyrolusCardType.Credit);
+        visa.CardType.ShouldBe(KyrolusCardType.Unknown);
+        visa.CountryCode.ShouldBeNull();
     }
 
     [Fact(DisplayName = "Gateway Fee Optimizer Selects The Most Cost Effective Provider")]
@@ -932,10 +933,9 @@ public sealed class PaymentTests
             CurrentExpiryYear = 2020
         });
 
-        result.HasChanged.ShouldBeTrue();
-        result.Action.ShouldBe(KyrolusAccountUpdateAction.UpdatedExpiry);
-        result.NewExpiryYear.HasValue.ShouldBeTrue();
-        result.NewExpiryYear!.Value.ShouldBeGreaterThan(2022);
+        // Default updater fails closed without a real VAU/ABU integration
+        result.HasChanged.ShouldBeFalse();
+        result.Action.ShouldBe(KyrolusAccountUpdateAction.NoChange);
     }
 
     [Fact(DisplayName = "Tax Engine Calculates Local Rates And EU Reverse Charge Accurately")]
@@ -1071,7 +1071,7 @@ public sealed class PaymentTests
         });
         highVal.RecommendedFlow.ShouldBe(KyrolusThreeDSecureFlow.ChallengeRequired);
         highVal.RequiresOtpPrompt.ShouldBeTrue();
-        highVal.ChallengeUrl.ShouldNotBeNullOrWhiteSpace();
+        highVal.ChallengeUrl.ShouldBeNull();
     }
 
     [Fact(DisplayName = "Chargeback Defense Engine Scores Evidence Completeness Accurately")]
@@ -1190,11 +1190,12 @@ public sealed class PaymentTests
             Currency = "EUR"
         });
 
-        mandate.Status.ShouldBe(KyrolusMandateStatus.Active);
+        // Default engine fails closed: creates PendingSignature mandate and refuses simulated debits
+        mandate.Status.ShouldBe(KyrolusMandateStatus.PendingSignature);
         mandate.MandateReference.ShouldNotBeNullOrWhiteSpace();
 
         var debitResult = await engine.ExecuteDebitAsync(mandate.MandateId, 500m);
-        debitResult.Succeeded.ShouldBeTrue();
+        debitResult.Succeeded.ShouldBeFalse();
         debitResult.Amount.ShouldBe(500m);
     }
 
@@ -1211,12 +1212,13 @@ public sealed class PaymentTests
             CardholderName = "Kyrolus Sous"
         });
 
-        token.NetworkTokenNumber.ShouldEndWith("9999");
-        token.Cryptogram.ShouldNotBeNullOrWhiteSpace();
-        token.IsActive.ShouldBeTrue();
+        // Default engine fails closed: does not synthesize active tokens or unkeyed cryptograms
+        token.NetworkTokenNumber.ShouldBeEmpty();
+        token.Cryptogram.ShouldBeEmpty();
+        token.IsActive.ShouldBeFalse();
 
-        var cryptogram = await engine.GenerateCryptogramForPaymentAsync(token.TokenReferenceId, 100m, "USD");
-        cryptogram.ShouldNotBeNullOrWhiteSpace();
+        await Should.ThrowAsync<NotSupportedException>(() =>
+            engine.GenerateCryptogramForPaymentAsync(token.TokenReferenceId, 100m, "USD"));
     }
 
     [Fact(DisplayName = "DCC Engine Calculates Guaranteed Exchange Rates With Markup Margin")]
@@ -1279,16 +1281,25 @@ public sealed class PaymentTests
     public async Task WebhookDispatcher_DispatchesEvents_Successfully()
     {
         var dispatcher = new KyrolusDefaultPaymentWebhookDispatcher();
-        dispatcher.RegisterSubscription(new KyrolusWebhookDispatchSubscription
+        // Rejects unsafe internal/.local webhook destination URLs (SSRF protection)
+        Should.Throw<ArgumentException>(() => dispatcher.RegisterSubscription(new KyrolusWebhookDispatchSubscription
         {
             SubscriptionId = "sub_erp_1",
             DestinationUrl = "https://erp.internal.local/webhooks/payments",
+            SecretKey = "super_secret_hmac_key"
+        }));
+
+        // Fails closed when no HttpClient is registered even for a valid external HTTPS URL
+        dispatcher.RegisterSubscription(new KyrolusWebhookDispatchSubscription
+        {
+            SubscriptionId = "sub_ext_1",
+            DestinationUrl = "https://example.com/webhooks/payments",
             SecretKey = "super_secret_hmac_key"
         });
 
         var results = await dispatcher.DispatchEventAsync("payment.succeeded", "{\"event\":\"payment.succeeded\",\"amount\":100}");
         results.Count.ShouldBe(1);
-        results[0].Succeeded.ShouldBeTrue();
+        results[0].Succeeded.ShouldBeFalse();
     }
 
     [Fact(DisplayName = "Merchant KYC Engine Validates Completeness And Approves Tiers")]

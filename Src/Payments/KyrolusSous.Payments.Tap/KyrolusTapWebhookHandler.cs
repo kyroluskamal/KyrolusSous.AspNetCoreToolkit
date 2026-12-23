@@ -50,16 +50,38 @@ public sealed class KyrolusTapWebhookHandler(IOptions<KyrolusTapOptions> options
         {
             using var doc = JsonDocument.Parse(payload);
             var root = doc.RootElement;
-            var id = root.TryGetProperty("id", out var idProp) ? idProp.GetString() : Guid.NewGuid().ToString("N");
-            var statusStr = root.TryGetProperty("status", out var sProp) ? sProp.GetString() : null;
+            var id = root.TryGetProperty("id", out var idProp) && idProp.ValueKind == JsonValueKind.String ? idProp.GetString() : null;
+            if (string.IsNullOrWhiteSpace(id))
+                return Task.FromResult<KyrolusWebhookEvent?>(null);
+
+            var statusStr = root.TryGetProperty("status", out var sProp) && sProp.ValueKind == JsonValueKind.String ? sProp.GetString() : null;
+
+            var timestampUtc = DateTimeOffset.MinValue;
+            if (root.TryGetProperty("transaction", out var tx)
+                && tx.ValueKind == JsonValueKind.Object
+                && tx.TryGetProperty("created", out var createdProp)
+                && createdProp.ValueKind == JsonValueKind.String
+                && long.TryParse(createdProp.GetString(), out var ms))
+            {
+                timestampUtc = DateTimeOffset.FromUnixTimeMilliseconds(ms);
+            }
+
+            var status = statusStr?.ToUpperInvariant() switch
+            {
+                "CAPTURED" => KyrolusPaymentStatus.Succeeded,
+                "FAILED" or "DECLINED" or "RESTRICTED" => KyrolusPaymentStatus.Failed,
+                "CANCELLED" or "VOID" or "ABANDONED" or "TIMEDOUT" => KyrolusPaymentStatus.Cancelled,
+                _ => KyrolusPaymentStatus.Pending
+            };
 
             return Task.FromResult<KyrolusWebhookEvent?>(new KyrolusWebhookEvent
             {
-                EventId = id ?? Guid.NewGuid().ToString("N"),
+                EventId = $"{id}:{statusStr ?? "updated"}",
                 EventType = statusStr ?? "charge.updated",
                 ProviderName = "Tap",
                 TransactionId = id,
-                PaymentStatus = statusStr == "CAPTURED" ? KyrolusPaymentStatus.Succeeded : KyrolusPaymentStatus.Pending,
+                PaymentStatus = status,
+                TimestampUtc = timestampUtc,
                 RawPayload = payload
             });
         }

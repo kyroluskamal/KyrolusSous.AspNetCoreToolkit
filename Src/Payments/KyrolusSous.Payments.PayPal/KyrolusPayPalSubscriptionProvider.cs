@@ -162,12 +162,21 @@ public sealed class KyrolusPayPalSubscriptionProvider(
                 var subId = root.GetProperty("id").GetString()!;
                 var statusStr = root.GetProperty("status").GetString()!;
 
+                var status = statusStr switch
+                {
+                    "ACTIVE" => KyrolusSubscriptionStatus.Active,
+                    "TRIALING" or "TRAILING" => KyrolusSubscriptionStatus.Trailing,
+                    "SUSPENDED" => KyrolusSubscriptionStatus.Paused,
+                    "CANCELLED" => KyrolusSubscriptionStatus.Cancelled,
+                    _ => KyrolusSubscriptionStatus.Incomplete
+                };
+
                 return new KyrolusSubscriptionResult
                 {
                     SubscriptionId = subId,
                     CustomerId = request.CustomerId,
                     PlanId = request.PlanId,
-                    Status = statusStr == "ACTIVE" ? KyrolusSubscriptionStatus.Active : KyrolusSubscriptionStatus.Trailing
+                    Status = status
                 };
             }
 
@@ -188,8 +197,9 @@ public sealed class KyrolusPayPalSubscriptionProvider(
     {
         try
         {
+            var safeSubId = KyrolusPaymentSecurityHelper.ValidateAndEscapePathSegment(subscriptionId, nameof(subscriptionId));
             var token = await GetAccessTokenAsync(cancellationToken).ConfigureAwait(false);
-            var httpRequest = new HttpRequestMessage(HttpMethod.Get, $"{_options.BaseUrl}/v1/billing/subscriptions/{subscriptionId}");
+            var httpRequest = new HttpRequestMessage(HttpMethod.Get, $"{_options.BaseUrl}/v1/billing/subscriptions/{safeSubId}");
             httpRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
 
             var response = await httpClient.SendAsync(httpRequest, cancellationToken).ConfigureAwait(false);
@@ -214,11 +224,11 @@ public sealed class KyrolusPayPalSubscriptionProvider(
                 };
             }
 
-            return new KyrolusSubscriptionResult { SubscriptionId = subscriptionId, Status = KyrolusSubscriptionStatus.Cancelled };
+            return new KyrolusSubscriptionResult { SubscriptionId = subscriptionId, Status = KyrolusSubscriptionStatus.Incomplete, ErrorMessage = KyrolusPaymentSecurityHelper.SanitizeErrorMessage(response.StatusCode, "PayPal get subscription") };
         }
         catch (Exception ex)
         {
-            return new KyrolusSubscriptionResult { SubscriptionId = subscriptionId, Status = KyrolusSubscriptionStatus.Cancelled, ErrorMessage = ex.Message };
+            return new KyrolusSubscriptionResult { SubscriptionId = subscriptionId, Status = KyrolusSubscriptionStatus.Incomplete, ErrorMessage = ex.Message };
         }
     }
 
@@ -226,9 +236,10 @@ public sealed class KyrolusPayPalSubscriptionProvider(
     {
         try
         {
+            var safeSubId = KyrolusPaymentSecurityHelper.ValidateAndEscapePathSegment(subscriptionId, nameof(subscriptionId));
             var token = await GetAccessTokenAsync(cancellationToken).ConfigureAwait(false);
             var payload = new { reason = "Customer requested cancellation" };
-            var httpRequest = new HttpRequestMessage(HttpMethod.Post, $"{_options.BaseUrl}/v1/billing/subscriptions/{subscriptionId}/cancel")
+            var httpRequest = new HttpRequestMessage(HttpMethod.Post, $"{_options.BaseUrl}/v1/billing/subscriptions/{safeSubId}/cancel")
             {
                 Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json")
             };
@@ -238,12 +249,13 @@ public sealed class KyrolusPayPalSubscriptionProvider(
             return new KyrolusSubscriptionResult
             {
                 SubscriptionId = subscriptionId,
-                Status = response.IsSuccessStatusCode ? KyrolusSubscriptionStatus.Cancelled : KyrolusSubscriptionStatus.Active
+                Status = response.IsSuccessStatusCode ? KyrolusSubscriptionStatus.Cancelled : KyrolusSubscriptionStatus.Incomplete,
+                ErrorMessage = response.IsSuccessStatusCode ? null : KyrolusPaymentSecurityHelper.SanitizeErrorMessage(response.StatusCode, "PayPal cancel subscription")
             };
         }
         catch (Exception ex)
         {
-            return new KyrolusSubscriptionResult { SubscriptionId = subscriptionId, Status = KyrolusSubscriptionStatus.Cancelled, ErrorMessage = ex.Message };
+            return new KyrolusSubscriptionResult { SubscriptionId = subscriptionId, Status = KyrolusSubscriptionStatus.Incomplete, ErrorMessage = ex.Message };
         }
     }
 
@@ -251,19 +263,25 @@ public sealed class KyrolusPayPalSubscriptionProvider(
     {
         try
         {
+            var safeSubId = KyrolusPaymentSecurityHelper.ValidateAndEscapePathSegment(subscriptionId, nameof(subscriptionId));
             var token = await GetAccessTokenAsync(cancellationToken).ConfigureAwait(false);
             var payload = new { reason = "Customer paused subscription" };
-            var httpRequest = new HttpRequestMessage(HttpMethod.Post, $"{_options.BaseUrl}/v1/billing/subscriptions/{subscriptionId}/suspend")
+            var httpRequest = new HttpRequestMessage(HttpMethod.Post, $"{_options.BaseUrl}/v1/billing/subscriptions/{safeSubId}/suspend")
             {
                 Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json")
             };
             httpRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
             var response = await httpClient.SendAsync(httpRequest, cancellationToken).ConfigureAwait(false);
-            return new KyrolusSubscriptionResult { SubscriptionId = subscriptionId, Status = response.IsSuccessStatusCode ? KyrolusSubscriptionStatus.Paused : KyrolusSubscriptionStatus.Active };
+            return new KyrolusSubscriptionResult
+            {
+                SubscriptionId = subscriptionId,
+                Status = response.IsSuccessStatusCode ? KyrolusSubscriptionStatus.Paused : KyrolusSubscriptionStatus.Incomplete,
+                ErrorMessage = response.IsSuccessStatusCode ? null : KyrolusPaymentSecurityHelper.SanitizeErrorMessage(response.StatusCode, "PayPal pause subscription")
+            };
         }
-        catch
+        catch (Exception ex)
         {
-            return new KyrolusSubscriptionResult { SubscriptionId = subscriptionId, Status = KyrolusSubscriptionStatus.Cancelled };
+            return new KyrolusSubscriptionResult { SubscriptionId = subscriptionId, Status = KyrolusSubscriptionStatus.Incomplete, ErrorMessage = ex.Message };
         }
     }
 
@@ -271,19 +289,25 @@ public sealed class KyrolusPayPalSubscriptionProvider(
     {
         try
         {
+            var safeSubId = KyrolusPaymentSecurityHelper.ValidateAndEscapePathSegment(subscriptionId, nameof(subscriptionId));
             var token = await GetAccessTokenAsync(cancellationToken).ConfigureAwait(false);
             var payload = new { reason = "Customer resumed subscription" };
-            var httpRequest = new HttpRequestMessage(HttpMethod.Post, $"{_options.BaseUrl}/v1/billing/subscriptions/{subscriptionId}/activate")
+            var httpRequest = new HttpRequestMessage(HttpMethod.Post, $"{_options.BaseUrl}/v1/billing/subscriptions/{safeSubId}/activate")
             {
                 Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json")
             };
             httpRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
             var response = await httpClient.SendAsync(httpRequest, cancellationToken).ConfigureAwait(false);
-            return new KyrolusSubscriptionResult { SubscriptionId = subscriptionId, Status = response.IsSuccessStatusCode ? KyrolusSubscriptionStatus.Active : KyrolusSubscriptionStatus.Paused };
+            return new KyrolusSubscriptionResult
+            {
+                SubscriptionId = subscriptionId,
+                Status = response.IsSuccessStatusCode ? KyrolusSubscriptionStatus.Active : KyrolusSubscriptionStatus.Incomplete,
+                ErrorMessage = response.IsSuccessStatusCode ? null : KyrolusPaymentSecurityHelper.SanitizeErrorMessage(response.StatusCode, "PayPal resume subscription")
+            };
         }
-        catch
+        catch (Exception ex)
         {
-            return new KyrolusSubscriptionResult { SubscriptionId = subscriptionId, Status = KyrolusSubscriptionStatus.Cancelled };
+            return new KyrolusSubscriptionResult { SubscriptionId = subscriptionId, Status = KyrolusSubscriptionStatus.Incomplete, ErrorMessage = ex.Message };
         }
     }
 }

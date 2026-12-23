@@ -9,10 +9,17 @@ public sealed class KyrolusDefaultOfflinePaymentSyncEngine(
     ILogger<KyrolusDefaultOfflinePaymentSyncEngine>? logger = null) : IKyrolusOfflinePaymentSyncEngine
 {
     private readonly ConcurrentQueue<KyrolusOfflineTransaction> _queue = new();
+    private readonly ConcurrentDictionary<string, byte> _seenOrSynced = new(StringComparer.OrdinalIgnoreCase);
 
     public void EnqueueOfflineTransaction(KyrolusOfflineTransaction transaction)
     {
-        _queue.Enqueue(transaction);
+        if (transaction.IsSynced || transaction.Amount <= 0m || string.IsNullOrWhiteSpace(transaction.LocalTransactionId))
+            return;
+
+        if (_seenOrSynced.TryAdd(transaction.LocalTransactionId, 0))
+        {
+            _queue.Enqueue(transaction);
+        }
     }
 
     public async Task<KyrolusOfflineSyncResult> SyncPendingTransactionsAsync(CancellationToken cancellationToken = default)
@@ -23,6 +30,9 @@ public sealed class KyrolusDefaultOfflinePaymentSyncEngine(
 
         while (_queue.TryDequeue(out var tx))
         {
+            if (tx.IsSynced || tx.Amount <= 0m)
+                continue;
+
             try
             {
                 var provider = paymentFactory.GetProvider(tx.ProviderName);

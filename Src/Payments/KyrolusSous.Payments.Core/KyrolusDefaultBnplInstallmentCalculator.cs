@@ -6,6 +6,9 @@ public sealed class KyrolusDefaultBnplInstallmentCalculator : IKyrolusBnplInstal
 {
     public KyrolusBnplCalculationResult CalculatePlans(decimal orderAmount, string currency = "EGP")
     {
+        if (orderAmount <= 0m)
+            throw new ArgumentOutOfRangeException(nameof(orderAmount), "Order amount must be positive.");
+
         var plans = new List<KyrolusInstallmentOption>
         {
             // Plan 1: 3 months (0% interest, 0% admin fee, 25% down payment)

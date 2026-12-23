@@ -44,7 +44,7 @@ public sealed class KyrolusPaymobPaymentProvider(
         try
         {
             var authToken = await AuthenticateAsync(cancellationToken).ConfigureAwait(false);
-            var amountCents = (int)Math.Round(request.Amount * 100, MidpointRounding.AwayFromZero);
+            var amountCents = KyrolusCurrencyHelper.ToSmallestUnit(request.Amount, request.Currency);
 
             // 1. Register Order
             var orderPayload = new
@@ -140,7 +140,8 @@ public sealed class KyrolusPaymobPaymentProvider(
         return Task.FromResult(new KyrolusPaymentResult
         {
             TransactionId = transactionId,
-            Status = KyrolusPaymentStatus.Succeeded
+            Status = KyrolusPaymentStatus.Failed,
+            ErrorMessage = "Capture is not implemented for Paymob."
         });
     }
 
@@ -148,8 +149,9 @@ public sealed class KyrolusPaymobPaymentProvider(
     {
         try
         {
+            var safeTxId = KyrolusPaymentSecurityHelper.ValidateAndEscapePathSegment(transactionId, nameof(transactionId));
             var authToken = await AuthenticateAsync(cancellationToken).ConfigureAwait(false);
-            var httpRequest = new HttpRequestMessage(HttpMethod.Get, $"{_options.BaseUrl.TrimEnd('/')}/acceptance/transactions/{transactionId}");
+            var httpRequest = new HttpRequestMessage(HttpMethod.Get, $"{_options.BaseUrl.TrimEnd('/')}/acceptance/transactions/{safeTxId}");
             httpRequest.Headers.Add("Authorization", $"Bearer {authToken}");
 
             var response = await httpClient.SendAsync(httpRequest, cancellationToken).ConfigureAwait(false);
@@ -161,13 +163,25 @@ public sealed class KyrolusPaymobPaymentProvider(
             }
 
             using var doc = JsonDocument.Parse(content);
-            var success = doc.RootElement.GetProperty("success").GetBoolean();
+            var root = doc.RootElement;
+            var success = root.TryGetProperty("success", out var sp) && sp.ValueKind == JsonValueKind.True;
+            var isVoided = root.TryGetProperty("is_voided", out var vp) && vp.ValueKind == JsonValueKind.True;
+            var isRefunded = root.TryGetProperty("is_refunded", out var rp) && rp.ValueKind == JsonValueKind.True;
+            var pending = root.TryGetProperty("pending", out var pp) && pp.ValueKind == JsonValueKind.True;
+            var errorOccured = root.TryGetProperty("error_occured", out var ep) && ep.ValueKind == JsonValueKind.True;
+
+            KyrolusPaymentStatus status;
+            if (isRefunded) status = KyrolusPaymentStatus.Refunded;
+            else if (isVoided) status = KyrolusPaymentStatus.Cancelled;
+            else if (errorOccured || !success) status = pending ? KyrolusPaymentStatus.Pending : KyrolusPaymentStatus.Failed;
+            else if (pending) status = KyrolusPaymentStatus.Pending;
+            else status = KyrolusPaymentStatus.Succeeded;
 
             return new KyrolusPaymentResult
             {
                 TransactionId = transactionId,
                 ProviderTransactionId = transactionId,
-                Status = success ? KyrolusPaymentStatus.Succeeded : KyrolusPaymentStatus.Failed
+                Status = status
             };
         }
         catch (Exception ex)
@@ -181,7 +195,8 @@ public sealed class KyrolusPaymobPaymentProvider(
         try
         {
             var authToken = await AuthenticateAsync(cancellationToken).ConfigureAwait(false);
-            var amountCents = request.Amount.HasValue ? (int)Math.Round(request.Amount.Value * 100) : 0;
+            var refundCurrency = request.Currency ?? "EGP";
+            var amountCents = request.Amount.HasValue ? KyrolusCurrencyHelper.ToSmallestUnit(request.Amount.Value, refundCurrency) : 0;
 
             var payload = new
             {
@@ -211,7 +226,7 @@ public sealed class KyrolusPaymobPaymentProvider(
                 };
             }
 
-            return new KyrolusRefundResult { RefundId = string.Empty, TransactionId = request.TransactionId, Succeeded = false, ErrorMessage = content };
+            return new KyrolusRefundResult { RefundId = string.Empty, TransactionId = request.TransactionId, Succeeded = false, ErrorMessage = KyrolusPaymentSecurityHelper.SanitizeErrorMessage(response.StatusCode, "Paymob refund") };
         }
         catch (Exception ex)
         {
@@ -221,6 +236,6 @@ public sealed class KyrolusPaymobPaymentProvider(
 
     public Task<bool> CancelPaymentAsync(string transactionId, CancellationToken cancellationToken = default)
     {
-        return Task.FromResult(true);
+        return Task.FromResult(false);
     }
 }

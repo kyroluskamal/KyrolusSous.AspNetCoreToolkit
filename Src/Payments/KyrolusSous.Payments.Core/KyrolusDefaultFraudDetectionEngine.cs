@@ -16,28 +16,44 @@ public sealed class KyrolusDefaultFraudDetectionEngine : IKyrolusFraudDetectionE
         var score = 10; // baseline
         var reasons = new List<string>();
 
-        // 1. Check disposable email
+        // 1. Check disposable email (normalize domain and match subdomains too)
         if (!string.IsNullOrWhiteSpace(request.CustomerEmail))
         {
-            var parts = request.CustomerEmail.Split('@');
-            if (parts.Length == 2 && DisposableDomains.Contains(parts[1]))
+            var trimmed = request.CustomerEmail.Trim();
+            var at = trimmed.LastIndexOf('@');
+            if (at > 0 && at < trimmed.Length - 1)
             {
-                score += 50;
-                reasons.Add($"Disposable email domain detected: {parts[1]}");
+                var domain = trimmed[(at + 1)..].Trim().TrimEnd('.').ToLowerInvariant();
+                if (DisposableDomains.Any(d => domain.Equals(d, StringComparison.OrdinalIgnoreCase)
+                        || domain.EndsWith($".{d}", StringComparison.OrdinalIgnoreCase)))
+                {
+                    score += 50;
+                    reasons.Add($"Disposable email domain detected: {domain}");
+                }
             }
         }
 
-        // 2. Country mismatch
-        if (!string.IsNullOrWhiteSpace(request.CardCountry) &&
-            !string.IsNullOrWhiteSpace(request.BillingCountry) &&
-            !string.Equals(request.CardCountry, request.BillingCountry, StringComparison.OrdinalIgnoreCase))
+        // 2. Country mismatch (flag missing billing country when card country is known)
+        if (!string.IsNullOrWhiteSpace(request.CardCountry) && string.IsNullOrWhiteSpace(request.BillingCountry))
+        {
+            score += 15;
+            reasons.Add("Missing billing country");
+        }
+        else if (!string.IsNullOrWhiteSpace(request.CardCountry) &&
+                 !string.IsNullOrWhiteSpace(request.BillingCountry) &&
+                 !string.Equals(request.CardCountry.Trim(), request.BillingCountry.Trim(), StringComparison.OrdinalIgnoreCase))
         {
             score += 25;
             reasons.Add($"Country mismatch: Card issued in {request.CardCountry} but billing in {request.BillingCountry}");
         }
 
-        // 3. High transaction amount
-        if (request.Amount > 5000m)
+        // 3. High transaction amount (invalid/non-positive amounts are elevated risk too)
+        if (request.Amount <= 0m)
+        {
+            score += 40;
+            reasons.Add($"Invalid non-positive transaction amount: {request.Amount}");
+        }
+        else if (request.Amount > 5000m)
         {
             score += 20;
             reasons.Add($"High value transaction: {request.Amount} {request.Currency}");

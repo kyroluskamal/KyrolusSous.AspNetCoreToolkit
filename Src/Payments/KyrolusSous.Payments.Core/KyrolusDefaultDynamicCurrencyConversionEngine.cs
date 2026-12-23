@@ -9,6 +9,11 @@ public sealed class KyrolusDefaultDynamicCurrencyConversionEngine(
         KyrolusDccQuoteRequest request,
         CancellationToken cancellationToken = default)
     {
+        if (request.BaseAmount <= 0m)
+            throw new ArgumentOutOfRangeException(nameof(request), "BaseAmount must be positive.");
+        if (request.MarkupMarginPercent < 0m || request.MarkupMarginPercent > 100m)
+            throw new ArgumentOutOfRangeException(nameof(request), "MarkupMarginPercent must be between 0 and 100.");
+
         var fxResult = await fxRateProvider.ConvertCurrencyAsync(request.BaseAmount, request.BaseCurrency, request.CardholderHomeCurrency, cancellationToken).ConfigureAwait(false);
         var marginMultiplier = 1m + (request.MarkupMarginPercent / 100m);
         var finalRate = fxResult.ExchangeRate * marginMultiplier;

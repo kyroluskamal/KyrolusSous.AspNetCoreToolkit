@@ -25,7 +25,7 @@ public sealed class KyrolusCheckoutPaymentProvider(
     {
         try
         {
-            var minorUnits = (long)Math.Round(request.Amount * 100, MidpointRounding.AwayFromZero);
+            var minorUnits = KyrolusCurrencyHelper.ToSmallestUnit(request.Amount, request.Currency);
             var payload = new
             {
                 source = new { type = "hosted" },
@@ -87,8 +87,9 @@ public sealed class KyrolusCheckoutPaymentProvider(
     {
         try
         {
-            var payload = amount.HasValue ? (object)new { amount = (long)(amount.Value * 100) } : new { };
-            var httpRequest = new HttpRequestMessage(HttpMethod.Post, $"{_options.BaseUrl}/payments/{transactionId}/captures")
+            var safeTxId = KyrolusPaymentSecurityHelper.ValidateAndEscapePathSegment(transactionId, nameof(transactionId));
+            var payload = amount.HasValue ? (object)new { amount = KyrolusCurrencyHelper.ToSmallestUnit(amount.Value, "USD") } : new { };
+            var httpRequest = new HttpRequestMessage(HttpMethod.Post, $"{_options.BaseUrl}/payments/{safeTxId}/captures")
             {
                 Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json")
             };
@@ -111,7 +112,8 @@ public sealed class KyrolusCheckoutPaymentProvider(
     {
         try
         {
-            var httpRequest = new HttpRequestMessage(HttpMethod.Get, $"{_options.BaseUrl}/payments/{transactionId}");
+            var safeTxId = KyrolusPaymentSecurityHelper.ValidateAndEscapePathSegment(transactionId, nameof(transactionId));
+            var httpRequest = new HttpRequestMessage(HttpMethod.Get, $"{_options.BaseUrl}/payments/{safeTxId}");
             httpRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _options.SecretKey);
 
             var response = await httpClient.SendAsync(httpRequest, cancellationToken).ConfigureAwait(false);
@@ -123,9 +125,11 @@ public sealed class KyrolusCheckoutPaymentProvider(
                 var statusStr = doc.RootElement.GetProperty("status").GetString();
                 var status = statusStr switch
                 {
-                    "Captured" or "Authorized" => KyrolusPaymentStatus.Succeeded,
-                    "Declined" => KyrolusPaymentStatus.Failed,
-                    "Canceled" => KyrolusPaymentStatus.Cancelled,
+                    "Captured" => KyrolusPaymentStatus.Succeeded,
+                    "Authorized" => KyrolusPaymentStatus.Pending,
+                    "Declined" or "Expired" => KyrolusPaymentStatus.Failed,
+                    "Canceled" or "Voided" => KyrolusPaymentStatus.Cancelled,
+                    "Refunded" or "Partially Refunded" => KyrolusPaymentStatus.Refunded,
                     _ => KyrolusPaymentStatus.Pending
                 };
 
@@ -144,11 +148,13 @@ public sealed class KyrolusCheckoutPaymentProvider(
     {
         try
         {
+            var safeTxId = KyrolusPaymentSecurityHelper.ValidateAndEscapePathSegment(request.TransactionId, nameof(request.TransactionId));
+            var refundCurrency = request.Currency ?? "USD";
             var payload = request.Amount.HasValue
-                ? (object)new { amount = (long)(request.Amount.Value * 100), reference = request.Reason ?? "Refund" }
+                ? (object)new { amount = KyrolusCurrencyHelper.ToSmallestUnit(request.Amount.Value, refundCurrency), reference = request.Reason ?? "Refund" }
                 : new { reference = request.Reason ?? "Refund" };
 
-            var httpRequest = new HttpRequestMessage(HttpMethod.Post, $"{_options.BaseUrl}/payments/{request.TransactionId}/refunds")
+            var httpRequest = new HttpRequestMessage(HttpMethod.Post, $"{_options.BaseUrl}/payments/{safeTxId}/refunds")
             {
                 Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json")
             };
@@ -164,7 +170,7 @@ public sealed class KyrolusCheckoutPaymentProvider(
                 return new KyrolusRefundResult { RefundId = id ?? Guid.NewGuid().ToString("N"), TransactionId = request.TransactionId, Succeeded = true, RefundedAmount = request.Amount };
             }
 
-            return new KyrolusRefundResult { RefundId = string.Empty, TransactionId = request.TransactionId, Succeeded = false, ErrorMessage = content };
+            return new KyrolusRefundResult { RefundId = string.Empty, TransactionId = request.TransactionId, Succeeded = false, ErrorMessage = KyrolusPaymentSecurityHelper.SanitizeErrorMessage(response.StatusCode, "Checkout refund") };
         }
         catch (Exception ex)
         {
@@ -174,6 +180,6 @@ public sealed class KyrolusCheckoutPaymentProvider(
 
     public Task<bool> CancelPaymentAsync(string transactionId, CancellationToken cancellationToken = default)
     {
-        return Task.FromResult(true);
+        return Task.FromResult(false);
     }
 }

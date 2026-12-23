@@ -24,7 +24,7 @@ public sealed class KyrolusKlarnaPaymentProvider(
     {
         try
         {
-            var minorUnits = (long)Math.Round(request.Amount * 100, MidpointRounding.AwayFromZero);
+            var minorUnits = KyrolusCurrencyHelper.ToSmallestUnit(request.Amount, request.Currency);
             var payload = new
             {
                 purchase_country = request.Customer?.CountryCode ?? "SE",
@@ -91,11 +91,12 @@ public sealed class KyrolusKlarnaPaymentProvider(
     {
         try
         {
+            var safeTxId = KyrolusPaymentSecurityHelper.ValidateAndEscapePathSegment(transactionId, nameof(transactionId));
             var payload = amount.HasValue
-                ? new { captured_amount = (long)Math.Round(amount.Value * 100, MidpointRounding.AwayFromZero) }
+                ? new { captured_amount = KyrolusCurrencyHelper.ToSmallestUnit(amount.Value, "USD") }
                 : (object)new { };
 
-            var httpRequest = new HttpRequestMessage(HttpMethod.Post, $"{_options.BaseUrl}/ordermanagement/v1/orders/{transactionId}/captures")
+            var httpRequest = new HttpRequestMessage(HttpMethod.Post, $"{_options.BaseUrl}/ordermanagement/v1/orders/{safeTxId}/captures")
             {
                 Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json")
             };
@@ -120,7 +121,8 @@ public sealed class KyrolusKlarnaPaymentProvider(
     {
         try
         {
-            var httpRequest = new HttpRequestMessage(HttpMethod.Get, $"{_options.BaseUrl}/ordermanagement/v1/orders/{transactionId}");
+            var safeTxId = KyrolusPaymentSecurityHelper.ValidateAndEscapePathSegment(transactionId, nameof(transactionId));
+            var httpRequest = new HttpRequestMessage(HttpMethod.Get, $"{_options.BaseUrl}/ordermanagement/v1/orders/{safeTxId}");
             httpRequest.Headers.Authorization = BasicAuthHeader();
 
             var response = await httpClient.SendAsync(httpRequest, cancellationToken).ConfigureAwait(false);
@@ -154,13 +156,14 @@ public sealed class KyrolusKlarnaPaymentProvider(
     {
         try
         {
+            var safeTxId = KyrolusPaymentSecurityHelper.ValidateAndEscapePathSegment(request.TransactionId, nameof(request.TransactionId));
             var payload = new
             {
-                refunded_amount = (long)Math.Round((request.Amount ?? 0) * 100, MidpointRounding.AwayFromZero),
+                refunded_amount = KyrolusCurrencyHelper.ToSmallestUnit(request.Amount ?? 0m, request.Currency ?? "USD"),
                 description = request.Reason ?? "Refund request"
             };
 
-            var httpRequest = new HttpRequestMessage(HttpMethod.Post, $"{_options.BaseUrl}/ordermanagement/v1/orders/{request.TransactionId}/refunds")
+            var httpRequest = new HttpRequestMessage(HttpMethod.Post, $"{_options.BaseUrl}/ordermanagement/v1/orders/{safeTxId}/refunds")
             {
                 Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json")
             };
@@ -191,7 +194,8 @@ public sealed class KyrolusKlarnaPaymentProvider(
     {
         try
         {
-            var httpRequest = new HttpRequestMessage(HttpMethod.Post, $"{_options.BaseUrl}/ordermanagement/v1/orders/{transactionId}/cancel");
+            var safeTxId = KyrolusPaymentSecurityHelper.ValidateAndEscapePathSegment(transactionId, nameof(transactionId));
+            var httpRequest = new HttpRequestMessage(HttpMethod.Post, $"{_options.BaseUrl}/ordermanagement/v1/orders/{safeTxId}/cancel");
             httpRequest.Headers.Authorization = BasicAuthHeader();
             var response = await httpClient.SendAsync(httpRequest, cancellationToken).ConfigureAwait(false);
             return response.IsSuccessStatusCode;

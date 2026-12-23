@@ -88,14 +88,20 @@ public sealed class KyrolusSquarePaymentProvider(
 
     public Task<KyrolusPaymentResult> CapturePaymentAsync(string transactionId, decimal? amount = null, CancellationToken cancellationToken = default)
     {
-        return Task.FromResult(new KyrolusPaymentResult { TransactionId = transactionId, Status = KyrolusPaymentStatus.Succeeded });
+        return Task.FromResult(new KyrolusPaymentResult
+        {
+            TransactionId = transactionId,
+            Status = KyrolusPaymentStatus.Failed,
+            ErrorMessage = "Capture is not implemented for Square."
+        });
     }
 
     public async Task<KyrolusPaymentResult> GetPaymentStatusAsync(string transactionId, CancellationToken cancellationToken = default)
     {
         try
         {
-            var httpRequest = new HttpRequestMessage(HttpMethod.Get, $"{_options.BaseUrl}/payments/{transactionId}");
+            var safeTxId = KyrolusPaymentSecurityHelper.ValidateAndEscapePathSegment(transactionId, nameof(transactionId));
+            var httpRequest = new HttpRequestMessage(HttpMethod.Get, $"{_options.BaseUrl}/payments/{safeTxId}");
             httpRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _options.AccessToken);
 
             var response = await httpClient.SendAsync(httpRequest, cancellationToken).ConfigureAwait(false);
@@ -154,7 +160,7 @@ public sealed class KyrolusSquarePaymentProvider(
                 return new KyrolusRefundResult { RefundId = id, TransactionId = request.TransactionId, Succeeded = true, RefundedAmount = request.Amount };
             }
 
-            return new KyrolusRefundResult { RefundId = string.Empty, TransactionId = request.TransactionId, Succeeded = false, ErrorMessage = content };
+            return new KyrolusRefundResult { RefundId = string.Empty, TransactionId = request.TransactionId, Succeeded = false, ErrorMessage = KyrolusPaymentSecurityHelper.SanitizeErrorMessage(response.StatusCode, "Square refund") };
         }
         catch (Exception ex)
         {
@@ -164,6 +170,6 @@ public sealed class KyrolusSquarePaymentProvider(
 
     public Task<bool> CancelPaymentAsync(string transactionId, CancellationToken cancellationToken = default)
     {
-        return Task.FromResult(true);
+        return Task.FromResult(false);
     }
 }

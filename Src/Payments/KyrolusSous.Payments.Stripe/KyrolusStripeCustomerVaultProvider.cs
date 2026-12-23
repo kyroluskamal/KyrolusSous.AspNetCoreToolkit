@@ -45,12 +45,16 @@ public sealed class KyrolusStripeCustomerVaultProvider(
                 };
             }
 
-            return new KyrolusVaultCustomer { CustomerId = customer.CustomerId ?? Guid.NewGuid().ToString("N") };
+            throw new HttpRequestException($"Stripe customer creation failed with HTTP {(int)response.StatusCode}.");
+        }
+        catch (HttpRequestException)
+        {
+            throw;
         }
         catch (Exception ex)
         {
             logger?.LogError(ex, "Failed to create Stripe customer");
-            return new KyrolusVaultCustomer { CustomerId = customer.CustomerId ?? Guid.NewGuid().ToString("N") };
+            throw new InvalidOperationException("Failed to create Stripe customer.", ex);
         }
     }
 
@@ -101,7 +105,8 @@ public sealed class KyrolusStripeCustomerVaultProvider(
     {
         try
         {
-            var httpRequest = new HttpRequestMessage(HttpMethod.Get, $"{_options.BaseUrl.TrimEnd('/')}/customers/{customerId}/payment_methods?type=card");
+            var safeCustomerId = KyrolusPaymentSecurityHelper.ValidateAndEscapePathSegment(customerId, nameof(customerId));
+            var httpRequest = new HttpRequestMessage(HttpMethod.Get, $"{_options.BaseUrl.TrimEnd('/')}/customers/{safeCustomerId}/payment_methods?type=card");
             httpRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _options.ApiKey);
 
             var response = await httpClient.SendAsync(httpRequest, cancellationToken).ConfigureAwait(false);
@@ -156,7 +161,15 @@ public sealed class KyrolusStripeCustomerVaultProvider(
     {
         try
         {
-            var httpRequest = new HttpRequestMessage(HttpMethod.Post, $"{_options.BaseUrl.TrimEnd('/')}/payment_methods/{paymentMethodId}/detach");
+            // Verify the payment method belongs to customerId before detaching it.
+            var ownedMethods = await ListPaymentMethodsAsync(customerId, cancellationToken).ConfigureAwait(false);
+            if (!ownedMethods.Any(m => string.Equals(m.PaymentMethodId, paymentMethodId, StringComparison.Ordinal)))
+            {
+                return false;
+            }
+
+            var safePmId = KyrolusPaymentSecurityHelper.ValidateAndEscapePathSegment(paymentMethodId, nameof(paymentMethodId));
+            var httpRequest = new HttpRequestMessage(HttpMethod.Post, $"{_options.BaseUrl.TrimEnd('/')}/payment_methods/{safePmId}/detach");
             httpRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _options.ApiKey);
             var response = await httpClient.SendAsync(httpRequest, cancellationToken).ConfigureAwait(false);
             return response.IsSuccessStatusCode;
@@ -171,7 +184,8 @@ public sealed class KyrolusStripeCustomerVaultProvider(
     {
         try
         {
-            var httpRequest = new HttpRequestMessage(HttpMethod.Post, $"{_options.BaseUrl.TrimEnd('/')}/customers/{customerId}")
+            var safeCustomerId = KyrolusPaymentSecurityHelper.ValidateAndEscapePathSegment(customerId, nameof(customerId));
+            var httpRequest = new HttpRequestMessage(HttpMethod.Post, $"{_options.BaseUrl.TrimEnd('/')}/customers/{safeCustomerId}")
             {
                 Content = new FormUrlEncodedContent([new("invoice_settings[default_payment_method]", paymentMethodId)])
             };

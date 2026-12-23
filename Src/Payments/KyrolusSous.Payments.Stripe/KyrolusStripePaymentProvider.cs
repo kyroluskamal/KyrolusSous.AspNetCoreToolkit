@@ -27,7 +27,7 @@ public sealed class KyrolusStripePaymentProvider(
     {
         try
         {
-            var amountInCents = (long)Math.Round(request.Amount * 100, MidpointRounding.AwayFromZero);
+            var amountInCents = KyrolusCurrencyHelper.ToSmallestUnit(request.Amount, request.Currency);
             var formValues = new List<KeyValuePair<string, string>>
             {
                 new("amount", amountInCents.ToString()),
@@ -47,6 +47,7 @@ public sealed class KyrolusStripePaymentProvider(
                 Content = new FormUrlEncodedContent(formValues)
             };
             httpRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _options.ApiKey);
+            httpRequest.Headers.TryAddWithoutValidation("Idempotency-Key", $"create:{request.OrderId}");
 
             var response = await httpClient.SendAsync(httpRequest, cancellationToken).ConfigureAwait(false);
             var content = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
@@ -73,9 +74,11 @@ public sealed class KyrolusStripePaymentProvider(
             var status = statusStr switch
             {
                 "succeeded" => KyrolusPaymentStatus.Succeeded,
+                "processing" => KyrolusPaymentStatus.Processing,
                 "requires_action" => KyrolusPaymentStatus.RequiresAction,
-                "requires_payment_method" or "requires_confirmation" => KyrolusPaymentStatus.Pending,
-                _ => KyrolusPaymentStatus.Processing
+                "requires_payment_method" or "requires_confirmation" or "requires_capture" => KyrolusPaymentStatus.Pending,
+                "canceled" => KyrolusPaymentStatus.Cancelled,
+                _ => KyrolusPaymentStatus.Failed
             };
 
             var details = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -110,18 +113,20 @@ public sealed class KyrolusStripePaymentProvider(
     {
         try
         {
+            var safeTxId = KyrolusPaymentSecurityHelper.ValidateAndEscapePathSegment(transactionId, nameof(transactionId));
             var formValues = new List<KeyValuePair<string, string>>();
             if (amount.HasValue)
             {
-                var cents = (long)Math.Round(amount.Value * 100, MidpointRounding.AwayFromZero);
+                var cents = KyrolusCurrencyHelper.ToSmallestUnit(amount.Value, "USD");
                 formValues.Add(new("amount_to_capture", cents.ToString()));
             }
 
-            var httpRequest = new HttpRequestMessage(HttpMethod.Post, $"{_options.BaseUrl.TrimEnd('/')}/payment_intents/{transactionId}/capture")
+            var httpRequest = new HttpRequestMessage(HttpMethod.Post, $"{_options.BaseUrl.TrimEnd('/')}/payment_intents/{safeTxId}/capture")
             {
                 Content = new FormUrlEncodedContent(formValues)
             };
             httpRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _options.ApiKey);
+            httpRequest.Headers.TryAddWithoutValidation("Idempotency-Key", $"capture:{transactionId}");
 
             var response = await httpClient.SendAsync(httpRequest, cancellationToken).ConfigureAwait(false);
             var content = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
@@ -140,7 +145,7 @@ public sealed class KyrolusStripePaymentProvider(
             {
                 TransactionId = transactionId,
                 Status = KyrolusPaymentStatus.Failed,
-                ErrorMessage = content
+                ErrorMessage = KyrolusPaymentSecurityHelper.SanitizeErrorMessage(response.StatusCode, "Stripe capture")
             };
         }
         catch (Exception ex)
@@ -158,7 +163,8 @@ public sealed class KyrolusStripePaymentProvider(
     {
         try
         {
-            var httpRequest = new HttpRequestMessage(HttpMethod.Get, $"{_options.BaseUrl.TrimEnd('/')}/payment_intents/{transactionId}");
+            var safeTxId = KyrolusPaymentSecurityHelper.ValidateAndEscapePathSegment(transactionId, nameof(transactionId));
+            var httpRequest = new HttpRequestMessage(HttpMethod.Get, $"{_options.BaseUrl.TrimEnd('/')}/payment_intents/{safeTxId}");
             httpRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _options.ApiKey);
 
             var response = await httpClient.SendAsync(httpRequest, cancellationToken).ConfigureAwait(false);
@@ -202,7 +208,7 @@ public sealed class KyrolusStripePaymentProvider(
             };
             if (request.Amount.HasValue)
             {
-                var cents = (long)Math.Round(request.Amount.Value * 100, MidpointRounding.AwayFromZero);
+                var cents = KyrolusCurrencyHelper.ToSmallestUnit(request.Amount.Value, request.Currency ?? "USD");
                 formValues.Add(new("amount", cents.ToString()));
             }
 
@@ -211,6 +217,7 @@ public sealed class KyrolusStripePaymentProvider(
                 Content = new FormUrlEncodedContent(formValues)
             };
             httpRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _options.ApiKey);
+            httpRequest.Headers.TryAddWithoutValidation("Idempotency-Key", $"refund:{request.TransactionId}:{request.Amount?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "full"}");
 
             var response = await httpClient.SendAsync(httpRequest, cancellationToken).ConfigureAwait(false);
             var content = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
@@ -233,7 +240,7 @@ public sealed class KyrolusStripePaymentProvider(
                 RefundId = string.Empty,
                 TransactionId = request.TransactionId,
                 Succeeded = false,
-                ErrorMessage = content
+                ErrorMessage = KyrolusPaymentSecurityHelper.SanitizeErrorMessage(response.StatusCode, "Stripe refund")
             };
         }
         catch (Exception ex)
@@ -252,8 +259,10 @@ public sealed class KyrolusStripePaymentProvider(
     {
         try
         {
-            var httpRequest = new HttpRequestMessage(HttpMethod.Post, $"{_options.BaseUrl.TrimEnd('/')}/payment_intents/{transactionId}/cancel");
+            var safeTxId = KyrolusPaymentSecurityHelper.ValidateAndEscapePathSegment(transactionId, nameof(transactionId));
+            var httpRequest = new HttpRequestMessage(HttpMethod.Post, $"{_options.BaseUrl.TrimEnd('/')}/payment_intents/{safeTxId}/cancel");
             httpRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _options.ApiKey);
+            httpRequest.Headers.TryAddWithoutValidation("Idempotency-Key", $"cancel:{transactionId}");
             var response = await httpClient.SendAsync(httpRequest, cancellationToken).ConfigureAwait(false);
             return response.IsSuccessStatusCode;
         }

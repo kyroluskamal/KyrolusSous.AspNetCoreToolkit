@@ -11,6 +11,11 @@ public sealed class KyrolusDefaultPaymentWebhookDispatcher(HttpClient? httpClien
 
     public void RegisterSubscription(KyrolusWebhookDispatchSubscription subscription)
     {
+        if (!KyrolusPaymentSecurityHelper.IsSafeExternalHttpsUrl(subscription.DestinationUrl, out _))
+        {
+            throw new ArgumentException("DestinationUrl must be a valid external HTTPS URL.", nameof(subscription));
+        }
+
         _subscriptions[subscription.SubscriptionId] = subscription;
     }
 
@@ -24,10 +29,25 @@ public sealed class KyrolusDefaultPaymentWebhookDispatcher(HttpClient? httpClien
             s.SubscribedEventTypes.Contains(eventType, StringComparer.OrdinalIgnoreCase)).ToList();
 
         var results = new List<KyrolusWebhookDeliveryAttemptResult>();
+        var timestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString();
 
         foreach (var sub in matching)
         {
-            var hmac = ComputeHmacSignature(payloadJson, sub.SecretKey);
+            if (!KyrolusPaymentSecurityHelper.IsSafeExternalHttpsUrl(sub.DestinationUrl, out var safeUri) || safeUri is null)
+            {
+                results.Add(new KyrolusWebhookDeliveryAttemptResult
+                {
+                    SubscriptionId = sub.SubscriptionId,
+                    DestinationUrl = sub.DestinationUrl,
+                    Succeeded = false,
+                    HttpStatusCode = 0,
+                    ErrorMessage = "Blocked unsafe webhook destination URL."
+                });
+                continue;
+            }
+
+            var signingInput = $"{timestamp}.{eventType}.{payloadJson}";
+            var hmac = ComputeHmacSignature(signingInput, sub.SecretKey);
 
             if (httpClient is not null)
             {
@@ -35,9 +55,10 @@ public sealed class KyrolusDefaultPaymentWebhookDispatcher(HttpClient? httpClien
                 {
                     using var content = new StringContent(payloadJson, Encoding.UTF8, "application/json");
                     content.Headers.Add("X-Kyrolus-Signature", hmac);
+                    content.Headers.Add("X-Kyrolus-Timestamp", timestamp);
                     content.Headers.Add("X-Kyrolus-Event", eventType);
 
-                    var resp = await httpClient.PostAsync(sub.DestinationUrl, content, cancellationToken).ConfigureAwait(false);
+                    var resp = await httpClient.PostAsync(safeUri, content, cancellationToken).ConfigureAwait(false);
                     results.Add(new KyrolusWebhookDeliveryAttemptResult
                     {
                         SubscriptionId = sub.SubscriptionId,
@@ -46,7 +67,7 @@ public sealed class KyrolusDefaultPaymentWebhookDispatcher(HttpClient? httpClien
                         HttpStatusCode = (int)resp.StatusCode
                     });
                 }
-                catch (Exception ex)
+                catch (Exception)
                 {
                     results.Add(new KyrolusWebhookDeliveryAttemptResult
                     {
@@ -54,19 +75,20 @@ public sealed class KyrolusDefaultPaymentWebhookDispatcher(HttpClient? httpClien
                         DestinationUrl = sub.DestinationUrl,
                         Succeeded = false,
                         HttpStatusCode = 0,
-                        ErrorMessage = ex.Message
+                        ErrorMessage = "Webhook delivery failed."
                     });
                 }
             }
             else
             {
-                // In-memory simulated success
+                // Fail closed when no HttpClient is registered.
                 results.Add(new KyrolusWebhookDeliveryAttemptResult
                 {
                     SubscriptionId = sub.SubscriptionId,
                     DestinationUrl = sub.DestinationUrl,
-                    Succeeded = true,
-                    HttpStatusCode = 200
+                    Succeeded = false,
+                    HttpStatusCode = 0,
+                    ErrorMessage = "No HttpClient configured for outbound webhook delivery."
                 });
             }
         }

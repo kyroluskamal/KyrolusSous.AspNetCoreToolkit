@@ -18,18 +18,28 @@ public sealed class KyrolusDefaultGatewayFeeOptimizer : IKyrolusGatewayFeeOptimi
 
     public void RegisterFeeStructure(KyrolusProviderFeeStructure structure)
     {
+        if (structure.PercentageFee < 0m)
+            throw new ArgumentOutOfRangeException(nameof(structure), "PercentageFee cannot be negative.");
+        if (structure.FixedFee < 0m)
+            throw new ArgumentOutOfRangeException(nameof(structure), "FixedFee cannot be negative.");
+
         _structures[structure.ProviderName] = structure;
     }
 
     public KyrolusFeeOptimizationResult OptimizeFee(decimal amount, string currency, IReadOnlyList<string>? candidateProviders = null)
     {
+        if (amount <= 0m)
+            throw new ArgumentOutOfRangeException(nameof(amount), "Amount must be positive.");
+
         var providersToEvaluate = candidateProviders is { Count: > 0 }
-            ? _structures.Values.Where(s => candidateProviders.Contains(s.ProviderName, StringComparer.OrdinalIgnoreCase)).ToList()
+            ? _structures.Values.Where(s =>
+                candidateProviders.Contains(s.ProviderName, StringComparer.OrdinalIgnoreCase)
+                && s.Currency.Equals(currency, StringComparison.OrdinalIgnoreCase)).ToList()
             : _structures.Values.Where(s => s.Currency.Equals(currency, StringComparison.OrdinalIgnoreCase)).ToList();
 
         if (providersToEvaluate.Count == 0)
         {
-            providersToEvaluate = _structures.Values.ToList();
+            throw new InvalidOperationException($"No fee structure configured for currency '{currency}'.");
         }
 
         var calculatedFees = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);

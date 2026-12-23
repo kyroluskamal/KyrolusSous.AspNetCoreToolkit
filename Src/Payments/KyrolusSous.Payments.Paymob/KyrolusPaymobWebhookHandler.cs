@@ -25,30 +25,45 @@ public sealed class KyrolusPaymobWebhookHandler(IOptions<KyrolusPaymobOptions> o
             var root = doc.RootElement;
             var obj = root.TryGetProperty("obj", out var o) ? o : root;
 
-            // Paymob's documented HMAC field order (concatenated, no separators).
-            var sourceData = obj.TryGetProperty("source_data", out var sd) ? sd : default;
-            var order = obj.TryGetProperty("order", out var ord) ? ord : default;
+            if (obj.ValueKind != JsonValueKind.Object) return Task.FromResult(false);
+            if (!obj.TryGetProperty("source_data", out var sourceData) || sourceData.ValueKind != JsonValueKind.Object) return Task.FromResult(false);
+            if (!obj.TryGetProperty("order", out var order) || order.ValueKind != JsonValueKind.Object) return Task.FromResult(false);
+
+            // Require all 20 documented fields with strict JSON types to prevent boundary shifting.
+            if (!TryGetHmacNumber(obj, "amount_cents", out var amountCents)
+                || !TryGetHmacString(obj, "created_at", out var createdAt)
+                || !TryGetHmacString(obj, "currency", out var currency)
+                || !TryGetHmacBool(obj, "error_occured", out var errorOccured)
+                || !TryGetHmacBool(obj, "has_parent_transaction", out var hasParentTx)
+                || !TryGetHmacNumber(obj, "id", out var id)
+                || !TryGetHmacNumber(obj, "integration_id", out var integrationId)
+                || !TryGetHmacBool(obj, "is_3d_secure", out var is3ds)
+                || !TryGetHmacBool(obj, "is_auction", out var isAuction)
+                || !TryGetHmacBool(obj, "is_capture", out var isCapture)
+                || !TryGetHmacBool(obj, "is_refunded", out var isRefunded)
+                || !TryGetHmacBool(obj, "is_standalone_payment", out var isStandalone)
+                || !TryGetHmacBool(obj, "is_voided", out var isVoided)
+                || !TryGetHmacNumber(order, "id", out var orderId)
+                || !TryGetHmacNumber(obj, "owner", out var owner)
+                || !TryGetHmacBool(obj, "pending", out var pending)
+                || !TryGetHmacString(sourceData, "pan", out var pan)
+                || !TryGetHmacString(sourceData, "sub_type", out var subType)
+                || !TryGetHmacString(sourceData, "type", out var sdType)
+                || !TryGetHmacBool(obj, "success", out var success))
+            {
+                return Task.FromResult(false);
+            }
+
+            if (_options.IntegrationId > 0 && integrationId != _options.IntegrationId.ToString())
+            {
+                return Task.FromResult(false);
+            }
+
             var concatenated = string.Concat(
-                GetHmacField(obj, "amount_cents"),
-                GetHmacField(obj, "created_at"),
-                GetHmacField(obj, "currency"),
-                GetHmacField(obj, "error_occured"),
-                GetHmacField(obj, "has_parent_transaction"),
-                GetHmacField(obj, "id"),
-                GetHmacField(obj, "integration_id"),
-                GetHmacField(obj, "is_3d_secure"),
-                GetHmacField(obj, "is_auction"),
-                GetHmacField(obj, "is_capture"),
-                GetHmacField(obj, "is_refunded"),
-                GetHmacField(obj, "is_standalone_payment"),
-                GetHmacField(obj, "is_voided"),
-                GetHmacField(order, "id"),
-                GetHmacField(obj, "owner"),
-                GetHmacField(obj, "pending"),
-                GetHmacField(sourceData, "pan"),
-                GetHmacField(sourceData, "sub_type"),
-                GetHmacField(sourceData, "type"),
-                GetHmacField(obj, "success"));
+                amountCents, createdAt, currency, errorOccured, hasParentTx,
+                id, integrationId, is3ds, isAuction, isCapture,
+                isRefunded, isStandalone, isVoided, orderId, owner,
+                pending, pan, subType, sdType, success);
 
             using var hmac = new HMACSHA512(Encoding.UTF8.GetBytes(_options.HmacSecret));
             var computedHex = Convert.ToHexStringLower(hmac.ComputeHash(Encoding.UTF8.GetBytes(concatenated)));
@@ -63,21 +78,29 @@ public sealed class KyrolusPaymobWebhookHandler(IOptions<KyrolusPaymobOptions> o
         }
     }
 
-    private static string GetHmacField(JsonElement element, string propertyName)
+    private static bool TryGetHmacBool(JsonElement element, string propertyName, out string value)
     {
-        if (element.ValueKind != JsonValueKind.Object || !element.TryGetProperty(propertyName, out var prop))
-        {
-            return string.Empty;
-        }
+        value = string.Empty;
+        if (!element.TryGetProperty(propertyName, out var prop)) return false;
+        if (prop.ValueKind == JsonValueKind.True) { value = "true"; return true; }
+        if (prop.ValueKind == JsonValueKind.False) { value = "false"; return true; }
+        return false;
+    }
 
-        return prop.ValueKind switch
-        {
-            JsonValueKind.True => "true",
-            JsonValueKind.False => "false",
-            JsonValueKind.Null => string.Empty,
-            JsonValueKind.String => prop.GetString() ?? string.Empty,
-            _ => prop.GetRawText()
-        };
+    private static bool TryGetHmacNumber(JsonElement element, string propertyName, out string value)
+    {
+        value = string.Empty;
+        if (!element.TryGetProperty(propertyName, out var prop) || prop.ValueKind != JsonValueKind.Number) return false;
+        value = prop.GetRawText();
+        return !string.IsNullOrEmpty(value);
+    }
+
+    private static bool TryGetHmacString(JsonElement element, string propertyName, out string value)
+    {
+        value = string.Empty;
+        if (!element.TryGetProperty(propertyName, out var prop) || prop.ValueKind != JsonValueKind.String) return false;
+        value = prop.GetString() ?? string.Empty;
+        return true;
     }
 
     private static bool TryGetHeader(IDictionary<string, string> headers, string name, out string value)
@@ -102,17 +125,70 @@ public sealed class KyrolusPaymobWebhookHandler(IOptions<KyrolusPaymobOptions> o
             var root = doc.RootElement;
             var obj = root.TryGetProperty("obj", out var o) ? o : root;
 
-            var id = obj.TryGetProperty("id", out var idProp) ? idProp.GetInt64().ToString() : Guid.NewGuid().ToString("N");
-            var success = obj.TryGetProperty("success", out var sProp) && sProp.GetBoolean();
+            if (!obj.TryGetProperty("id", out var idProp) || idProp.ValueKind != JsonValueKind.Number)
+                return Task.FromResult<KyrolusWebhookEvent?>(null);
+
+            var id = idProp.GetInt64().ToString();
+            var success = obj.TryGetProperty("success", out var sProp) && sProp.ValueKind == JsonValueKind.True;
+            var isVoided = obj.TryGetProperty("is_voided", out var vProp) && vProp.ValueKind == JsonValueKind.True;
+            var isRefunded = obj.TryGetProperty("is_refunded", out var rProp) && rProp.ValueKind == JsonValueKind.True;
+            var pending = obj.TryGetProperty("pending", out var pProp) && pProp.ValueKind == JsonValueKind.True;
+            var errorOccured = obj.TryGetProperty("error_occured", out var eProp) && eProp.ValueKind == JsonValueKind.True;
+
+            KyrolusPaymentStatus status;
+            if (isRefunded) status = KyrolusPaymentStatus.Refunded;
+            else if (isVoided) status = KyrolusPaymentStatus.Cancelled;
+            else if (errorOccured || !success) status = pending ? KyrolusPaymentStatus.Pending : KyrolusPaymentStatus.Failed;
+            else if (pending) status = KyrolusPaymentStatus.Pending;
+            else status = KyrolusPaymentStatus.Succeeded;
+
+            var timestampUtc = DateTimeOffset.MinValue;
+            if (obj.TryGetProperty("created_at", out var cProp)
+                && cProp.ValueKind == JsonValueKind.String
+                && DateTimeOffset.TryParse(cProp.GetString(), out var parsedTs))
+            {
+                timestampUtc = parsedTs.ToUniversalTime();
+            }
+
+            string? currency = obj.TryGetProperty("currency", out var curProp) && curProp.ValueKind == JsonValueKind.String
+                ? curProp.GetString()
+                : null;
+            decimal? amount = null;
+            if (obj.TryGetProperty("amount_cents", out var amtProp) && amtProp.TryGetInt64(out var minor) && !string.IsNullOrWhiteSpace(currency))
+            {
+                amount = KyrolusCurrencyHelper.FromSmallestUnit(minor, currency);
+            }
+
+            var verifiedRaw = JsonSerializer.Serialize(new
+            {
+                id,
+                success,
+                is_voided = isVoided,
+                is_refunded = isRefunded,
+                pending,
+                error_occured = errorOccured,
+                currency,
+                amount_cents = obj.TryGetProperty("amount_cents", out var ac) ? ac.GetRawText() : null
+            });
 
             return Task.FromResult<KyrolusWebhookEvent?>(new KyrolusWebhookEvent
             {
-                EventId = id,
-                EventType = success ? "TRANSACTION_SUCCESS" : "TRANSACTION_FAILED",
+                EventId = $"{id}:{status}",
+                EventType = status switch
+                {
+                    KyrolusPaymentStatus.Succeeded => "TRANSACTION_SUCCESS",
+                    KyrolusPaymentStatus.Refunded => "TRANSACTION_REFUNDED",
+                    KyrolusPaymentStatus.Cancelled => "TRANSACTION_VOIDED",
+                    KyrolusPaymentStatus.Pending => "TRANSACTION_PENDING",
+                    _ => "TRANSACTION_FAILED"
+                },
                 ProviderName = "Paymob",
                 TransactionId = id,
-                PaymentStatus = success ? KyrolusPaymentStatus.Succeeded : KyrolusPaymentStatus.Failed,
-                RawPayload = payload
+                PaymentStatus = status,
+                Amount = amount,
+                Currency = currency,
+                TimestampUtc = timestampUtc,
+                RawPayload = verifiedRaw
             });
         }
         catch

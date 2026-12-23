@@ -8,22 +8,7 @@ public sealed class KyrolusDefaultCardAccountUpdater : IKyrolusCardAccountUpdate
         KyrolusAccountUpdateRequest request,
         CancellationToken cancellationToken = default)
     {
-        var now = DateTimeOffset.UtcNow;
-        var currentCardExpiry = new DateTime(request.CurrentExpiryYear, request.CurrentExpiryMonth, 1, 0, 0, 0, DateTimeKind.Utc).AddMonths(1);
-
-        // If card expired, simulate VAU/ABU renewing expiry by +3 years
-        if (now >= currentCardExpiry)
-        {
-            return Task.FromResult(new KyrolusAccountUpdateResult
-            {
-                PaymentMethodId = request.PaymentMethodId,
-                Action = KyrolusAccountUpdateAction.UpdatedExpiry,
-                NewLast4 = request.CurrentLast4,
-                NewExpiryMonth = request.CurrentExpiryMonth,
-                NewExpiryYear = request.CurrentExpiryYear + 3
-            });
-        }
-
+        // Fail closed: do not fabricate card expiry renewals without a real VAU/ABU integration.
         return Task.FromResult(new KyrolusAccountUpdateResult
         {
             PaymentMethodId = request.PaymentMethodId,

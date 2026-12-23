@@ -1,41 +1,103 @@
 using System.Collections.Concurrent;
+using System.Security.Cryptography;
 using KyrolusSous.Payments.Abstractions;
 
 namespace KyrolusSous.Payments.Core;
 
 public sealed class KyrolusDefaultGiftCardPassEngine : IKyrolusGiftCardPassEngine
 {
+    private const int MaxFailedPinAttempts = 5;
     private readonly ConcurrentDictionary<string, KyrolusGiftCard> _cards = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, int> _failedAttempts = new(StringComparer.OrdinalIgnoreCase);
 
     public KyrolusGiftCard IssueGiftCard(KyrolusIssueGiftCardRequest request)
     {
-        var code = $"GC-{Random.Shared.Next(1000, 9999)}-{Random.Shared.Next(1000, 9999)}-{Random.Shared.Next(1000, 9999)}";
-        var pin = $"{Random.Shared.Next(1000, 9999)}";
+        if (request.InitialBalance <= 0m)
+            throw new ArgumentOutOfRangeException(nameof(request), "InitialBalance must be positive.");
 
-        var card = new KyrolusGiftCard
+        string code;
+        KyrolusGiftCard card;
+        var pin = $"{RandomNumberGenerator.GetInt32(0, 10000):D4}";
+
+        do
         {
-            CardCode = code,
-            Pin = pin,
-            CurrentBalance = request.InitialBalance,
-            Currency = request.Currency,
-            IsActive = true,
-            ExpiresAtUtc = DateTimeOffset.UtcNow.Add(request.ValidityPeriod ?? TimeSpan.FromDays(365))
-        };
+            code = $"GC-{RandomNumberGenerator.GetInt32(1000, 10000)}-{RandomNumberGenerator.GetInt32(1000, 10000)}-{RandomNumberGenerator.GetInt32(1000, 10000)}";
+            card = new KyrolusGiftCard
+            {
+                CardCode = code,
+                Pin = pin,
+                CurrentBalance = request.InitialBalance,
+                Currency = request.Currency,
+                IsActive = true,
+                ExpiresAtUtc = DateTimeOffset.UtcNow.Add(request.ValidityPeriod ?? TimeSpan.FromDays(365))
+            };
+        } while (!_cards.TryAdd(code, card));
 
-        _cards[code] = card;
         return card;
     }
 
     public KyrolusRedeemGiftCardResult RedeemGiftCard(string cardCode, string pin, decimal amountToDeduct)
+        => RedeemGiftCard(cardCode, pin, amountToDeduct, currency: null);
+
+    public KyrolusRedeemGiftCardResult RedeemGiftCard(string cardCode, string pin, decimal amountToDeduct, string? currency)
     {
+        if (amountToDeduct <= 0m)
+        {
+            return new KyrolusRedeemGiftCardResult
+            {
+                Succeeded = false,
+                ErrorMessage = "Amount to deduct must be positive."
+            };
+        }
+
+        if (_failedAttempts.TryGetValue(cardCode, out var attempts) && attempts >= MaxFailedPinAttempts)
+        {
+            return new KyrolusRedeemGiftCardResult
+            {
+                Succeeded = false,
+                ErrorMessage = "Gift card is locked due to too many failed PIN attempts."
+            };
+        }
+
         while (true)
         {
-            if (!_cards.TryGetValue(cardCode, out var card) || !card.IsActive || !card.Pin.Equals(pin, StringComparison.Ordinal))
+            if (!_cards.TryGetValue(cardCode, out var card) || !card.IsActive)
             {
                 return new KyrolusRedeemGiftCardResult
                 {
                     Succeeded = false,
                     ErrorMessage = "Invalid card code or PIN."
+                };
+            }
+
+            if (DateTimeOffset.UtcNow > card.ExpiresAtUtc)
+            {
+                return new KyrolusRedeemGiftCardResult
+                {
+                    Succeeded = false,
+                    ErrorMessage = "Gift card has expired."
+                };
+            }
+
+            if (!KyrolusPaymentSecurityHelper.FixedTimeEqualsString(card.Pin, pin))
+            {
+                _failedAttempts.AddOrUpdate(cardCode, 1, (_, c) => c + 1);
+                return new KyrolusRedeemGiftCardResult
+                {
+                    Succeeded = false,
+                    ErrorMessage = "Invalid card code or PIN."
+                };
+            }
+
+            _failedAttempts.TryRemove(cardCode, out _);
+
+            if (!string.IsNullOrWhiteSpace(currency)
+                && !string.Equals(card.Currency, currency, StringComparison.OrdinalIgnoreCase))
+            {
+                return new KyrolusRedeemGiftCardResult
+                {
+                    Succeeded = false,
+                    ErrorMessage = $"Gift card currency ({card.Currency}) does not match order currency ({currency})."
                 };
             }
 
@@ -66,9 +128,19 @@ public sealed class KyrolusDefaultGiftCardPassEngine : IKyrolusGiftCardPassEngin
 
     public decimal GetBalance(string cardCode, string pin)
     {
-        if (_cards.TryGetValue(cardCode, out var card) && card.IsActive && card.Pin.Equals(pin, StringComparison.Ordinal))
+        if (_failedAttempts.TryGetValue(cardCode, out var attempts) && attempts >= MaxFailedPinAttempts)
+            return 0m;
+
+        if (_cards.TryGetValue(cardCode, out var card)
+            && card.IsActive
+            && DateTimeOffset.UtcNow <= card.ExpiresAtUtc)
         {
-            return card.CurrentBalance;
+            if (KyrolusPaymentSecurityHelper.FixedTimeEqualsString(card.Pin, pin))
+            {
+                _failedAttempts.TryRemove(cardCode, out _);
+                return card.CurrentBalance;
+            }
+            _failedAttempts.AddOrUpdate(cardCode, 1, (_, c) => c + 1);
         }
         return 0m;
     }

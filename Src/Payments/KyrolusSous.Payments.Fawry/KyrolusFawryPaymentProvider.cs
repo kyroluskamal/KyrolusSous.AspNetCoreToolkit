@@ -123,7 +123,12 @@ public sealed class KyrolusFawryPaymentProvider(
 
     public Task<KyrolusPaymentResult> CapturePaymentAsync(string transactionId, decimal? amount = null, CancellationToken cancellationToken = default)
     {
-        return Task.FromResult(new KyrolusPaymentResult { TransactionId = transactionId, Status = KyrolusPaymentStatus.Succeeded });
+        return Task.FromResult(new KyrolusPaymentResult
+        {
+            TransactionId = transactionId,
+            Status = KyrolusPaymentStatus.Failed,
+            ErrorMessage = "Capture is not implemented for Fawry."
+        });
     }
 
     public async Task<KyrolusPaymentResult> GetPaymentStatusAsync(string transactionId, CancellationToken cancellationToken = default)
@@ -133,7 +138,10 @@ public sealed class KyrolusFawryPaymentProvider(
             var rawSig = $"{_options.MerchantCode}{transactionId}";
             var signature = ComputeSignature(rawSig);
 
-            var url = $"{_options.BaseUrl}/ECommerceWeb/Fawry/payments/status/v2?merchantCode={_options.MerchantCode}&merchantRefNumber={transactionId}&signature={signature}";
+            var safeMerchant = KyrolusPaymentSecurityHelper.EscapeQueryValue(_options.MerchantCode, nameof(_options.MerchantCode));
+            var safeTxId = KyrolusPaymentSecurityHelper.EscapeQueryValue(transactionId, nameof(transactionId));
+            var safeSig = KyrolusPaymentSecurityHelper.EscapeQueryValue(signature, nameof(signature));
+            var url = $"{_options.BaseUrl}/ECommerceWeb/Fawry/payments/status/v2?merchantCode={safeMerchant}&merchantRefNumber={safeTxId}&signature={safeSig}";
             var response = await httpClient.GetAsync(url, cancellationToken).ConfigureAwait(false);
             var content = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
 
@@ -192,6 +200,21 @@ public sealed class KyrolusFawryPaymentProvider(
 
             if (response.IsSuccessStatusCode)
             {
+                var statusCode = 200;
+                if (!string.IsNullOrWhiteSpace(content))
+                {
+                    using var doc = JsonDocument.Parse(content);
+                    if (doc.RootElement.TryGetProperty("statusCode", out var sc) && sc.TryGetInt32(out var parsedCode))
+                    {
+                        statusCode = parsedCode;
+                    }
+                }
+
+                if (statusCode != 200)
+                {
+                    return new KyrolusRefundResult { RefundId = string.Empty, TransactionId = request.TransactionId, Succeeded = false, ErrorMessage = $"Fawry refund rejected with statusCode {statusCode}." };
+                }
+
                 return new KyrolusRefundResult
                 {
                     RefundId = Guid.NewGuid().ToString("N"),
@@ -201,7 +224,7 @@ public sealed class KyrolusFawryPaymentProvider(
                 };
             }
 
-            return new KyrolusRefundResult { RefundId = string.Empty, TransactionId = request.TransactionId, Succeeded = false, ErrorMessage = content };
+            return new KyrolusRefundResult { RefundId = string.Empty, TransactionId = request.TransactionId, Succeeded = false, ErrorMessage = KyrolusPaymentSecurityHelper.SanitizeErrorMessage(response.StatusCode, "Fawry refund") };
         }
         catch (Exception ex)
         {
@@ -211,6 +234,6 @@ public sealed class KyrolusFawryPaymentProvider(
 
     public Task<bool> CancelPaymentAsync(string transactionId, CancellationToken cancellationToken = default)
     {
-        return Task.FromResult(true);
+        return Task.FromResult(false);
     }
 }

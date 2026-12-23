@@ -1,30 +1,37 @@
 using System.Collections.Concurrent;
+using System.Security.Cryptography;
 using KyrolusSous.Payments.Abstractions;
 
 namespace KyrolusSous.Payments.Core;
 
 public sealed class KyrolusDefaultDirectDebitMandateEngine : IKyrolusDirectDebitMandateEngine
 {
-    private readonly ConcurrentDictionary<string, KyrolusDirectDebitMandate> _mandates = new();
+    private readonly ConcurrentDictionary<string, (KyrolusDirectDebitMandate Mandate, decimal? MaxAmount)> _mandates = new();
 
     public Task<KyrolusDirectDebitMandate> CreateMandateAsync(
         KyrolusCreateMandateRequest request,
         CancellationToken cancellationToken = default)
     {
-        var mandateId = $"man_{Guid.NewGuid():N}";
-        var mandateRef = $"MANDATE-{request.Scheme}-{Random.Shared.Next(100000, 999999)}";
+        if (request.MaximumDebitAmountPerTransaction.HasValue && request.MaximumDebitAmountPerTransaction.Value <= 0m)
+        {
+            throw new ArgumentOutOfRangeException(nameof(request), "MaximumDebitAmountPerTransaction must be positive.");
+        }
 
+        var mandateId = $"man_{Guid.NewGuid():N}";
+        var mandateRef = $"MANDATE-{request.Scheme}-{RandomNumberGenerator.GetInt32(100000, 1000000)}";
+
+        // Fail closed: require explicit bank/PSP mandate authorization instead of auto-activating.
         var mandate = new KyrolusDirectDebitMandate
         {
             MandateId = mandateId,
             CustomerId = request.CustomerId,
             MandateReference = mandateRef,
             Scheme = request.Scheme,
-            Status = KyrolusMandateStatus.Active,
+            Status = KyrolusMandateStatus.PendingSignature,
             Currency = request.Currency
         };
 
-        _mandates[mandateId] = mandate;
+        _mandates[mandateId] = (mandate, request.MaximumDebitAmountPerTransaction);
         return Task.FromResult(mandate);
     }
 
@@ -34,24 +41,42 @@ public sealed class KyrolusDefaultDirectDebitMandateEngine : IKyrolusDirectDebit
         string? description = null,
         CancellationToken cancellationToken = default)
     {
-        if (_mandates.TryGetValue(mandateId, out var mandate) && mandate.Status == KyrolusMandateStatus.Active)
+        if (amount <= 0m)
         {
-            var settlementDays = mandate.Scheme switch
+            return Task.FromResult(new KyrolusExecuteDebitResult
             {
-                KyrolusDirectDebitScheme.SepaDirectDebit => 3,
-                KyrolusDirectDebitScheme.UsAchDebit => 2,
-                KyrolusDirectDebitScheme.EgyptIpnPull => 0,
-                _ => 3
-            };
+                TransactionId = string.Empty,
+                MandateId = mandateId,
+                Amount = amount,
+                Currency = string.Empty,
+                Succeeded = false,
+                ErrorMessage = "Debit amount must be positive."
+            });
+        }
+
+        if (_mandates.TryGetValue(mandateId, out var entry) && entry.Mandate.Status == KyrolusMandateStatus.Active)
+        {
+            if (entry.MaxAmount.HasValue && amount > entry.MaxAmount.Value)
+            {
+                return Task.FromResult(new KyrolusExecuteDebitResult
+                {
+                    TransactionId = string.Empty,
+                    MandateId = mandateId,
+                    Amount = amount,
+                    Currency = entry.Mandate.Currency,
+                    Succeeded = false,
+                    ErrorMessage = "Debit amount exceeds mandate maximum per transaction."
+                });
+            }
 
             return Task.FromResult(new KyrolusExecuteDebitResult
             {
-                TransactionId = $"dd_tx_{Guid.NewGuid():N}",
+                TransactionId = string.Empty,
                 MandateId = mandateId,
                 Amount = amount,
-                Currency = mandate.Currency,
-                Succeeded = true,
-                EstimatedSettlementDateUtc = DateTimeOffset.UtcNow.AddDays(settlementDays)
+                Currency = entry.Mandate.Currency,
+                Succeeded = false,
+                ErrorMessage = "No real direct debit provider is configured."
             });
         }
 
@@ -60,7 +85,7 @@ public sealed class KyrolusDefaultDirectDebitMandateEngine : IKyrolusDirectDebit
             TransactionId = string.Empty,
             MandateId = mandateId,
             Amount = amount,
-            Currency = "USD",
+            Currency = string.Empty,
             Succeeded = false,
             ErrorMessage = "Mandate is not active or not found."
         });
@@ -68,10 +93,13 @@ public sealed class KyrolusDefaultDirectDebitMandateEngine : IKyrolusDirectDebit
 
     public Task<bool> RevokeMandateAsync(string mandateId, CancellationToken cancellationToken = default)
     {
-        if (_mandates.TryGetValue(mandateId, out var mandate))
+        while (_mandates.TryGetValue(mandateId, out var entry))
         {
-            _mandates[mandateId] = mandate with { Status = KyrolusMandateStatus.Revoked };
-            return Task.FromResult(true);
+            var updated = (entry.Mandate with { Status = KyrolusMandateStatus.Revoked }, entry.MaxAmount);
+            if (_mandates.TryUpdate(mandateId, updated, entry))
+            {
+                return Task.FromResult(true);
+            }
         }
         return Task.FromResult(false);
     }

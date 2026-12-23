@@ -51,7 +51,7 @@ public sealed record KyrolusPaymentResult
     public DateTimeOffset CreatedAtUtc { get; init; } = DateTimeOffset.UtcNow;
     public IDictionary<string, string> RawDetails { get; init; } = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
-    public bool IsSuccess => Status is KyrolusPaymentStatus.Succeeded or KyrolusPaymentStatus.Processing;
+    public bool IsSuccess => Status is KyrolusPaymentStatus.Succeeded;
     public bool RequiresRedirect => !string.IsNullOrEmpty(RedirectUrl);
 }
 
@@ -85,6 +85,6 @@ public record KyrolusWebhookEvent
     public decimal? Amount { get; init; }
     public string? Currency { get; init; }
     public string? RawPayload { get; init; }
-    public DateTimeOffset TimestampUtc { get; init; } = DateTimeOffset.UtcNow;
+    public DateTimeOffset TimestampUtc { get; init; } = DateTimeOffset.MinValue;
     public IDictionary<string, string> Metadata { get; init; } = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 }

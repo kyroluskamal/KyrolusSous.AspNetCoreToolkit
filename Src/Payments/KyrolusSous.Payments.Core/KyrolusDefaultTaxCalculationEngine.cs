@@ -9,11 +9,17 @@ public sealed class KyrolusDefaultTaxCalculationEngine : IKyrolusTaxCalculationE
 
     public void SetCustomTaxRate(string countryCode, decimal ratePercent, string jurisdictionName)
     {
+        if (ratePercent < 0m || ratePercent > 100m)
+            throw new ArgumentOutOfRangeException(nameof(ratePercent), "Tax rate must be between 0 and 100.");
+
         _customRates[countryCode] = (ratePercent, jurisdictionName);
     }
 
     public KyrolusTaxCalculationResult CalculateTax(KyrolusTaxCalculationRequest request)
     {
+        if (request.Amount < 0m)
+            throw new ArgumentOutOfRangeException(nameof(request), "Amount cannot be negative.");
+
         var country = request.CountryCode.Trim().ToUpperInvariant();
 
         // 1. Check B2B Reverse charge for EU countries

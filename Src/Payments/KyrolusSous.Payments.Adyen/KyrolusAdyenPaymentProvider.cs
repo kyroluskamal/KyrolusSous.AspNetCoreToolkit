@@ -28,7 +28,7 @@ public sealed class KyrolusAdyenPaymentProvider(
     {
         try
         {
-            var minorUnits = (long)Math.Round(request.Amount * 100, MidpointRounding.AwayFromZero);
+            var minorUnits = KyrolusCurrencyHelper.ToSmallestUnit(request.Amount, request.Currency);
             var payload = new
             {
                 amount = new
@@ -104,6 +104,7 @@ public sealed class KyrolusAdyenPaymentProvider(
     {
         try
         {
+            var safeTxId = KyrolusPaymentSecurityHelper.ValidateAndEscapePathSegment(transactionId, nameof(transactionId));
             var payload = new
             {
                 merchantAccount = _options.MerchantAccount,
@@ -113,7 +114,7 @@ public sealed class KyrolusAdyenPaymentProvider(
                 reference = $"capture_{transactionId}"
             };
 
-            var httpRequest = new HttpRequestMessage(HttpMethod.Post, $"{_options.BaseUrl}/payments/{transactionId}/captures")
+            var httpRequest = new HttpRequestMessage(HttpMethod.Post, $"{_options.BaseUrl}/payments/{safeTxId}/captures")
             {
                 Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json")
             };
@@ -134,25 +135,33 @@ public sealed class KyrolusAdyenPaymentProvider(
 
     public Task<KyrolusPaymentResult> GetPaymentStatusAsync(string transactionId, CancellationToken cancellationToken = default)
     {
-        return Task.FromResult(new KyrolusPaymentResult { TransactionId = transactionId, Status = KyrolusPaymentStatus.Succeeded });
+        // Fail closed: do not fabricate Succeeded without querying Adyen.
+        return Task.FromResult(new KyrolusPaymentResult
+        {
+            TransactionId = transactionId,
+            Status = KyrolusPaymentStatus.Failed,
+            ErrorMessage = "Adyen status polling is not implemented; verify payment status via signed Adyen webhooks."
+        });
     }
 
     public async Task<KyrolusRefundResult> RefundPaymentAsync(KyrolusRefundRequest request, CancellationToken cancellationToken = default)
     {
         try
         {
+            var safeTxId = KyrolusPaymentSecurityHelper.ValidateAndEscapePathSegment(request.TransactionId, nameof(request.TransactionId));
+            var refundCurrency = (request.Currency ?? _options.DefaultCaptureCurrency).ToUpperInvariant();
             var payload = new
             {
                 merchantAccount = _options.MerchantAccount,
                 amount = new
                 {
-                    currency = (request.Currency ?? "EUR").ToUpperInvariant(),
-                    value = (long)((request.Amount ?? 0) * 100)
+                    currency = refundCurrency,
+                    value = KyrolusCurrencyHelper.ToSmallestUnit(request.Amount ?? 0m, refundCurrency)
                 },
                 reference = $"refund_{request.TransactionId}"
             };
 
-            var httpRequest = new HttpRequestMessage(HttpMethod.Post, $"{_options.BaseUrl}/payments/{request.TransactionId}/refunds")
+            var httpRequest = new HttpRequestMessage(HttpMethod.Post, $"{_options.BaseUrl}/payments/{safeTxId}/refunds")
             {
                 Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json")
             };
@@ -174,7 +183,7 @@ public sealed class KyrolusAdyenPaymentProvider(
                 };
             }
 
-            return new KyrolusRefundResult { RefundId = string.Empty, TransactionId = request.TransactionId, Succeeded = false, ErrorMessage = content };
+            return new KyrolusRefundResult { RefundId = string.Empty, TransactionId = request.TransactionId, Succeeded = false, ErrorMessage = KyrolusPaymentSecurityHelper.SanitizeErrorMessage(response.StatusCode, "Adyen refund") };
         }
         catch (Exception ex)
         {
@@ -184,6 +193,6 @@ public sealed class KyrolusAdyenPaymentProvider(
 
     public Task<bool> CancelPaymentAsync(string transactionId, CancellationToken cancellationToken = default)
     {
-        return Task.FromResult(true);
+        return Task.FromResult(false);
     }
 }

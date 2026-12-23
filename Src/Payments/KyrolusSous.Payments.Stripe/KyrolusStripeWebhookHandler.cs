@@ -98,8 +98,33 @@ public sealed class KyrolusStripeWebhookHandler(IOptions<KyrolusStripeOptions> o
         {
             using var doc = JsonDocument.Parse(payload);
             var root = doc.RootElement;
-            var eventId = root.GetProperty("id").GetString() ?? Guid.NewGuid().ToString("N");
-            var eventType = root.GetProperty("type").GetString() ?? "unknown";
+            var eventId = root.GetProperty("id").GetString();
+            var eventType = root.GetProperty("type").GetString();
+            if (string.IsNullOrWhiteSpace(eventId) || string.IsNullOrWhiteSpace(eventType))
+                return Task.FromResult<KyrolusWebhookEvent?>(null);
+
+            var timestampUtc = DateTimeOffset.MinValue;
+            if ((headers.TryGetValue("Stripe-Signature", out var sigHeader) || headers.TryGetValue("stripe-signature", out sigHeader))
+                && !string.IsNullOrWhiteSpace(sigHeader))
+            {
+                foreach (var item in sigHeader.Split(','))
+                {
+                    var parts = item.Trim().Split('=', 2);
+                    if (parts.Length == 2 && parts[0] == "t"
+                        && long.TryParse(parts[1].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var tsSec))
+                    {
+                        timestampUtc = DateTimeOffset.FromUnixTimeSeconds(tsSec);
+                        break;
+                    }
+                }
+            }
+            if (timestampUtc == DateTimeOffset.MinValue
+                && root.TryGetProperty("created", out var createdProp)
+                && createdProp.ValueKind == JsonValueKind.Number
+                && createdProp.TryGetInt64(out var createdSec))
+            {
+                timestampUtc = DateTimeOffset.FromUnixTimeSeconds(createdSec);
+            }
 
             string? txId = null;
             KyrolusPaymentStatus? status = null;
@@ -107,8 +132,14 @@ public sealed class KyrolusStripeWebhookHandler(IOptions<KyrolusStripeOptions> o
             if (root.TryGetProperty("data", out var data) && data.TryGetProperty("object", out var obj))
             {
                 if (obj.TryGetProperty("id", out var idProp)) txId = idProp.GetString();
-                if (eventType.Contains("succeeded", StringComparison.OrdinalIgnoreCase)) status = KyrolusPaymentStatus.Succeeded;
-                else if (eventType.Contains("failed", StringComparison.OrdinalIgnoreCase)) status = KyrolusPaymentStatus.Failed;
+                status = eventType switch
+                {
+                    "payment_intent.succeeded" or "charge.succeeded" => KyrolusPaymentStatus.Succeeded,
+                    "payment_intent.payment_failed" or "charge.failed" => KyrolusPaymentStatus.Failed,
+                    "charge.refunded" => KyrolusPaymentStatus.Refunded,
+                    "payment_intent.canceled" => KyrolusPaymentStatus.Cancelled,
+                    _ => null
+                };
             }
 
             return Task.FromResult<KyrolusWebhookEvent?>(new KyrolusWebhookEvent
@@ -118,6 +149,7 @@ public sealed class KyrolusStripeWebhookHandler(IOptions<KyrolusStripeOptions> o
                 ProviderName = "Stripe",
                 TransactionId = txId,
                 PaymentStatus = status,
+                TimestampUtc = timestampUtc,
                 RawPayload = payload
             });
         }

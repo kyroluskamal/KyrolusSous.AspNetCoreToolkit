@@ -78,9 +78,11 @@ public sealed class KyrolusPaymentFactory(
     {
         if (string.IsNullOrWhiteSpace(currency)) return null;
 
+        // Prefer exact currency matches before wildcard ('*') providers.
         return _providers.Values.FirstOrDefault(p =>
-            p.SupportedCurrencies.Contains(currency, StringComparer.OrdinalIgnoreCase) ||
-            p.SupportedCurrencies.Contains("*"));
+                   p.SupportedCurrencies.Contains(currency, StringComparer.OrdinalIgnoreCase))
+               ?? _providers.Values.FirstOrDefault(p =>
+                   p.SupportedCurrencies.Contains("*"));
     }
 
     public IReadOnlyList<IKyrolusPaymentProvider> GetAllProviders() => _providers.Values.ToList().AsReadOnly();

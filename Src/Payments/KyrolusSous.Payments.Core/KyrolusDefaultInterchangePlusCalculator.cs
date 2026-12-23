@@ -6,6 +6,13 @@ public sealed class KyrolusDefaultInterchangePlusCalculator : IKyrolusInterchang
 {
     public KyrolusInterchangeFeeBreakdown CalculateFeeBreakdown(KyrolusInterchangePricingRequest request)
     {
+        if (request.TransactionAmount <= 0m)
+            throw new ArgumentOutOfRangeException(nameof(request), "TransactionAmount must be positive.");
+        if (request.AcquirerMarkupPercent < 0m)
+            throw new ArgumentOutOfRangeException(nameof(request), "AcquirerMarkupPercent cannot be negative.");
+        if (request.AcquirerFixedFee < 0m)
+            throw new ArgumentOutOfRangeException(nameof(request), "AcquirerFixedFee cannot be negative.");
+
         // 1. Interchange Rate (Paid to issuing bank)
         decimal interchangeRate = (request.CardType, request.Scheme) switch
         {

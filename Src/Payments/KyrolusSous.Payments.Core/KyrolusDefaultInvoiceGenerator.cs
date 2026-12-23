@@ -8,16 +8,29 @@ public sealed class KyrolusDefaultInvoiceGenerator : IKyrolusInvoiceGenerator
 {
     public KyrolusInvoiceResult GenerateInvoice(KyrolusInvoiceRequest request)
     {
+        if (request.DiscountAmount < 0m)
+            throw new ArgumentOutOfRangeException(nameof(request), "DiscountAmount cannot be negative.");
+
         decimal subtotal = 0m;
         decimal totalTax = 0m;
 
         foreach (var item in request.Items)
         {
+            if (item.Quantity <= 0)
+                throw new ArgumentOutOfRangeException(nameof(request), "Invoice item Quantity must be positive.");
+            if (item.UnitPrice < 0m)
+                throw new ArgumentOutOfRangeException(nameof(request), "Invoice item UnitPrice cannot be negative.");
+            if (item.TaxRatePercent < 0m || item.TaxRatePercent > 100m)
+                throw new ArgumentOutOfRangeException(nameof(request), "Invoice item TaxRatePercent must be between 0 and 100.");
+
             var lineSubtotal = item.UnitPrice * item.Quantity;
             var lineTax = lineSubtotal * (item.TaxRatePercent / 100m);
             subtotal += lineSubtotal;
             totalTax += lineTax;
         }
+
+        if (request.DiscountAmount > subtotal + totalTax)
+            throw new ArgumentOutOfRangeException(nameof(request), "DiscountAmount cannot exceed invoice total.");
 
         var total = (subtotal + totalTax) - request.DiscountAmount;
 

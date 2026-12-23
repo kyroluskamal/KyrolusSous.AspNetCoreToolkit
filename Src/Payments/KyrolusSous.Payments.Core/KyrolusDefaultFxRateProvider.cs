@@ -20,15 +20,15 @@ public sealed class KyrolusDefaultFxRateProvider(IKyrolusCacheProvider? cachePro
 
     public void SetRate(string baseCurrency, string targetCurrency, decimal rate)
     {
+        if (rate <= 0m)
+            throw new ArgumentOutOfRangeException(nameof(rate), "Exchange rate must be positive.");
+
         var key = $"{baseCurrency.Trim().ToUpperInvariant()}_{targetCurrency.Trim().ToUpperInvariant()}";
         _rates[key] = rate;
 
         // Invert
-        if (rate > 0)
-        {
-            var invKey = $"{targetCurrency.Trim().ToUpperInvariant()}_{baseCurrency.Trim().ToUpperInvariant()}";
-            _rates[invKey] = 1m / rate;
-        }
+        var invKey = $"{targetCurrency.Trim().ToUpperInvariant()}_{baseCurrency.Trim().ToUpperInvariant()}";
+        _rates[invKey] = 1m / rate;
     }
 
     public async Task<KyrolusFxConversionResult> ConvertCurrencyAsync(
@@ -37,6 +37,9 @@ public sealed class KyrolusDefaultFxRateProvider(IKyrolusCacheProvider? cachePro
         string toCurrency,
         CancellationToken cancellationToken = default)
     {
+        if (amount < 0m)
+            throw new ArgumentOutOfRangeException(nameof(amount), "Amount cannot be negative.");
+
         var from = fromCurrency.Trim().ToUpperInvariant();
         var to = toCurrency.Trim().ToUpperInvariant();
 
@@ -71,7 +74,7 @@ public sealed class KyrolusDefaultFxRateProvider(IKyrolusCacheProvider? cachePro
             }
         }
 
-        if (_rates.TryGetValue(pairKey, out var rate))
+        if (_rates.TryGetValue(pairKey, out var rate) && rate > 0m)
         {
             var converted = Math.Round(amount * rate, 2);
             return new KyrolusFxConversionResult

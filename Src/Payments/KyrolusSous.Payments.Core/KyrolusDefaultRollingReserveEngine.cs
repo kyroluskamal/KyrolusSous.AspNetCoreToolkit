@@ -15,6 +15,11 @@ public sealed class KyrolusDefaultRollingReserveEngine : IKyrolusRollingReserveE
         decimal holdPercentage = 5.0m,
         TimeSpan? holdDuration = null)
     {
+        if (transactionGrossAmount <= 0m)
+            throw new ArgumentOutOfRangeException(nameof(transactionGrossAmount), "Transaction gross amount must be positive.");
+        if (holdPercentage < 0m || holdPercentage > 100m)
+            throw new ArgumentOutOfRangeException(nameof(holdPercentage), "Hold percentage must be between 0 and 100.");
+
         var duration = holdDuration ?? TimeSpan.FromDays(90);
         var heldAmount = Math.Round(transactionGrossAmount * (holdPercentage / 100m), 2);
         var entryId = $"res_{Guid.NewGuid():N}";
@@ -39,6 +44,12 @@ public sealed class KyrolusDefaultRollingReserveEngine : IKyrolusRollingReserveE
             .Where(e => e.MerchantId.Equals(merchantId, StringComparison.OrdinalIgnoreCase) && !e.IsReleased && e.ReleaseScheduledAtUtc <= asOfUtc)
             .ToList();
 
+        var currencies = eligible.Select(e => e.Currency).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        if (currencies.Count > 1)
+        {
+            throw new InvalidOperationException("Eligible reserve holds span multiple currencies; release per currency.");
+        }
+
         decimal released = 0m;
 
         foreach (var item in eligible)
@@ -56,7 +67,8 @@ public sealed class KyrolusDefaultRollingReserveEngine : IKyrolusRollingReserveE
     public KyrolusReserveStatusSummary GetReserveSummary(string merchantId, string currency = "USD")
     {
         var merchantEntries = _entries.Values
-            .Where(e => e.MerchantId.Equals(merchantId, StringComparison.OrdinalIgnoreCase))
+            .Where(e => e.MerchantId.Equals(merchantId, StringComparison.OrdinalIgnoreCase)
+                        && e.Currency.Equals(currency, StringComparison.OrdinalIgnoreCase))
             .ToList();
 
         return new KyrolusReserveStatusSummary

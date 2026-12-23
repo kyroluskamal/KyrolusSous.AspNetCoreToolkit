@@ -10,21 +10,16 @@ public sealed class KyrolusDefaultNetworkTokenizationEngine : IKyrolusNetworkTok
         KyrolusTokenizePanRequest request,
         CancellationToken cancellationToken = default)
     {
-        var tokenRef = $"tok_net_{Guid.NewGuid():N}";
-        var last4 = request.PrimaryAccountNumber.Length >= 4
-            ? request.PrimaryAccountNumber[^4..]
-            : "0000";
-        var tokenPan = $"489999{Random.Shared.Next(100000, 999999)}{last4}";
-
+        // Fail closed: do not synthesize active network tokens without a real TSP integration.
         return Task.FromResult(new KyrolusNetworkTokenResult
         {
-            NetworkTokenNumber = tokenPan,
-            TokenReferenceId = tokenRef,
-            Cryptogram = Convert.ToBase64String(RandomNumberGenerator.GetBytes(20)),
-            EciFlag = "05",
+            NetworkTokenNumber = string.Empty,
+            TokenReferenceId = string.Empty,
+            Cryptogram = string.Empty,
+            EciFlag = string.Empty,
             ExpiryMonth = request.ExpiryMonth,
-            ExpiryYear = request.ExpiryYear + 5, // Network tokens extend past physical card expiry
-            IsActive = true
+            ExpiryYear = request.ExpiryYear,
+            IsActive = false
         });
     }
 
@@ -34,8 +29,6 @@ public sealed class KyrolusDefaultNetworkTokenizationEngine : IKyrolusNetworkTok
         string currency,
         CancellationToken cancellationToken = default)
     {
-        var raw = $"{tokenReferenceId}:{amount}:{currency}:{DateTimeOffset.UtcNow.ToUnixTimeSeconds()}";
-        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(raw));
-        return Task.FromResult(Convert.ToBase64String(hash));
+        throw new NotSupportedException("A real Token Service Provider (TSP) IKyrolusNetworkTokenizationEngine implementation must be registered to generate payment cryptograms.");
     }
 }

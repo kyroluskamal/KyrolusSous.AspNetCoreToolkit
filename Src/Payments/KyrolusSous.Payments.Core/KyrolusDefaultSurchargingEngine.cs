@@ -6,6 +6,19 @@ public sealed class KyrolusDefaultSurchargingEngine : IKyrolusSurchargingEngine
 {
     public KyrolusSurchargeEvaluationResult CalculateCompliantSurcharge(KyrolusSurchargeEvaluationRequest request)
     {
+        if (request.OrderAmount <= 0m || request.RequestedSurchargePercent < 0m)
+        {
+            return new KyrolusSurchargeEvaluationResult
+            {
+                OriginalAmount = request.OrderAmount,
+                AllowedSurchargeRatePercent = 0m,
+                SurchargeAmount = 0m,
+                FinalCustomerChargeAmount = Math.Max(0m, request.OrderAmount),
+                IsSurchargePermitted = false,
+                ComplianceNote = "OrderAmount must be positive and RequestedSurchargePercent cannot be negative."
+            };
+        }
+
         var country = request.CountryCode.Trim().ToUpperInvariant();
 
         // UK and EU ban surcharging entirely (PSD2 / Consumer Rights (Payment Surcharges) Regulations)
@@ -37,7 +50,7 @@ public sealed class KyrolusDefaultSurchargingEngine : IKyrolusSurchargingEngine
         }
 
         // US credit card surcharge cap (maximum 3.0% under card brand rules)
-        var allowedRate = Math.Min(3.0m, request.RequestedSurchargePercent);
+        var allowedRate = Math.Clamp(request.RequestedSurchargePercent, 0m, 3.0m);
         var surcharge = Math.Round(request.OrderAmount * (allowedRate / 100m), 2);
 
         return new KyrolusSurchargeEvaluationResult

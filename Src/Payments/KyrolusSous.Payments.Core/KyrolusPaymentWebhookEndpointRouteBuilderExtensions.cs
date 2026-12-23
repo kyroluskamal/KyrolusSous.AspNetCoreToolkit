@@ -10,6 +10,12 @@ namespace KyrolusSous.Payments.Core;
 
 public static class KyrolusPaymentWebhookEndpointRouteBuilderExtensions
 {
+    private const int DefaultMaxWebhookBodyBytes = 1024 * 1024; // 1 MiB
+    private static readonly HashSet<string> AllowedQueryParameters = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "hmac" // Paymob sends HMAC signature as query parameter
+    };
+
     public static IEndpointRouteBuilder MapKyrolusPaymentWebhooks(
         this IEndpointRouteBuilder endpoints,
         string pattern = "/api/payments/webhooks/{provider}")
@@ -29,39 +35,52 @@ public static class KyrolusPaymentWebhookEndpointRouteBuilderExtensions
                 return Results.NotFound(new { error = $"Provider '{provider}' webhook handler not found." });
             }
 
-            using var reader = new StreamReader(request.Body);
-            var payload = await reader.ReadToEndAsync();
+            if (request.ContentLength is > DefaultMaxWebhookBodyBytes)
+            {
+                return Results.StatusCode(StatusCodes.Status413PayloadTooLarge);
+            }
+
+            var payload = await ReadBoundedBodyAsync(request.Body, DefaultMaxWebhookBodyBytes, request.HttpContext.RequestAborted).ConfigureAwait(false);
+            if (payload is null)
+            {
+                return Results.StatusCode(StatusCodes.Status413PayloadTooLarge);
+            }
 
             var headers = request.Headers.ToDictionary(h => h.Key, h => h.Value.ToString(), StringComparer.OrdinalIgnoreCase);
 
-            // Some gateways (e.g. Paymob) sign the payload via a query-string parameter rather than
-            // a header. Merge query values in too so ValidateSignatureAsync can see them either way.
+            // Allowlist query-string signature params (e.g. Paymob's 'hmac') instead of merging all
+            // query keys into headers, preventing header credentials like Authorization from URLs.
             foreach (var q in request.Query)
             {
-                headers.TryAdd(q.Key, q.Value.ToString());
+                if (AllowedQueryParameters.Contains(q.Key))
+                {
+                    headers.TryAdd(q.Key, q.Value.ToString());
+                }
             }
 
-            var isValid = await handler.ValidateSignatureAsync(payload, headers);
+            var isValid = await handler.ValidateSignatureAsync(payload, headers, request.HttpContext.RequestAborted).ConfigureAwait(false);
             if (!isValid)
             {
-                logger.LogWarning("Invalid webhook signature for provider: {Provider}", provider);
+                logger.LogWarning("Invalid webhook signature for provider: {Provider}", handler.ProviderName);
                 return Results.BadRequest(new { error = "Invalid webhook signature." });
             }
 
-            var webhookEvent = await handler.ParseEventAsync(payload, headers);
+            var webhookEvent = await handler.ParseEventAsync(payload, headers, request.HttpContext.RequestAborted).ConfigureAwait(false);
             if (webhookEvent is null)
             {
                 return Results.BadRequest(new { error = "Unable to parse webhook payload." });
             }
 
+            var canonicalProvider = handler.ProviderName;
             var replayProtector = serviceProvider.GetService<IKyrolusWebhookReplayProtector>();
             if (replayProtector is not null)
             {
+                var scopedEventId = $"{canonicalProvider}:{webhookEvent.EventId}";
                 var firstSeen = await replayProtector.ValidateAndRecordWebhookAsync(
-                    webhookEvent.EventId, webhookEvent.TimestampUtc, cancellationToken: request.HttpContext.RequestAborted);
+                    scopedEventId, webhookEvent.TimestampUtc, cancellationToken: request.HttpContext.RequestAborted).ConfigureAwait(false);
                 if (!firstSeen)
                 {
-                    logger.LogWarning("Rejected replayed/duplicate webhook event {EventId} for provider: {Provider}", webhookEvent.EventId, provider);
+                    logger.LogWarning("Rejected replayed/duplicate webhook event {EventId} for provider: {Provider}", webhookEvent.EventId, canonicalProvider);
                     return Results.Conflict(new { error = "Duplicate or replayed webhook event." });
                 }
             }
@@ -88,45 +107,66 @@ public static class KyrolusPaymentWebhookEndpointRouteBuilderExtensions
             var mediator = serviceProvider.GetService<IKyrolusMediator>();
             if (mediator is not null)
             {
-                if (webhookEvent.PaymentStatus == KyrolusPaymentStatus.Succeeded)
+                if (webhookEvent.PaymentStatus == KyrolusPaymentStatus.Succeeded
+                    && !string.IsNullOrWhiteSpace(webhookEvent.TransactionId))
                 {
                     await mediator.PublishAsync(new KyrolusPaymentSucceededNotification(
-                        provider,
-                        webhookEvent.TransactionId ?? string.Empty,
-                        webhookEvent.Amount ?? 0,
-                        webhookEvent.Currency ?? "USD",
+                        canonicalProvider,
+                        webhookEvent.TransactionId,
+                        webhookEvent.Amount ?? 0m,
+                        webhookEvent.Currency ?? string.Empty,
                         OrderId: null,
                         CustomerId: null,
-                        TimestampUtc: webhookEvent.TimestampUtc), request.HttpContext.RequestAborted);
+                        TimestampUtc: webhookEvent.TimestampUtc), request.HttpContext.RequestAborted).ConfigureAwait(false);
                 }
-                else if (webhookEvent.PaymentStatus == KyrolusPaymentStatus.Failed)
+                else if (webhookEvent.PaymentStatus == KyrolusPaymentStatus.Failed
+                    && !string.IsNullOrWhiteSpace(webhookEvent.TransactionId))
                 {
                     await mediator.PublishAsync(new KyrolusPaymentFailedNotification(
-                        provider,
-                        webhookEvent.TransactionId ?? string.Empty,
+                        canonicalProvider,
+                        webhookEvent.TransactionId,
                         "Payment failed",
                         webhookEvent.Amount,
                         webhookEvent.Currency,
                         OrderId: null,
-                        TimestampUtc: webhookEvent.TimestampUtc), request.HttpContext.RequestAborted);
+                        TimestampUtc: webhookEvent.TimestampUtc), request.HttpContext.RequestAborted).ConfigureAwait(false);
                 }
-                else if (webhookEvent.PaymentStatus == KyrolusPaymentStatus.Refunded)
+                else if (webhookEvent.PaymentStatus == KyrolusPaymentStatus.Refunded
+                    && !string.IsNullOrWhiteSpace(webhookEvent.TransactionId))
                 {
                     await mediator.PublishAsync(new KyrolusPaymentRefundedNotification(
-                        provider,
-                        Guid.NewGuid().ToString("N"),
-                        webhookEvent.TransactionId ?? string.Empty,
-                        webhookEvent.Amount ?? 0,
-                        webhookEvent.Currency ?? "USD",
-                        TimestampUtc: webhookEvent.TimestampUtc), request.HttpContext.RequestAborted);
+                        canonicalProvider,
+                        webhookEvent.EventId,
+                        webhookEvent.TransactionId,
+                        webhookEvent.Amount ?? 0m,
+                        webhookEvent.Currency ?? string.Empty,
+                        TimestampUtc: webhookEvent.TimestampUtc), request.HttpContext.RequestAborted).ConfigureAwait(false);
                 }
             }
 
             return Results.Ok(new { received = true, eventId = webhookEvent.EventId, eventType = webhookEvent.EventType });
         })
+        .WithMetadata(new Microsoft.AspNetCore.Mvc.RequestSizeLimitAttribute(DefaultMaxWebhookBodyBytes))
         .WithTags("Payments")
         .WithName("KyrolusPaymentWebhookEndpoint");
 
         return endpoints;
+    }
+
+    private static async Task<string?> ReadBoundedBodyAsync(Stream body, int maxBytes, CancellationToken cancellationToken)
+    {
+        using var ms = new MemoryStream();
+        var buffer = new byte[8192];
+        int read;
+        while ((read = await body.ReadAsync(buffer, cancellationToken).ConfigureAwait(false)) > 0)
+        {
+            if (ms.Length + read > maxBytes)
+            {
+                return null;
+            }
+            ms.Write(buffer, 0, read);
+        }
+
+        return System.Text.Encoding.UTF8.GetString(ms.ToArray());
     }
 }

@@ -53,15 +53,14 @@ public sealed class KyrolusDefaultBinLookupProvider(IKyrolusCacheProvider? cache
             };
         }
 
+        // Do not fabricate issuer country or card type when no real BIN database is configured.
         if (bin.StartsWith('4'))
         {
             return new KyrolusBinLookupResult
             {
                 Bin = bin,
                 Scheme = KyrolusCardScheme.Visa,
-                CardType = KyrolusCardType.Credit,
-                CountryCode = "US",
-                CountryName = "United States"
+                CardType = KyrolusCardType.Unknown
             };
         }
 
@@ -71,9 +70,7 @@ public sealed class KyrolusDefaultBinLookupProvider(IKyrolusCacheProvider? cache
             {
                 Bin = bin,
                 Scheme = KyrolusCardScheme.Mastercard,
-                CardType = KyrolusCardType.Debit,
-                CountryCode = "US",
-                CountryName = "United States"
+                CardType = KyrolusCardType.Unknown
             };
         }
 
@@ -83,9 +80,7 @@ public sealed class KyrolusDefaultBinLookupProvider(IKyrolusCacheProvider? cache
             {
                 Bin = bin,
                 Scheme = KyrolusCardScheme.AmericanExpress,
-                CardType = KyrolusCardType.Credit,
-                CountryCode = "US",
-                CountryName = "United States"
+                CardType = KyrolusCardType.Unknown
             };
         }
 

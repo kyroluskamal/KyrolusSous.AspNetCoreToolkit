@@ -9,7 +9,9 @@ public sealed class KyrolusDefaultReconciliationEngine : IKyrolusReconciliationE
         IReadOnlyList<KyrolusInternalTransactionRecord> internalRecords,
         IReadOnlyList<KyrolusSettlementRecord> settlementRecords)
     {
-        var settlementMap = settlementRecords.ToDictionary(s => s.TransactionId, s => s, StringComparer.OrdinalIgnoreCase);
+        var settlementGroups = settlementRecords
+            .GroupBy(s => s.TransactionId, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.ToList(), StringComparer.OrdinalIgnoreCase);
         var discrepancies = new List<KyrolusReconciliationDiscrepancy>();
         int matched = 0;
         decimal totalSettled = 0m;
@@ -17,12 +19,41 @@ public sealed class KyrolusDefaultReconciliationEngine : IKyrolusReconciliationE
 
         foreach (var internalRecord in internalRecords)
         {
-            if (settlementMap.TryGetValue(internalRecord.TransactionId, out var settlement))
+            if (settlementGroups.TryGetValue(internalRecord.TransactionId, out var matches))
             {
+                if (matches.Count > 1)
+                {
+                    foreach (var dup in matches)
+                    {
+                        totalSettled += dup.SettledAmount;
+                        totalFees += dup.FeeAmount;
+                    }
+                    discrepancies.Add(new KyrolusReconciliationDiscrepancy
+                    {
+                        TransactionId = internalRecord.TransactionId,
+                        Reason = $"Duplicate settlement records found ({matches.Count})",
+                        ExpectedAmount = internalRecord.ExpectedAmount,
+                        ActualAmount = matches.Sum(m => m.SettledAmount)
+                    });
+                    settlementGroups.Remove(internalRecord.TransactionId);
+                    continue;
+                }
+
+                var settlement = matches[0];
                 totalSettled += settlement.SettledAmount;
                 totalFees += settlement.FeeAmount;
 
-                if (settlement.SettledAmount != internalRecord.ExpectedAmount)
+                if (!string.Equals(settlement.Currency, internalRecord.Currency, StringComparison.OrdinalIgnoreCase))
+                {
+                    discrepancies.Add(new KyrolusReconciliationDiscrepancy
+                    {
+                        TransactionId = internalRecord.TransactionId,
+                        Reason = $"Currency mismatch: Expected {internalRecord.Currency} but settled {settlement.Currency}",
+                        ExpectedAmount = internalRecord.ExpectedAmount,
+                        ActualAmount = settlement.SettledAmount
+                    });
+                }
+                else if (settlement.SettledAmount != internalRecord.ExpectedAmount)
                 {
                     discrepancies.Add(new KyrolusReconciliationDiscrepancy
                     {
@@ -37,7 +68,7 @@ public sealed class KyrolusDefaultReconciliationEngine : IKyrolusReconciliationE
                     matched++;
                 }
 
-                settlementMap.Remove(internalRecord.TransactionId);
+                settlementGroups.Remove(internalRecord.TransactionId);
             }
             else
             {
@@ -51,19 +82,22 @@ public sealed class KyrolusDefaultReconciliationEngine : IKyrolusReconciliationE
             }
         }
 
-        // Any leftover in settlementMap was unexpected
-        foreach (var leftover in settlementMap.Values)
+        // Any leftover in settlementGroups was unexpected
+        foreach (var group in settlementGroups.Values)
         {
-            totalSettled += leftover.SettledAmount;
-            totalFees += leftover.FeeAmount;
-
-            discrepancies.Add(new KyrolusReconciliationDiscrepancy
+            foreach (var leftover in group)
             {
-                TransactionId = leftover.TransactionId,
-                Reason = "Unexpected transaction in settlement batch not found in internal records",
-                ExpectedAmount = 0m,
-                ActualAmount = leftover.SettledAmount
-            });
+                totalSettled += leftover.SettledAmount;
+                totalFees += leftover.FeeAmount;
+
+                discrepancies.Add(new KyrolusReconciliationDiscrepancy
+                {
+                    TransactionId = leftover.TransactionId,
+                    Reason = "Unexpected transaction in settlement batch not found in internal records",
+                    ExpectedAmount = 0m,
+                    ActualAmount = leftover.SettledAmount
+                });
+            }
         }
 
         return new KyrolusReconciliationReport

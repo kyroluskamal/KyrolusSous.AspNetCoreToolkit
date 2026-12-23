@@ -26,6 +26,12 @@ public sealed class KyrolusPayPalWebhookHandler(
             return false;
         }
 
+        if (!DateTimeOffset.TryParse(transmissionTime, out var ts)
+            || !KyrolusPaymentSecurityHelper.IsTimestampFresh(ts.ToUniversalTime(), TimeSpan.FromMinutes(5)))
+        {
+            return false;
+        }
+
         try
         {
             var token = await GetAccessTokenAsync(cancellationToken).ConfigureAwait(false);
@@ -97,15 +103,47 @@ public sealed class KyrolusPayPalWebhookHandler(
         {
             using var doc = JsonDocument.Parse(payload);
             var root = doc.RootElement;
-            var eventId = root.GetProperty("id").GetString() ?? Guid.NewGuid().ToString("N");
-            var eventType = root.GetProperty("event_type").GetString() ?? "unknown";
+            var eventId = root.TryGetProperty("id", out var idProp) && idProp.ValueKind == JsonValueKind.String ? idProp.GetString() : null;
+            var eventType = root.TryGetProperty("event_type", out var etProp) && etProp.ValueKind == JsonValueKind.String ? etProp.GetString() : null;
+            if (string.IsNullOrWhiteSpace(eventId) || string.IsNullOrWhiteSpace(eventType))
+                return Task.FromResult<KyrolusWebhookEvent?>(null);
+
+            var timestampUtc = DateTimeOffset.MinValue;
+            if (TryGetHeader(headers, "PAYPAL-TRANSMISSION-TIME", out var txTime)
+                && DateTimeOffset.TryParse(txTime, out var parsedTxTime))
+            {
+                timestampUtc = parsedTxTime.ToUniversalTime();
+            }
+            else if (root.TryGetProperty("create_time", out var ct)
+                     && ct.ValueKind == JsonValueKind.String
+                     && DateTimeOffset.TryParse(ct.GetString(), out var parsedCt))
+            {
+                timestampUtc = parsedCt.ToUniversalTime();
+            }
+
+            string? transactionId = null;
+            if (root.TryGetProperty("resource", out var resource) && resource.ValueKind == JsonValueKind.Object)
+            {
+                transactionId = resource.TryGetProperty("id", out var rid) && rid.ValueKind == JsonValueKind.String ? rid.GetString() : null;
+            }
+
+            KyrolusPaymentStatus? status = eventType.ToUpperInvariant() switch
+            {
+                "PAYMENT.CAPTURE.COMPLETED" or "CHECKOUT.ORDER.COMPLETED" => KyrolusPaymentStatus.Succeeded,
+                "PAYMENT.CAPTURE.DENIED" or "PAYMENT.CAPTURE.DECLINED" or "PAYMENT.CAPTURE.REVERSED" => KyrolusPaymentStatus.Failed,
+                "PAYMENT.CAPTURE.REFUNDED" => KyrolusPaymentStatus.Refunded,
+                "PAYMENT.CAPTURE.PENDING" or "CHECKOUT.ORDER.APPROVED" => KyrolusPaymentStatus.Pending,
+                _ => null
+            };
 
             return Task.FromResult<KyrolusWebhookEvent?>(new KyrolusWebhookEvent
             {
                 EventId = eventId,
                 EventType = eventType,
                 ProviderName = "PayPal",
-                PaymentStatus = eventType.Contains("COMPLETED", StringComparison.OrdinalIgnoreCase) ? KyrolusPaymentStatus.Succeeded : KyrolusPaymentStatus.Pending,
+                TransactionId = transactionId,
+                PaymentStatus = status,
+                TimestampUtc = timestampUtc,
                 RawPayload = payload
             });
         }

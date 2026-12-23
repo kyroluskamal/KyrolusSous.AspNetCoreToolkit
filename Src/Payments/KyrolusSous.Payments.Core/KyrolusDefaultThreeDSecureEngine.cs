@@ -6,8 +6,20 @@ public sealed class KyrolusDefaultThreeDSecureEngine : IKyrolusThreeDSecureEngin
 {
     public KyrolusThreeDSecureEvaluationResult EvaluateRiskAndFlow(KyrolusThreeDSecureEvaluationRequest request)
     {
+        if (request.Amount <= 0m)
+        {
+            return new KyrolusThreeDSecureEvaluationResult
+            {
+                RecommendedFlow = KyrolusThreeDSecureFlow.ChallengeRequired,
+                EciFlag = "07",
+                ExemptionReason = "Invalid non-positive amount requires verification."
+            };
+        }
+
         // 1. Low Value Exemption (< $30 or < 30 EUR)
-        if (request.Amount < 30m && (request.Currency.Equals("EUR", StringComparison.OrdinalIgnoreCase) || request.Currency.Equals("USD", StringComparison.OrdinalIgnoreCase)))
+        var isEurOrUsd = request.Currency.Equals("EUR", StringComparison.OrdinalIgnoreCase)
+                         || request.Currency.Equals("USD", StringComparison.OrdinalIgnoreCase);
+        if (request.Amount < 30m && isEurOrUsd)
         {
             return new KyrolusThreeDSecureEvaluationResult
             {
@@ -28,8 +40,8 @@ public sealed class KyrolusDefaultThreeDSecureEngine : IKyrolusThreeDSecureEngin
             };
         }
 
-        // 3. Frictionless flow for standard amounts
-        if (request.Amount <= 250m)
+        // 3. Frictionless flow only for standard amounts in EUR/USD (avoid currency-blind bypass)
+        if (isEurOrUsd && request.Amount <= 250m)
         {
             return new KyrolusThreeDSecureEvaluationResult
             {
@@ -38,12 +50,12 @@ public sealed class KyrolusDefaultThreeDSecureEngine : IKyrolusThreeDSecureEngin
             };
         }
 
-        // 4. High-value / high-risk -> Challenge Required (OTP)
+        // 4. High-value / high-risk / unknown currency -> Challenge Required (do not emit hardcoded external ACS URL)
         return new KyrolusThreeDSecureEvaluationResult
         {
             RecommendedFlow = KyrolusThreeDSecureFlow.ChallengeRequired,
             EciFlag = "07",
-            ChallengeUrl = $"https://acs.kyrolussous.com/3ds2/challenge?tx={Guid.NewGuid():N}"
+            ChallengeUrl = null
         };
     }
 }

@@ -57,10 +57,12 @@ public sealed class KyrolusSmartPaymentRouter(
             providersToTry.Add(best);
         }
 
-        // Add remaining providers as last resort
+        // Add remaining providers that support the requested currency as last resort
         foreach (var p in paymentFactory.GetAllProviders())
         {
-            if (!providersToTry.Contains(p))
+            if (!providersToTry.Contains(p)
+                && (p.SupportedCurrencies.Contains(request.Currency, StringComparer.OrdinalIgnoreCase)
+                    || p.SupportedCurrencies.Contains("*")))
             {
                 providersToTry.Add(p);
             }
@@ -80,13 +82,38 @@ public sealed class KyrolusSmartPaymentRouter(
                 logger?.LogInformation("Attempting payment for Order {OrderId} using provider {Provider}", request.OrderId, provider.ProviderName);
                 var result = await provider.CreatePaymentAsync(request, cancellationToken).ConfigureAwait(false);
 
-                if (result.IsSuccess)
+                if (result.IsSuccess || result.Status is KyrolusPaymentStatus.Pending or KyrolusPaymentStatus.RequiresAction or KyrolusPaymentStatus.Processing)
                 {
                     return result;
                 }
 
                 logger?.LogWarning("Provider {Provider} failed for Order {OrderId}: {Error}", provider.ProviderName, request.OrderId, result.ErrorMessage);
                 errors.Add($"{provider.ProviderName}: {result.ErrorMessage}");
+            }
+            catch (TimeoutException ex)
+            {
+                // Ambiguous outcome: do not blindly retry on another provider to avoid double-charging.
+                logger?.LogError(ex, "Provider {Provider} timed out for Order {OrderId}; aborting failover to avoid duplicate charge", provider.ProviderName, request.OrderId);
+                return new KyrolusPaymentResult
+                {
+                    TransactionId = request.OrderId,
+                    Status = KyrolusPaymentStatus.Processing,
+                    Amount = request.Amount,
+                    Currency = request.Currency,
+                    ErrorMessage = $"{provider.ProviderName}: indeterminate timeout outcome."
+                };
+            }
+            catch (HttpRequestException ex)
+            {
+                logger?.LogError(ex, "Provider {Provider} threw network error for Order {OrderId}; aborting failover to avoid duplicate charge", provider.ProviderName, request.OrderId);
+                return new KyrolusPaymentResult
+                {
+                    TransactionId = request.OrderId,
+                    Status = KyrolusPaymentStatus.Processing,
+                    Amount = request.Amount,
+                    Currency = request.Currency,
+                    ErrorMessage = $"{provider.ProviderName}: indeterminate network outcome."
+                };
             }
             catch (Exception ex)
             {

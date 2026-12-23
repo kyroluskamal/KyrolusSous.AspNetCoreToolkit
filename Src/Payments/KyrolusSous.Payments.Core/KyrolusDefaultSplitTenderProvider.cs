@@ -11,6 +11,18 @@ public sealed class KyrolusDefaultSplitTenderProvider(
         KyrolusSplitTenderRequest request,
         CancellationToken cancellationToken = default)
     {
+        if (request.TotalAmount <= 0m || request.Legs.Count == 0 || request.Legs.Any(l => l.Amount <= 0m))
+        {
+            return new KyrolusSplitTenderResult
+            {
+                OrderId = request.OrderId,
+                Succeeded = false,
+                TotalAmount = request.TotalAmount,
+                Currency = request.Currency,
+                ErrorMessage = "TotalAmount, Legs count, and every tender leg amount must be positive."
+            };
+        }
+
         var totalLegs = request.Legs.Sum(l => l.Amount);
         if (totalLegs != request.TotalAmount)
         {

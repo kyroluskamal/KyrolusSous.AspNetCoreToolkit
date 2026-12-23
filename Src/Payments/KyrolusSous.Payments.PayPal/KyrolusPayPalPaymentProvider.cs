@@ -32,9 +32,11 @@ public sealed class KyrolusPayPalPaymentProvider(
     private static string FormatAmount(decimal amount, string currency) =>
         amount.ToString("F" + KyrolusCurrencyHelper.GetDecimalPlaces(currency), System.Globalization.CultureInfo.InvariantCulture);
 
+    private readonly SemaphoreSlim _tokenLock = new(1, 1);
+
     private async Task<string> GetAccessTokenAsync(CancellationToken cancellationToken)
     {
-        var cacheKey = $"kyrolus:paypal:token:{_options.ClientId}";
+        var cacheKey = $"kyrolus:paypal:token:{_options.BaseUrl}:{_options.ClientId}";
         if (cacheProvider is not null)
         {
             var cached = await cacheProvider.GetAsync<string>(cacheKey, cancellationToken).ConfigureAwait(false);
@@ -46,29 +48,46 @@ public sealed class KyrolusPayPalPaymentProvider(
             return _accessToken;
         }
 
-        var authBytes = Encoding.UTF8.GetBytes($"{_options.ClientId}:{_options.ClientSecret}");
-        var authHeader = Convert.ToBase64String(authBytes);
-
-        var request = new HttpRequestMessage(HttpMethod.Post, $"{_options.BaseUrl}/v1/oauth2/token")
+        await _tokenLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
         {
-            Content = new FormUrlEncodedContent([new("grant_type", "client_credentials")])
-        };
-        request.Headers.Authorization = new AuthenticationHeaderValue("Basic", authHeader);
+            if (!string.IsNullOrEmpty(_accessToken) && DateTimeOffset.UtcNow < _tokenExpiry)
+            {
+                return _accessToken;
+            }
 
-        var response = await httpClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
-        var content = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+            var authBytes = Encoding.UTF8.GetBytes($"{_options.ClientId}:{_options.ClientSecret}");
+            var authHeader = Convert.ToBase64String(authBytes);
 
-        using var doc = JsonDocument.Parse(content);
-        _accessToken = doc.RootElement.GetProperty("access_token").GetString()!;
-        var expiresIn = doc.RootElement.GetProperty("expires_in").GetInt32();
-        _tokenExpiry = DateTimeOffset.UtcNow.AddSeconds(expiresIn - 60);
+            var request = new HttpRequestMessage(HttpMethod.Post, $"{_options.BaseUrl}/v1/oauth2/token")
+            {
+                Content = new FormUrlEncodedContent([new("grant_type", "client_credentials")])
+            };
+            request.Headers.Authorization = new AuthenticationHeaderValue("Basic", authHeader);
 
-        if (cacheProvider is not null)
-        {
-            await cacheProvider.SetAsync(cacheKey, _accessToken, TimeSpan.FromSeconds(Math.Max(10, expiresIn - 60)), cancellationToken).ConfigureAwait(false);
+            var response = await httpClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+            {
+                throw new HttpRequestException($"PayPal OAuth token request failed with HTTP {(int)response.StatusCode}.");
+            }
+
+            var content = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+            using var doc = JsonDocument.Parse(content);
+            _accessToken = doc.RootElement.GetProperty("access_token").GetString()!;
+            var expiresIn = doc.RootElement.GetProperty("expires_in").GetInt32();
+            _tokenExpiry = DateTimeOffset.UtcNow.AddSeconds(expiresIn - 60);
+
+            if (cacheProvider is not null)
+            {
+                await cacheProvider.SetAsync(cacheKey, _accessToken, TimeSpan.FromSeconds(Math.Max(10, expiresIn - 60)), cancellationToken).ConfigureAwait(false);
+            }
+
+            return _accessToken;
         }
-
-        return _accessToken;
+        finally
+        {
+            _tokenLock.Release();
+        }
     }
 
     public async Task<KyrolusPaymentResult> CreatePaymentAsync(KyrolusPaymentRequest request, CancellationToken cancellationToken = default)
@@ -169,6 +188,7 @@ public sealed class KyrolusPayPalPaymentProvider(
     {
         try
         {
+            var safeTxId = KyrolusPaymentSecurityHelper.ValidateAndEscapePathSegment(transactionId, nameof(transactionId));
             var token = await GetAccessTokenAsync(cancellationToken).ConfigureAwait(false);
 
             // A partial capture requires the order's currency, which this method isn't given -
@@ -176,14 +196,14 @@ public sealed class KyrolusPayPalPaymentProvider(
             object body = new { };
             if (amount.HasValue)
             {
-                var orderRequest = new HttpRequestMessage(HttpMethod.Get, $"{_options.BaseUrl}/v2/checkout/orders/{transactionId}");
+                var orderRequest = new HttpRequestMessage(HttpMethod.Get, $"{_options.BaseUrl}/v2/checkout/orders/{safeTxId}");
                 orderRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
                 var orderResponse = await httpClient.SendAsync(orderRequest, cancellationToken).ConfigureAwait(false);
                 var orderContent = await orderResponse.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
 
                 if (!orderResponse.IsSuccessStatusCode)
                 {
-                    return new KyrolusPaymentResult { TransactionId = transactionId, Status = KyrolusPaymentStatus.Failed, ErrorMessage = orderContent };
+                    return new KyrolusPaymentResult { TransactionId = transactionId, Status = KyrolusPaymentStatus.Failed, ErrorMessage = KyrolusPaymentSecurityHelper.SanitizeErrorMessage(orderResponse.StatusCode, "PayPal order lookup") };
                 }
 
                 using var orderDoc = JsonDocument.Parse(orderContent);
@@ -191,7 +211,7 @@ public sealed class KyrolusPayPalPaymentProvider(
                 body = new { amount = new { value = FormatAmount(amount.Value, currencyCode), currency_code = currencyCode } };
             }
 
-            var httpRequest = new HttpRequestMessage(HttpMethod.Post, $"{_options.BaseUrl}/v2/checkout/orders/{transactionId}/capture")
+            var httpRequest = new HttpRequestMessage(HttpMethod.Post, $"{_options.BaseUrl}/v2/checkout/orders/{safeTxId}/capture")
             {
                 Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json")
             };
@@ -202,11 +222,36 @@ public sealed class KyrolusPayPalPaymentProvider(
 
             if (response.IsSuccessStatusCode)
             {
+                var captureStatus = KyrolusPaymentStatus.Pending;
+                using var doc = JsonDocument.Parse(content);
+                var orderStatus = doc.RootElement.TryGetProperty("status", out var os) ? os.GetString() : null;
+                if (string.Equals(orderStatus, "COMPLETED", StringComparison.OrdinalIgnoreCase))
+                {
+                    captureStatus = KyrolusPaymentStatus.Succeeded;
+                }
+                else if (doc.RootElement.TryGetProperty("purchase_units", out var pus)
+                         && pus.ValueKind == JsonValueKind.Array
+                         && pus.GetArrayLength() > 0
+                         && pus[0].TryGetProperty("payments", out var payments)
+                         && payments.TryGetProperty("captures", out var captures)
+                         && captures.ValueKind == JsonValueKind.Array
+                         && captures.GetArrayLength() > 0)
+                {
+                    var cs = captures[0].TryGetProperty("status", out var csProp) ? csProp.GetString() : null;
+                    captureStatus = cs?.ToUpperInvariant() switch
+                    {
+                        "COMPLETED" => KyrolusPaymentStatus.Succeeded,
+                        "DECLINED" or "FAILED" => KyrolusPaymentStatus.Failed,
+                        "REFUNDED" => KyrolusPaymentStatus.Refunded,
+                        _ => KyrolusPaymentStatus.Pending
+                    };
+                }
+
                 return new KyrolusPaymentResult
                 {
                     TransactionId = transactionId,
                     ProviderTransactionId = transactionId,
-                    Status = KyrolusPaymentStatus.Succeeded
+                    Status = captureStatus
                 };
             }
 
@@ -214,7 +259,7 @@ public sealed class KyrolusPayPalPaymentProvider(
             {
                 TransactionId = transactionId,
                 Status = KyrolusPaymentStatus.Failed,
-                ErrorMessage = content
+                ErrorMessage = KyrolusPaymentSecurityHelper.SanitizeErrorMessage(response.StatusCode, "PayPal capture")
             };
         }
         catch (Exception ex)
@@ -227,8 +272,9 @@ public sealed class KyrolusPayPalPaymentProvider(
     {
         try
         {
+            var safeTxId = KyrolusPaymentSecurityHelper.ValidateAndEscapePathSegment(transactionId, nameof(transactionId));
             var token = await GetAccessTokenAsync(cancellationToken).ConfigureAwait(false);
-            var httpRequest = new HttpRequestMessage(HttpMethod.Get, $"{_options.BaseUrl}/v2/checkout/orders/{transactionId}");
+            var httpRequest = new HttpRequestMessage(HttpMethod.Get, $"{_options.BaseUrl}/v2/checkout/orders/{safeTxId}");
             httpRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
 
             var response = await httpClient.SendAsync(httpRequest, cancellationToken).ConfigureAwait(false);
@@ -244,7 +290,8 @@ public sealed class KyrolusPayPalPaymentProvider(
 
             var status = statusStr switch
             {
-                "COMPLETED" or "APPROVED" => KyrolusPaymentStatus.Succeeded,
+                "COMPLETED" => KyrolusPaymentStatus.Succeeded,
+                "APPROVED" => KyrolusPaymentStatus.Pending,
                 "VOIDED" => KyrolusPaymentStatus.Cancelled,
                 _ => KyrolusPaymentStatus.Pending
             };
@@ -271,8 +318,9 @@ public sealed class KyrolusPayPalPaymentProvider(
                 ? new { amount = new { value = FormatAmount(request.Amount.Value, request.Currency ?? "USD"), currency_code = (request.Currency ?? "USD").ToUpperInvariant() } }
                 : (object)new { };
 
+            var safeTxId = KyrolusPaymentSecurityHelper.ValidateAndEscapePathSegment(request.TransactionId, nameof(request.TransactionId));
             var jsonContent = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
-            var httpRequest = new HttpRequestMessage(HttpMethod.Post, $"{_options.BaseUrl}/v2/payments/captures/{request.TransactionId}/refund")
+            var httpRequest = new HttpRequestMessage(HttpMethod.Post, $"{_options.BaseUrl}/v2/payments/captures/{safeTxId}/refund")
             {
                 Content = jsonContent
             };
@@ -310,6 +358,6 @@ public sealed class KyrolusPayPalPaymentProvider(
 
     public Task<bool> CancelPaymentAsync(string transactionId, CancellationToken cancellationToken = default)
     {
-        return Task.FromResult(true);
+        return Task.FromResult(false);
     }
 }
