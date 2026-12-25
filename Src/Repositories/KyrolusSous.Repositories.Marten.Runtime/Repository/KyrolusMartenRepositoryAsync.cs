@@ -304,12 +304,18 @@ public class KyrolusMartenRepositoryAsync<TSession, TEntity, TKey>(TSession root
             if (IsCacheEnabled(getByIdPolicy))
             {
                 await CacheProvider.RemoveAsync(BuildCacheKey(tenantId, id, getByIdPolicy.KeySuffix), cancellationToken).ConfigureAwait(false);
+                foreach (var extra in GetAdditionalEntityCacheKeysForInvalidation(id, tenantId, getByIdPolicy))
+                    await CacheProvider.RemoveAsync(extra, cancellationToken).ConfigureAwait(false);
+                await RemoveExtraInvalidationKeysAsync(id, true, tenantId, getByIdPolicy, cancellationToken).ConfigureAwait(false);
             }
 
             var getAllPolicy = await ResolveCachePolicyAsync("GetAllAsync", tenantId, cancellationToken).ConfigureAwait(false);
             if (IsCacheEnabled(getAllPolicy))
             {
                 await CacheProvider.RemoveAsync(BuildCacheAllKey(tenantId, getAllPolicy.KeySuffix), cancellationToken).ConfigureAwait(false);
+                foreach (var extra in GetAdditionalAllCacheKeysForInvalidation(tenantId, getAllPolicy))
+                    await CacheProvider.RemoveAsync(extra, cancellationToken).ConfigureAwait(false);
+                await RemoveExtraInvalidationKeysAsync(default, false, tenantId, getAllPolicy, cancellationToken).ConfigureAwait(false);
             }
 
             return;
