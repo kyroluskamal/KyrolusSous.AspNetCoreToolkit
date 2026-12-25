@@ -342,7 +342,7 @@ public sealed class BatchCommandBranchIntegrationTests(TestAppFactory factory)
 
         var response = await client.PostAsJsonAsync("/api/menu-items/$batch", request);
         var body = await response.Content.ReadAsStringAsync();
-        response.StatusCode.ShouldNotBe(HttpStatusCode.InternalServerError, body);
+        response.StatusCode.ShouldBe(HttpStatusCode.OK, body);
         body.ShouldNotContain("\"code\":\"internal_error\"");
 
         var updated = await client.GetFromJsonAsync<MenuItem>($"/api/menu-items/{existing.Id}?includeDeleted=true");
@@ -634,8 +634,8 @@ public sealed class BatchCommandBranchIntegrationTests(TestAppFactory factory)
 
         var operationResult = payload.Results[0];
         operationResult.Success.ShouldBeFalse();
-        operationResult.Status.ShouldBe(StatusCodes.Status500InternalServerError);
-        NormalizeErrorCode(operationResult.Error?.Code).ShouldBe("INTERNAL_ERROR");
+        operationResult.Status.ShouldBe(StatusCodes.Status403Forbidden);
+        NormalizeErrorCode(operationResult.Error?.Code).ShouldBe("FORBIDDEN");
     }
 
     [Theory(DisplayName = "Batch endpoint - mixed results aggregate counts and return data contract")]
