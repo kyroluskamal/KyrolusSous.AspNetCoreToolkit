@@ -1857,13 +1857,17 @@ public sealed class DefaultCommandQueryHandler<TResponse, TModel, TKey>(
         return value is TKey key ? key : default;
     }
 
-    private static Dictionary<string, object> ConvertModelToUpdates(TModel model)
+    private Dictionary<string, object> ConvertModelToUpdates(TModel model)
     {
         var updates = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
         var properties = typeof(TModel).GetProperties(BindingFlags.Public | BindingFlags.Instance);
+        var tenantProp = efConfig?.TenantPropertyName;
+        var scopeProp = efConfig?.ScopePropertyName;
         foreach (var prop in properties)
         {
             if (!prop.CanRead) continue;
+            if (!string.IsNullOrWhiteSpace(tenantProp) && string.Equals(prop.Name, tenantProp, StringComparison.OrdinalIgnoreCase)) continue;
+            if (!string.IsNullOrWhiteSpace(scopeProp) && string.Equals(prop.Name, scopeProp, StringComparison.OrdinalIgnoreCase)) continue;
             var value = prop.GetValue(model);
             if (value is not null)
             {

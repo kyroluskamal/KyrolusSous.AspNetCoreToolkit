@@ -66,17 +66,26 @@ public sealed class KyrolusRedisDistributedCacheAdapterTests
         var last = first.Append(Encoding.UTF8.GetBytes("CachePayload"));
         var sequence = new System.Buffers.ReadOnlySequence<byte>(first, 0, last, last.Memory.Length);
 
+        byte[]? capturedPayload = null;
+        db.StringSetAsync(
+                Arg.Any<RedisKey>(),
+                Arg.Any<RedisValue>(),
+                Arg.Any<Expiration>(),
+                Arg.Any<ValueCondition>(),
+                Arg.Any<CommandFlags>())
+            .Returns(ci =>
+            {
+                capturedPayload = ((byte[]?)ci.Arg<RedisValue>())?.ToArray();
+                return Task.FromResult(true);
+            });
+
         await adapter.SetAsync("hybrid:2", sequence, new DistributedCacheEntryOptions
         {
             AbsoluteExpirationRelativeToNow = TimeSpan.FromMinutes(5)
         });
 
-        await db.Received().StringSetAsync(
-            Arg.Any<RedisKey>(),
-            Arg.Is<RedisValue>(v => ((byte[]?)v) != null && Encoding.UTF8.GetString((byte[])v!) == "HybridCachePayload"),
-            Arg.Any<Expiration>(),
-            Arg.Any<ValueCondition>(),
-            Arg.Any<CommandFlags>());
+        capturedPayload.ShouldNotBeNull();
+        Encoding.UTF8.GetString(capturedPayload!).ShouldBe("HybridCachePayload");
     }
 
     private sealed class MemorySegment<T> : System.Buffers.ReadOnlySequenceSegment<T>

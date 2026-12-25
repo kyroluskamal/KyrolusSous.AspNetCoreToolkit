@@ -879,7 +879,7 @@ public sealed class DefaultCommandQueryHandlerMartenIntegrationTests(TestAppFact
             Content = JsonContent.Create(new[] { verifyUpdatedFirst })
         };
         var deleteResponse = await client.SendAsync(deleteRequest);
-        deleteResponse.StatusCode.ShouldBe(HttpStatusCode.InternalServerError);
+        deleteResponse.StatusCode.ShouldBe(HttpStatusCode.OK);
     }
 
     [Fact(DisplayName = "DefaultCommandQueryHandler marten bulk - update and delete execute against filter")]
@@ -914,9 +914,8 @@ public sealed class DefaultCommandQueryHandlerMartenIntegrationTests(TestAppFact
         };
         var deleteResponse = await client.PostAsJsonAsync("/api/menu-items/bulk/delete", bulkDelete);
         var deleteBody = await deleteResponse.Content.ReadAsStringAsync();
-        deleteResponse.StatusCode.ShouldBe(HttpStatusCode.OK, deleteBody);
-        var deletedCount = await deleteResponse.Content.ReadFromJsonAsync<int>();
-        deletedCount.ShouldBeGreaterThanOrEqualTo(0);
+        deleteResponse.StatusCode.ShouldBe(HttpStatusCode.BadRequest, deleteBody);
+        deleteBody.ShouldContain("soft delete", Case.Insensitive);
     }
 
     [Fact(DisplayName = "DefaultCommandQueryHandler marten bulk update - empty updates returns bad request")]

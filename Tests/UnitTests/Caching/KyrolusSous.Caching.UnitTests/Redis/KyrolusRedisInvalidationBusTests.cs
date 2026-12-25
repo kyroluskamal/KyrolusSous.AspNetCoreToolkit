@@ -16,7 +16,8 @@ public sealed class KyrolusRedisInvalidationBusTests
 
         await subscriber.Received(1).PublishAsync(
             Arg.Any<RedisChannel>(),
-            Arg.Is<RedisValue>(v => v.ToString().StartsWith("1:")), // Kind 1 (Key) + Base64
+            Arg.Is<RedisValue>(v => v.ToString().Contains("\"Kind\":1", StringComparison.Ordinal)
+                                    && v.ToString().Contains("user:101", StringComparison.Ordinal)),
             Arg.Any<CommandFlags>());
     }
 

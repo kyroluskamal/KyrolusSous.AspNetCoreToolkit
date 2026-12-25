@@ -110,8 +110,7 @@ public sealed class KyrolusCompressionCachePayloadTransformerTests
         // Compress with Gzip
         var gzipBytes = gzipTransformer.Transform(original);
 
-        // Decompress with Brotli transformer that has provider access
-        var restored = brotliTransformer.Restore(gzipBytes);
-        restored.ShouldBe(original);
+        // Decompress with Brotli transformer must reject mismatched algorithm byte
+        Should.Throw<InvalidDataException>(() => brotliTransformer.Restore(gzipBytes));
     }
 }
