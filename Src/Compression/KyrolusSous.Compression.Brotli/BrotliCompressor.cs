@@ -3,8 +3,10 @@ namespace KyrolusSous.Compression;
 /// <summary>
 /// High-efficiency compressor utilizing Google's Brotli algorithm.
 /// </summary>
-public sealed class BrotliCompressor : IKyrolusCompressor
+public sealed class BrotliCompressor(int maxDecompressedBytes = KyrolusCompressionLimits.DefaultMaxDecompressedBytes) : IKyrolusCompressor
 {
+    private readonly int _maxDecompressedBytes = KyrolusCompressionLimits.ValidateMaxDecompressedBytes(maxDecompressedBytes);
+
     public static BrotliCompressor Instance { get; } = new();
 
     public KyrolusCompressionAlgorithm Algorithm => KyrolusCompressionAlgorithm.Brotli;
@@ -34,9 +36,7 @@ public sealed class BrotliCompressor : IKyrolusCompressor
 
         using var memoryStream = new MemoryStream(compressedData.ToArray());
         using var brotliStream = new BrotliStream(memoryStream, CompressionMode.Decompress);
-        using var outputStream = new MemoryStream();
-        brotliStream.CopyTo(outputStream);
-        return outputStream.ToArray();
+        return KyrolusCompressionLimits.ReadAllBytesBounded(brotliStream, _maxDecompressedBytes);
     }
 
     public async Task CompressAsync(
@@ -62,7 +62,7 @@ public sealed class BrotliCompressor : IKyrolusCompressor
         ArgumentNullException.ThrowIfNull(destination);
 
         await using var brotliStream = new BrotliStream(source, CompressionMode.Decompress, leaveOpen: true);
-        await brotliStream.CopyToAsync(destination, cancellationToken).ConfigureAwait(false);
+        await KyrolusCompressionLimits.CopyToBoundedAsync(brotliStream, destination, _maxDecompressedBytes, cancellationToken).ConfigureAwait(false);
     }
 
     public Stream CreateCompressionStream(

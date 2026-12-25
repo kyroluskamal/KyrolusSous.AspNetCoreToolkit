@@ -5,8 +5,10 @@ namespace KyrolusSous.Compression;
 /// <summary>
 /// Universal compressor utilizing standard Gzip algorithm.
 /// </summary>
-public sealed class GzipCompressor : IKyrolusCompressor
+public sealed class GzipCompressor(int maxDecompressedBytes = KyrolusCompressionLimits.DefaultMaxDecompressedBytes) : IKyrolusCompressor
 {
+    private readonly int _maxDecompressedBytes = KyrolusCompressionLimits.ValidateMaxDecompressedBytes(maxDecompressedBytes);
+
     public static GzipCompressor Instance { get; } = new();
 
     public KyrolusCompressionAlgorithm Algorithm => KyrolusCompressionAlgorithm.Gzip;
@@ -40,13 +42,11 @@ public sealed class GzipCompressor : IKyrolusCompressor
             compressedData.CopyTo(rented);
             using var memoryStream = new ReadOnlyMemoryStream(rented.AsMemory(0, compressedData.Length));
             using var gzipStream = new GZipStream(memoryStream, CompressionMode.Decompress);
-            using var outputStream = new MemoryStream();
-            gzipStream.CopyTo(outputStream);
-            return outputStream.ToArray();
+            return KyrolusCompressionLimits.ReadAllBytesBounded(gzipStream, _maxDecompressedBytes);
         }
         finally
         {
-            ArrayPool<byte>.Shared.Return(rented);
+            ArrayPool<byte>.Shared.Return(rented, clearArray: true);
         }
     }
 
@@ -73,7 +73,7 @@ public sealed class GzipCompressor : IKyrolusCompressor
         ArgumentNullException.ThrowIfNull(destination);
 
         await using var gzipStream = new GZipStream(source, CompressionMode.Decompress, leaveOpen: true);
-        await gzipStream.CopyToAsync(destination, cancellationToken).ConfigureAwait(false);
+        await KyrolusCompressionLimits.CopyToBoundedAsync(gzipStream, destination, _maxDecompressedBytes, cancellationToken).ConfigureAwait(false);
     }
 
     public Stream CreateCompressionStream(

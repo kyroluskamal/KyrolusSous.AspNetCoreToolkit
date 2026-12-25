@@ -26,16 +26,16 @@ public sealed class KyrolusResponseCompressionOptions
 
     /// <summary>
     /// Gets or sets whether response compression is enabled for HTTPS requests.
-    /// Default is <see langword="true"/>.
+    /// Default is <see langword="false"/> to mitigate BREACH/CRIME compression side-channel attacks.
     /// </summary>
-    public bool EnableForHttps { get; set; } = true;
+    public bool EnableForHttps { get; set; } = false;
 
     /// <summary>
     /// Gets or sets the set of MIME types that are eligible for compression.
     /// Standard web text formats (JSON, XML, HTML, JS, CSS, SVG) are included by default.
     /// </summary>
-    public HashSet<string> IncludedMimeTypes { get; set; } =
-    [
+    public HashSet<string> IncludedMimeTypes { get; set; } = new(StringComparer.OrdinalIgnoreCase)
+    {
         "text/plain",
         "text/html",
         "text/css",
@@ -53,14 +53,14 @@ public sealed class KyrolusResponseCompressionOptions
         "application/ld+json",
         "application/manifest+json",
         "image/svg+xml"
-    ];
+    };
 
     /// <summary>
     /// Gets or sets the set of MIME types explicitly excluded from compression.
     /// Already-compressed formats (JPEG, PNG, WebP, MP4, PDF, ZIP) are excluded by default to avoid negative compression and CPU waste.
     /// </summary>
-    public HashSet<string> ExcludedMimeTypes { get; set; } =
-    [
+    public HashSet<string> ExcludedMimeTypes { get; set; } = new(StringComparer.OrdinalIgnoreCase)
+    {
         "image/jpeg",
         "image/png",
         "image/gif",
@@ -77,7 +77,7 @@ public sealed class KyrolusResponseCompressionOptions
         "application/x-brotli",
         "application/octet-stream",
         "text/event-stream"
-    ];
+    };
 
     /// <summary>
     /// Gets or sets route path prefixes that should bypass response compression (e.g. "/api/streaming", "/hub/").

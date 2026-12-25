@@ -46,6 +46,12 @@ public static class CompressionExtensions
     public static string DecompressString(this string base64Compressed, KyrolusCompressionAlgorithm algorithm = KyrolusCompressionAlgorithm.Brotli)
     {
         ArgumentNullException.ThrowIfNull(base64Compressed);
+        if (base64Compressed.Length > KyrolusCompressionLimits.DefaultMaxBase64InputLength)
+        {
+            throw new InvalidDataException(
+                $"Compressed Base64 input exceeds the maximum allowed length of {KyrolusCompressionLimits.DefaultMaxBase64InputLength} characters.");
+        }
+
         var compressedBytes = Convert.FromBase64String(base64Compressed);
         var decompressedBytes = KyrolusCompressionProvider.Instance.GetCompressor(algorithm).Decompress(compressedBytes);
         return Encoding.UTF8.GetString(decompressedBytes);

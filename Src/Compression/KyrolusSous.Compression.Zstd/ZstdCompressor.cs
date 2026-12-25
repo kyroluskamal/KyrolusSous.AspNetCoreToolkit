@@ -14,17 +14,20 @@ public sealed class ZstdCompressor : IKyrolusCompressor
     private readonly ZstandardDictionary? _dictionary;
     private readonly int _defaultQuality;
     private readonly bool _appendChecksum;
+    private readonly int _maxDecompressedBytes;
 
     public static ZstdCompressor Instance { get; } = new();
 
     public ZstdCompressor(
         ZstandardDictionary? dictionary = null,
         int defaultQuality = DefaultQuality,
-        bool appendChecksum = false)
+        bool appendChecksum = false,
+        int maxDecompressedBytes = KyrolusCompressionLimits.DefaultMaxDecompressedBytes)
     {
         _dictionary = dictionary;
         _defaultQuality = defaultQuality;
         _appendChecksum = appendChecksum;
+        _maxDecompressedBytes = KyrolusCompressionLimits.ValidateMaxDecompressedBytes(maxDecompressedBytes);
     }
 
     public ZstandardDictionary? Dictionary => _dictionary;
@@ -38,6 +41,13 @@ public sealed class ZstdCompressor : IKyrolusCompressor
     public static byte[] TrainDictionary(IEnumerable<byte[]> samples, int maxDictionarySize = 110 * 1024)
     {
         ArgumentNullException.ThrowIfNull(samples);
+        if (maxDictionarySize <= 0 || maxDictionarySize > KyrolusCompressionLimits.DefaultMaxDecompressedBytes)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(maxDictionarySize),
+                maxDictionarySize,
+                $"Maximum dictionary size must be between 1 and {KyrolusCompressionLimits.DefaultMaxDecompressedBytes} bytes.");
+        }
 
         var sampleList = samples as IReadOnlyList<byte[]> ?? samples.ToList();
         if (sampleList.Count == 0)
@@ -102,7 +112,7 @@ public sealed class ZstdCompressor : IKyrolusCompressor
             }
             finally
             {
-                ArrayPool<byte>.Shared.Return(rented);
+                ArrayPool<byte>.Shared.Return(rented, clearArray: true);
             }
         }
 
@@ -122,10 +132,14 @@ public sealed class ZstdCompressor : IKyrolusCompressor
             return [];
         }
 
-        if (ZstandardDecoder.TryGetMaxDecompressedLength(compressedData, out var maxLength)
-            && maxLength >= 0
-            && maxLength <= 64 * 1024 * 1024)
+        if (ZstandardDecoder.TryGetMaxDecompressedLength(compressedData, out var maxLength))
         {
+            if (maxLength < 0 || maxLength > _maxDecompressedBytes)
+            {
+                throw new InvalidDataException(
+                    $"Zstd decompressed payload size ({maxLength} bytes) exceeds the maximum allowed size of {_maxDecompressedBytes} bytes.");
+            }
+
             if (maxLength == 0)
             {
                 return [];
@@ -145,24 +159,22 @@ public sealed class ZstdCompressor : IKyrolusCompressor
             }
             finally
             {
-                ArrayPool<byte>.Shared.Return(rented);
+                ArrayPool<byte>.Shared.Return(rented, clearArray: true);
             }
         }
 
-        // Streaming decompression for frames without an embedded content size or >64 MB payloads
+        // Bounded streaming decompression for frames without an embedded content size
         var inputBuffer = ArrayPool<byte>.Shared.Rent(compressedData.Length);
         try
         {
             compressedData.CopyTo(inputBuffer);
             using var inputStream = new ReadOnlyMemoryStream(inputBuffer.AsMemory(0, compressedData.Length));
             using var zstdStream = CreateDecompressionStreamCore(inputStream, leaveOpen: true);
-            using var outputStream = new MemoryStream();
-            zstdStream.CopyTo(outputStream);
-            return outputStream.ToArray();
+            return KyrolusCompressionLimits.ReadAllBytesBounded(zstdStream, _maxDecompressedBytes);
         }
         finally
         {
-            ArrayPool<byte>.Shared.Return(inputBuffer);
+            ArrayPool<byte>.Shared.Return(inputBuffer, clearArray: true);
         }
     }
 
@@ -189,7 +201,7 @@ public sealed class ZstdCompressor : IKyrolusCompressor
         ArgumentNullException.ThrowIfNull(destination);
 
         await using var zstdStream = CreateDecompressionStreamCore(source, leaveOpen: true);
-        await zstdStream.CopyToAsync(destination, cancellationToken).ConfigureAwait(false);
+        await KyrolusCompressionLimits.CopyToBoundedAsync(zstdStream, destination, _maxDecompressedBytes, cancellationToken).ConfigureAwait(false);
     }
 
     public Stream CreateCompressionStream(

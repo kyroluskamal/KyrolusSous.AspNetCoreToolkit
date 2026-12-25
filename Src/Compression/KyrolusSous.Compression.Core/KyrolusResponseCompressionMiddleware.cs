@@ -67,11 +67,30 @@ public sealed class KyrolusResponseCompressionMiddleware(
 
         var path = context.Request.Path.Value;
         if (!string.IsNullOrEmpty(path))
+        {
             foreach (var excludedPath in _options.ExcludedPaths)
-                if (path.StartsWith(excludedPath, StringComparison.OrdinalIgnoreCase))
+            {
+                if (IsPathExcluded(path, excludedPath))
                     return false;
+            }
+        }
 
         return true;
+    }
+
+    private static bool IsPathExcluded(string path, string excludedPath)
+    {
+        if (string.IsNullOrEmpty(excludedPath))
+            return false;
+
+        var normalized = excludedPath.Length > 1 ? excludedPath.TrimEnd('/') : excludedPath;
+        if (string.Equals(normalized, "/", StringComparison.Ordinal))
+            return path.StartsWith('/');
+
+        if (!path.StartsWith(normalized, StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        return path.Length == normalized.Length || path[normalized.Length] == '/';
     }
 
     private KyrolusCompressionAlgorithm? DetermineAlgorithm(HttpContext context)
@@ -79,38 +98,106 @@ public sealed class KyrolusResponseCompressionMiddleware(
         var acceptEncoding = context.Request.Headers.AcceptEncoding.ToString();
         if (string.IsNullOrWhiteSpace(acceptEncoding)) return null;
 
-        var trimmed = acceptEncoding.Trim();
-        if (string.Equals(trimmed, "identity", StringComparison.OrdinalIgnoreCase) ||
-            trimmed.Contains("*;q=0", StringComparison.OrdinalIgnoreCase))
-            return null;
+        var parsed = ParseAcceptEncoding(acceptEncoding);
+        if (parsed.Count == 0) return null;
 
-        // Priority order: PreferredAlgorithm (if matched in Accept-Encoding) -> Brotli > Zstd > Gzip > Deflate
-        if (IsEncodingSupported(acceptEncoding, _options.PreferredAlgorithm))
+        // Check explicit rejection for wildcard when no explicit positive match exists
+        var wildcardQuality = parsed.TryGetValue("*", out var wq) ? wq : (double?)null;
+
+        double GetQuality(string token)
+        {
+            if (parsed.TryGetValue(token, out var q))
+                return q;
+            return wildcardQuality ?? 0d;
+        }
+
+        // Priority order: PreferredAlgorithm (if accepted with q > 0) -> Brotli > Zstd > Gzip > Deflate
+        if (IsAlgorithmAccepted(_options.PreferredAlgorithm, GetQuality))
             return _options.PreferredAlgorithm;
 
-        if (acceptEncoding.Contains("br", StringComparison.OrdinalIgnoreCase))
-            return KyrolusCompressionAlgorithm.Brotli;
+        KyrolusCompressionAlgorithm[] priority =
+        [
+            KyrolusCompressionAlgorithm.Brotli,
+            KyrolusCompressionAlgorithm.Zstd,
+            KyrolusCompressionAlgorithm.Gzip,
+            KyrolusCompressionAlgorithm.Deflate
+        ];
 
-        if (acceptEncoding.Contains("zstd", StringComparison.OrdinalIgnoreCase))
-            return KyrolusCompressionAlgorithm.Zstd;
+        KyrolusCompressionAlgorithm? best = null;
+        var bestQuality = 0d;
 
-        if (acceptEncoding.Contains("gzip", StringComparison.OrdinalIgnoreCase))
-            return KyrolusCompressionAlgorithm.Gzip;
+        foreach (var candidate in priority)
+        {
+            var token = GetEncodingToken(candidate);
+            if (token is null) continue;
 
-        if (acceptEncoding.Contains("deflate", StringComparison.OrdinalIgnoreCase))
-            return KyrolusCompressionAlgorithm.Deflate;
+            var q = GetQuality(token);
+            if (q > bestQuality)
+            {
+                bestQuality = q;
+                best = candidate;
+            }
+        }
 
-        return null;
+        return best;
     }
 
-    private static bool IsEncodingSupported(string acceptEncoding, KyrolusCompressionAlgorithm algorithm) => algorithm switch
+    private static bool IsAlgorithmAccepted(KyrolusCompressionAlgorithm algorithm, Func<string, double> getQuality)
     {
-        KyrolusCompressionAlgorithm.Brotli => acceptEncoding.Contains("br", StringComparison.OrdinalIgnoreCase),
-        KyrolusCompressionAlgorithm.Zstd => acceptEncoding.Contains("zstd", StringComparison.OrdinalIgnoreCase),
-        KyrolusCompressionAlgorithm.Gzip => acceptEncoding.Contains("gzip", StringComparison.OrdinalIgnoreCase),
-        KyrolusCompressionAlgorithm.Deflate => acceptEncoding.Contains("deflate", StringComparison.OrdinalIgnoreCase),
-        _ => false
+        var token = GetEncodingToken(algorithm);
+        return token is not null && getQuality(token) > 0d;
+    }
+
+    private static string? GetEncodingToken(KyrolusCompressionAlgorithm algorithm) => algorithm switch
+    {
+        KyrolusCompressionAlgorithm.Brotli => "br",
+        KyrolusCompressionAlgorithm.Zstd => "zstd",
+        KyrolusCompressionAlgorithm.Gzip => "gzip",
+        KyrolusCompressionAlgorithm.Deflate => "deflate",
+        _ => null
     };
+
+    private static Dictionary<string, double> ParseAcceptEncoding(string headerValue)
+    {
+        var result = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var segment in headerValue.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            var parts = segment.Split(';', StringSplitOptions.TrimEntries);
+            var token = parts[0];
+            if (string.IsNullOrEmpty(token)) continue;
+
+            var quality = 1.0d;
+            var valid = true;
+
+            for (var i = 1; i < parts.Length; i++)
+            {
+                var param = parts[i];
+                if (param.StartsWith("q=", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!double.TryParse(
+                            param.AsSpan(2),
+                            System.Globalization.NumberStyles.AllowDecimalPoint,
+                            System.Globalization.CultureInfo.InvariantCulture,
+                            out var parsedQ) ||
+                        parsedQ < 0d || parsedQ > 1d || double.IsNaN(parsedQ))
+                    {
+                        valid = false;
+                        break;
+                    }
+
+                    quality = parsedQ;
+                }
+            }
+
+            if (valid)
+            {
+                result[token] = quality;
+            }
+        }
+
+        return result;
+    }
 
     private sealed class ResponseCompressionStreamWrapper(
         HttpContext context,
@@ -218,11 +305,40 @@ public sealed class KyrolusResponseCompressionMiddleware(
                 return;
             }
 
+            if (_context.Response.Headers.ContentEncoding.Count > 0)
+            {
+                _compressionEnabled = false;
+                return;
+            }
+
+            var cacheControl = _context.Response.Headers.CacheControl.ToString();
+            if (!string.IsNullOrEmpty(cacheControl) &&
+                cacheControl.Contains("no-transform", StringComparison.OrdinalIgnoreCase))
+            {
+                _compressionEnabled = false;
+                return;
+            }
+
             // Enable compression
             _compressionEnabled = true;
             _context.Response.Headers.ContentEncoding = GetEncodingHeaderValue(_compressor.Algorithm);
             _context.Response.Headers.Remove("Content-Length");
-            _context.Response.Headers.Append("Vary", "Accept-Encoding");
+
+            var hasVaryAcceptEncoding = false;
+            foreach (var vary in _context.Response.Headers.Vary)
+            {
+                if (vary is not null && vary.Split(',', StringSplitOptions.TrimEntries)
+                        .Any(v => string.Equals(v, "Accept-Encoding", StringComparison.OrdinalIgnoreCase)))
+                {
+                    hasVaryAcceptEncoding = true;
+                    break;
+                }
+            }
+
+            if (!hasVaryAcceptEncoding)
+            {
+                _context.Response.Headers.Append("Vary", "Accept-Encoding");
+            }
 
             _compressorStream = _compressor.CreateCompressionStream(_originalStream, _options.CompressionLevel, leaveOpen: true);
         }

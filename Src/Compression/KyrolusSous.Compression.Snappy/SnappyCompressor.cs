@@ -5,8 +5,10 @@ namespace KyrolusSous.Compression;
 /// <summary>
 /// Fast compressor utilizing Google's Snappy algorithm.
 /// </summary>
-public sealed class SnappyCompressor : IKyrolusCompressor
+public sealed class SnappyCompressor(int maxDecompressedBytes = KyrolusCompressionLimits.DefaultMaxDecompressedBytes) : IKyrolusCompressor
 {
+    private readonly int _maxDecompressedBytes = KyrolusCompressionLimits.ValidateMaxDecompressedBytes(maxDecompressedBytes);
+
     public static SnappyCompressor Instance { get; } = new();
 
     public KyrolusCompressionAlgorithm Algorithm => KyrolusCompressionAlgorithm.Snappy;
@@ -28,7 +30,21 @@ public sealed class SnappyCompressor : IKyrolusCompressor
             return [];
         }
 
-        return Snappy.DecompressToArray(compressedData);
+        var uncompressedLength = Snappy.GetUncompressedLength(compressedData);
+        if (uncompressedLength < 0 || uncompressedLength > _maxDecompressedBytes)
+        {
+            throw new InvalidDataException(
+                $"Snappy decompressed payload size ({uncompressedLength} bytes) exceeds the maximum allowed size of {_maxDecompressedBytes} bytes.");
+        }
+
+        if (uncompressedLength == 0)
+        {
+            return [];
+        }
+
+        var output = new byte[uncompressedLength];
+        var decoded = Snappy.Decompress(compressedData, output);
+        return decoded == output.Length ? output : output.AsSpan(0, decoded).ToArray();
     }
 
     public async Task CompressAsync(
@@ -54,7 +70,7 @@ public sealed class SnappyCompressor : IKyrolusCompressor
         ArgumentNullException.ThrowIfNull(destination);
 
         await using var snappyStream = new SnappyStream(source, CompressionMode.Decompress, leaveOpen: true);
-        await snappyStream.CopyToAsync(destination, cancellationToken).ConfigureAwait(false);
+        await KyrolusCompressionLimits.CopyToBoundedAsync(snappyStream, destination, _maxDecompressedBytes, cancellationToken).ConfigureAwait(false);
     }
 
     public Stream CreateCompressionStream(

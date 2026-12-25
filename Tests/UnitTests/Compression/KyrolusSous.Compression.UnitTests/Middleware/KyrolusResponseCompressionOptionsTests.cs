@@ -10,7 +10,7 @@ public class KyrolusResponseCompressionOptionsTests
         options.PreferredAlgorithm.ShouldBe(KyrolusCompressionAlgorithm.Brotli);
         options.CompressionLevel.ShouldBe(CompressionLevel.Fastest);
         options.MinSizeBytes.ShouldBe(1024);
-        options.EnableForHttps.ShouldBeTrue();
+        options.EnableForHttps.ShouldBeFalse();
 
         options.IncludedMimeTypes.ShouldContain("application/json");
         options.IncludedMimeTypes.ShouldContain("text/html");

@@ -7,8 +7,10 @@ namespace KyrolusSous.Compression;
 /// <summary>
 /// Ultra-fast compressor utilizing the LZ4 algorithm for high-throughput real-time systems.
 /// </summary>
-public sealed class Lz4Compressor : IKyrolusCompressor
+public sealed class Lz4Compressor(int maxDecompressedBytes = KyrolusCompressionLimits.DefaultMaxDecompressedBytes) : IKyrolusCompressor
 {
+    private readonly int _maxDecompressedBytes = KyrolusCompressionLimits.ValidateMaxDecompressedBytes(maxDecompressedBytes);
+
     public static Lz4Compressor Instance { get; } = new();
 
     public KyrolusCompressionAlgorithm Algorithm => KyrolusCompressionAlgorithm.Lz4;
@@ -50,6 +52,12 @@ public sealed class Lz4Compressor : IKyrolusCompressor
         if (originalLength < 0)
         {
             throw new InvalidOperationException("Invalid LZ4 compressed payload: negative length header.");
+        }
+
+        if (originalLength > _maxDecompressedBytes)
+        {
+            throw new InvalidDataException(
+                $"LZ4 decompressed payload size ({originalLength} bytes) exceeds the maximum allowed size of {_maxDecompressedBytes} bytes.");
         }
 
         if (originalLength == 0)
@@ -96,7 +104,7 @@ public sealed class Lz4Compressor : IKyrolusCompressor
         cancellationToken.ThrowIfCancellationRequested();
 
         await using var lz4Stream = LZ4Stream.Decode(source, leaveOpen: true);
-        await lz4Stream.CopyToAsync(destination, cancellationToken).ConfigureAwait(false);
+        await KyrolusCompressionLimits.CopyToBoundedAsync(lz4Stream, destination, _maxDecompressedBytes, cancellationToken).ConfigureAwait(false);
     }
 
     public Stream CreateCompressionStream(

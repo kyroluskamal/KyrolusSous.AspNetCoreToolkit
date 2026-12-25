@@ -5,8 +5,10 @@ namespace KyrolusSous.Compression;
 /// <summary>
 /// Lightweight compressor utilizing raw Deflate algorithm.
 /// </summary>
-public sealed class DeflateCompressor : IKyrolusCompressor
+public sealed class DeflateCompressor(int maxDecompressedBytes = KyrolusCompressionLimits.DefaultMaxDecompressedBytes) : IKyrolusCompressor
 {
+    private readonly int _maxDecompressedBytes = KyrolusCompressionLimits.ValidateMaxDecompressedBytes(maxDecompressedBytes);
+
     public static DeflateCompressor Instance { get; } = new();
 
     public KyrolusCompressionAlgorithm Algorithm => KyrolusCompressionAlgorithm.Deflate;
@@ -40,13 +42,11 @@ public sealed class DeflateCompressor : IKyrolusCompressor
             compressedData.CopyTo(rented);
             using var memoryStream = new ReadOnlyMemoryStream(rented.AsMemory(0, compressedData.Length));
             using var deflateStream = new DeflateStream(memoryStream, CompressionMode.Decompress);
-            using var outputStream = new MemoryStream();
-            deflateStream.CopyTo(outputStream);
-            return outputStream.ToArray();
+            return KyrolusCompressionLimits.ReadAllBytesBounded(deflateStream, _maxDecompressedBytes);
         }
         finally
         {
-            ArrayPool<byte>.Shared.Return(rented);
+            ArrayPool<byte>.Shared.Return(rented, clearArray: true);
         }
     }
 
@@ -73,7 +73,7 @@ public sealed class DeflateCompressor : IKyrolusCompressor
         ArgumentNullException.ThrowIfNull(destination);
 
         await using var deflateStream = new DeflateStream(source, CompressionMode.Decompress, leaveOpen: true);
-        await deflateStream.CopyToAsync(destination, cancellationToken).ConfigureAwait(false);
+        await KyrolusCompressionLimits.CopyToBoundedAsync(deflateStream, destination, _maxDecompressedBytes, cancellationToken).ConfigureAwait(false);
     }
 
     public Stream CreateCompressionStream(
