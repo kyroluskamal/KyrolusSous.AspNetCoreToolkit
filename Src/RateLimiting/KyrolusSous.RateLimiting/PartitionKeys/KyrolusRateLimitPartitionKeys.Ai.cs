@@ -225,6 +225,7 @@ public static partial class KyrolusRateLimitPartitionKeys
     /// Throttles expensive reasoning workloads (e.g. OpenAI o1/o3, DeepSeek-R1, Claude Thinking) that consume substantial inference computation.
     /// </summary>
     /// <param name="context">The active HTTP context.</param>
+    /// <param name="isTrustedProxy">Optional predicate validating whether the immediate connecting remote IP is an authorized reverse proxy.</param>
     /// <returns>The reasoning effort partition key.</returns>
     public static string GetAiReasoningEffortKey(HttpContext context, Func<IPAddress, bool>? isTrustedProxy = null)
     {

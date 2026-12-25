@@ -304,6 +304,7 @@ public static partial class KyrolusRateLimitPartitionKeys
     /// <param name="context">The active HTTP context.</param>
     /// <param name="moderateThreshold">Upper stream count threshold for low concurrency. Must be &gt; 0. Default is 10.</param>
     /// <param name="saturatedThreshold">Stream count threshold above which concurrency is saturated. Must be &gt; <paramref name="moderateThreshold"/>. Default is 50.</param>
+    /// <param name="isTrustedProxy">Optional predicate validating whether the immediate connecting remote IP is an authorized reverse proxy.</param>
     /// <returns>The stream concurrency bucket partition key.</returns>
     public static string GetConcurrentStreamBucketKey(
         HttpContext context,

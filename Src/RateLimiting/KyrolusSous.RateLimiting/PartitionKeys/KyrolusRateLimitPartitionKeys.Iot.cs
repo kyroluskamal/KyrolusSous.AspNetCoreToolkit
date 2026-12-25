@@ -20,6 +20,7 @@ public static partial class KyrolusRateLimitPartitionKeys
     /// </summary>
     /// <param name="context">The active HTTP context.</param>
     /// <param name="firmwareHeaderCandidates">Optional prioritized list of header names.</param>
+    /// <param name="isTrustedProxy">Optional predicate validating whether the immediate connecting remote IP is an authorized reverse proxy.</param>
     /// <returns>The firmware rollout partition key formatted as <c>"fw_{version}"</c>, or <c>"fw_unspecified"</c>.</returns>
     public static string GetFirmwareRolloutGroupKey(
         HttpContext context,
@@ -74,6 +75,7 @@ public static partial class KyrolusRateLimitPartitionKeys
     /// </summary>
     /// <param name="context">The active HTTP context.</param>
     /// <param name="fleetHeaderCandidates">Optional prioritized list of header names.</param>
+    /// <param name="isTrustedProxy">Optional predicate validating whether the immediate connecting remote IP is an authorized reverse proxy.</param>
     /// <returns>The hardware fleet category partition key formatted as <c>"fleet_{model}"</c>, or <c>"fleet_unknown"</c>.</returns>
     public static string GetHardwareFleetCategoryKey(
         HttpContext context,

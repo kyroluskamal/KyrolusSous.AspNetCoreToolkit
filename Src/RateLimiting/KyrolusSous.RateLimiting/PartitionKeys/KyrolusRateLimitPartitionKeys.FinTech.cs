@@ -82,6 +82,7 @@ public static partial class KyrolusRateLimitPartitionKeys
     /// <param name="micropaymentThreshold">Threshold up to which a transaction is categorized as a micropayment. Defaults to 5.</param>
     /// <param name="highValueThreshold">Threshold above which a transaction is categorized as high value. Defaults to 10,000.</param>
     /// <param name="amountHeaderCandidates">Optional prioritized list of header names.</param>
+    /// <param name="isTrustedProxy">Optional predicate validating whether the immediate connecting remote IP is an authorized reverse proxy.</param>
     /// <returns>The transaction amount tier key.</returns>
     public static string GetTransactionAmountTierKey(
         HttpContext context,
@@ -150,6 +151,7 @@ public static partial class KyrolusRateLimitPartitionKeys
     /// </summary>
     /// <param name="context">The active HTTP context.</param>
     /// <param name="cardHeaderCandidates">Optional prioritized list of header names.</param>
+    /// <param name="isTrustedProxy">Optional predicate validating whether the immediate connecting remote IP is an authorized reverse proxy.</param>
     /// <returns>The card network partition key formatted as <c>"card_{brand}"</c>, or <c>"card_unknown"</c>.</returns>
     public static string GetCardNetworkKey(
         HttpContext context,

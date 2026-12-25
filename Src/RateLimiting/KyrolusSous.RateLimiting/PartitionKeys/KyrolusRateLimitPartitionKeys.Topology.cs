@@ -21,6 +21,7 @@ public static partial class KyrolusRateLimitPartitionKeys
     /// </summary>
     /// <param name="context">The active HTTP context.</param>
     /// <param name="intentHeaderCandidates">Optional prioritized list of header names.</param>
+    /// <param name="isTrustedProxy">Optional predicate validating whether the immediate connecting remote IP is an authorized reverse proxy.</param>
     /// <returns>The database targeting intent partition key (<c>"db_primary"</c> or <c>"db_replica"</c>).</returns>
     public static string GetDatabaseReplicaIntentKey(
         HttpContext context,
@@ -78,6 +79,7 @@ public static partial class KyrolusRateLimitPartitionKeys
     /// </summary>
     /// <param name="context">The active HTTP context.</param>
     /// <param name="residencyHeaderCandidates">Optional prioritized list of header names.</param>
+    /// <param name="isTrustedProxy">Optional predicate validating whether the immediate connecting remote IP is an authorized reverse proxy.</param>
     /// <returns>The data residency partition key formatted as <c>"residency_{zone}"</c>, or <c>"residency_global"</c>.</returns>
     public static string GetDataResidencyKey(
         HttpContext context,

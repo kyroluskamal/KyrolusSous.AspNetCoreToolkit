@@ -23,6 +23,7 @@ public static partial class KyrolusRateLimitPartitionKeys
     /// </summary>
     /// <param name="context">The active HTTP context.</param>
     /// <param name="assuranceHeaderCandidates">Optional prioritized list of header names.</param>
+    /// <param name="isTrustedProxy">Optional predicate validating whether the immediate connecting remote IP is an authorized reverse proxy.</param>
     /// <returns>The authentication assurance level partition key.</returns>
     public static string GetAuthAssuranceLevelKey(
         HttpContext context,
@@ -103,6 +104,7 @@ public static partial class KyrolusRateLimitPartitionKeys
     /// </summary>
     /// <param name="context">The active HTTP context.</param>
     /// <param name="complianceHeaderCandidates">Optional prioritized list of header names.</param>
+    /// <param name="isTrustedProxy">Optional predicate validating whether the immediate connecting remote IP is an authorized reverse proxy.</param>
     /// <returns>The device compliance partition key.</returns>
     public static string GetDeviceComplianceStateKey(
         HttpContext context,
@@ -159,6 +161,7 @@ public static partial class KyrolusRateLimitPartitionKeys
     /// <param name="highRiskThreshold">Score above which a user is classified as high risk. Defaults to 70.</param>
     /// <param name="mediumRiskThreshold">Score above which a user is classified as medium risk. Defaults to 30.</param>
     /// <param name="riskHeaderCandidates">Optional prioritized list of header names.</param>
+    /// <param name="isTrustedProxy">Optional predicate validating whether the immediate connecting remote IP is an authorized reverse proxy.</param>
     /// <returns>The identity risk partition key.</returns>
     public static string GetIdentityRiskScoreKey(
         HttpContext context,

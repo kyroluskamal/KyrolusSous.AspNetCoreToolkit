@@ -100,12 +100,6 @@ public static partial class KyrolusRateLimitPartitionKeys
         return $"{mediaKey}:{clientKey}";
     }
 
-    /// <summary>
-    /// Resolves a partition key based on HTTP payload compression encoding (<c>"encoding_gzip"</c>, <c>"encoding_brotli"</c>, <c>"encoding_deflate"</c>, <c>"encoding_zstd"</c>, <c>"encoding_identity"</c>).
-    /// Defends against Decompression Bomb / Zip Bomb attacks where compressed payloads expand exponentially in memory causing Out-Of-Memory (OOM) failures.
-    /// </summary>
-    /// <param name="context">The active HTTP context.</param>
-    /// <returns>The compression encoding category key.</returns>
     private static HashSet<string> ParseAcceptedEncodings(string headerValue)
     {
         var accepted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -140,6 +134,12 @@ public static partial class KyrolusRateLimitPartitionKeys
         return accepted;
     }
 
+    /// <summary>
+    /// Resolves a partition key based on HTTP payload compression encoding (<c>"encoding_gzip"</c>, <c>"encoding_brotli"</c>, <c>"encoding_deflate"</c>, <c>"encoding_zstd"</c>, <c>"encoding_identity"</c>).
+    /// Defends against Decompression Bomb / Zip Bomb attacks where compressed payloads expand exponentially in memory causing Out-Of-Memory (OOM) failures.
+    /// </summary>
+    /// <param name="context">The active HTTP context.</param>
+    /// <returns>The compression encoding category key.</returns>
     public static string GetCompressionEncodingKey(HttpContext context)
     {
         ArgumentNullException.ThrowIfNull(context);

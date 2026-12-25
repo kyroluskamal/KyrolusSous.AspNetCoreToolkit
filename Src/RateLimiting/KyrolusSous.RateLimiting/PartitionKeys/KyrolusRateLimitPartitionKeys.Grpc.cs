@@ -62,6 +62,7 @@ public static partial class KyrolusRateLimitPartitionKeys
     /// Protects gateway HTTP/2 streams and socket threadpools from long-lived bidirectional streaming RPC starvation.
     /// </summary>
     /// <param name="context">The active HTTP context.</param>
+    /// <param name="isTrustedProxy">Optional predicate validating whether the immediate connecting remote IP is an authorized reverse proxy.</param>
     /// <returns>The gRPC call pattern partition key.</returns>
     public static string GetGrpcCallTypeKey(HttpContext context, Func<IPAddress, bool>? isTrustedProxy = null)
     {

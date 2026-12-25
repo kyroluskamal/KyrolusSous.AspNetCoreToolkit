@@ -62,6 +62,7 @@ public static partial class KyrolusRateLimitPartitionKeys
     /// <param name="context">The active HTTP context.</param>
     /// <param name="countryHeaderCandidates">Optional prioritized list of header names to search for country code. If null, defaults to standard CDN headers.</param>
     /// <param name="fallbackCountry">The fallback country code to use when no header matches. Defaults to <c>"unknown"</c>.</param>
+    /// <param name="isTrustedProxy">Optional predicate validating whether the immediate connecting remote IP is an authorized reverse proxy.</param>
     /// <returns>The country partition key formatted as <c>"country_{code}"</c> in uppercase.</returns>
     public static string GetGeoCountryKey(
         HttpContext context,
@@ -912,6 +913,7 @@ public static partial class KyrolusRateLimitPartitionKeys
     /// Automatically chokes high-threat IPs while preserving unhindered bandwidth for clean enterprise traffic.
     /// </summary>
     /// <param name="context">The active HTTP context.</param>
+    /// <param name="isTrustedProxy">Optional predicate validating whether the immediate connecting remote IP is an authorized reverse proxy.</param>
     /// <returns>The IP threat reputation partition key.</returns>
     public static string GetIpReputationScoreKey(HttpContext context, Func<IPAddress, bool>? isTrustedProxy = null)
     {

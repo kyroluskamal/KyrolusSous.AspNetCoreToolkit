@@ -99,6 +99,7 @@ public static partial class KyrolusRateLimitPartitionKeys
     /// <param name="costHeaderCandidates">Optional prioritized list of header names to search for cost/complexity.</param>
     /// <param name="heavyThreshold">Threshold above which a request is marked as heavy. Defaults to 100.</param>
     /// <param name="mediumThreshold">Threshold above which a request is marked as medium. Defaults to 20.</param>
+    /// <param name="isTrustedProxy">Optional predicate validating whether the immediate connecting remote IP is an authorized reverse proxy.</param>
     /// <returns>The cost category partition key.</returns>
     public static string GetRequestCostKey(
         HttpContext context,
@@ -786,6 +787,7 @@ public static partial class KyrolusRateLimitPartitionKeys
     /// Enables geo-fenced failover and localized rate limiting partitions across multi-region deployments.
     /// </summary>
     /// <param name="context">The active HTTP context.</param>
+    /// <param name="isTrustedProxy">Optional predicate validating whether the immediate connecting remote IP is an authorized reverse proxy.</param>
     /// <returns>The region partition key formatted as <c>"region_{region}"</c>, or <c>"region_default"</c>.</returns>
     public static string GetOriginRegionKey(HttpContext context, Func<IPAddress, bool>? isTrustedProxy = null)
     {

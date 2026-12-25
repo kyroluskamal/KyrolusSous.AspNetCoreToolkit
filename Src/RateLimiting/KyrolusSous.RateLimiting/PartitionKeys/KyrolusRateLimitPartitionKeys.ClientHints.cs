@@ -5,12 +5,6 @@ namespace KyrolusSous.RateLimiting;
 /// </summary>
 public static partial class KyrolusRateLimitPartitionKeys
 {
-    /// <summary>
-    /// Resolves a partition key based on the client application platform or operating system (<c>"platform_ios"</c>, <c>"platform_android"</c>, <c>"platform_web"</c>, <c>"platform_unknown"</c>).
-    /// Facilitates platform-tuned rate limiting policies accommodating intermittent mobile synchronization bursts.
-    /// </summary>
-    /// <param name="context">The active HTTP context.</param>
-    /// <returns>The device platform partition key.</returns>
     private static readonly HashSet<string> AllowedPlatforms = new(StringComparer.OrdinalIgnoreCase)
     {
         "ios", "android", "windows", "macos", "linux", "web", "chromeos", "chrome os", "ipados"
@@ -35,6 +29,12 @@ public static partial class KyrolusRateLimitPartitionKeys
         return "platform_unknown";
     }
 
+    /// <summary>
+    /// Resolves a partition key based on the client application platform or operating system (<c>"platform_ios"</c>, <c>"platform_android"</c>, <c>"platform_web"</c>, <c>"platform_unknown"</c>).
+    /// Facilitates platform-tuned rate limiting policies accommodating intermittent mobile synchronization bursts.
+    /// </summary>
+    /// <param name="context">The active HTTP context.</param>
+    /// <returns>The device platform partition key.</returns>
     public static string GetDevicePlatformKey(HttpContext context)
     {
         ArgumentNullException.ThrowIfNull(context);

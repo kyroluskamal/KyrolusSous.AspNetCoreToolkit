@@ -300,6 +300,7 @@ public static partial class KyrolusRateLimitPartitionKeys
     /// <param name="context">The active HTTP context.</param>
     /// <param name="tierHeaderCandidates">Optional prioritized list of header names to search for subscription tier.</param>
     /// <param name="fallbackTier">The fallback tier when no header matches. Defaults to <c>"community"</c>.</param>
+    /// <param name="isTrustedProxy">Optional predicate validating whether the immediate connecting remote IP is an authorized reverse proxy.</param>
     /// <returns>The subscription tier partition key formatted as <c>"tier_{name}"</c>.</returns>
     public static string GetSubscriptionTierKey(
         HttpContext context,
