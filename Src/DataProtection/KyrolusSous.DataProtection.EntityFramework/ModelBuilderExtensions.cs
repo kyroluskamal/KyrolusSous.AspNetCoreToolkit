@@ -32,21 +32,24 @@ public static class ModelBuilderExtensions
 
             foreach (var property in entityType.GetProperties())
             {
-                if (property.ClrType != typeof(string)) continue;
-
                 var propertyInfo = property.PropertyInfo;
                 if (propertyInfo is null) continue;
 
                 var encryptedAttr = propertyInfo.GetCustomAttribute<KyrolusEncryptedAttribute>();
-                if (encryptedAttr is not null)
-                {
-                    var purpose = !string.IsNullOrWhiteSpace(encryptedAttr.Purpose)
-                        ? encryptedAttr.Purpose
-                        : $"{defaultPurpose}.{clrType.Name}.{propertyInfo.Name}";
+                if (encryptedAttr is null) continue;
 
-                    var protector = provider.CreateProtector(purpose);
-                    property.SetValueConverter(new KyrolusEncryptedValueConverter(protector));
+                if (property.ClrType != typeof(string))
+                {
+                    throw new NotSupportedException(
+                        $"[KyrolusEncrypted] is only supported on string properties ({clrType.FullName ?? clrType.Name}.{propertyInfo.Name} is {property.ClrType.Name}).");
                 }
+
+                var purpose = !string.IsNullOrWhiteSpace(encryptedAttr.Purpose)
+                    ? encryptedAttr.Purpose
+                    : $"{defaultPurpose}.{clrType.FullName ?? clrType.Name}.{propertyInfo.Name}";
+
+                var protector = provider.CreateProtector(purpose);
+                property.SetValueConverter(new KyrolusEncryptedValueConverter(protector));
             }
         }
 

@@ -12,6 +12,9 @@ namespace KyrolusSous.DataProtection.Runtime;
 public static class KyrolusDataProtectionExtensions
 {
     private const char ExpirySeparator = '\0';
+    private const string TimeLimitedPurpose = "Kyrolus.TimeLimited.v1";
+    private const string ObjectPurpose = "Kyrolus.Object.v1";
+    private const string ObjectWithExpiryPurpose = "Kyrolus.ObjectWithExpiry.v1";
 
     #region String & Byte Unprotection
 
@@ -99,7 +102,7 @@ public static class KyrolusDataProtectionExtensions
 
         var expiryUnixMs = expiration.ToUnixTimeMilliseconds();
         var combinedPayload = $"{expiryUnixMs}{ExpirySeparator}{plaintext}";
-        return protector.Protect(combinedPayload);
+        return protector.CreateProtector(TimeLimitedPurpose).Protect(combinedPayload);
     }
 
     /// <summary>
@@ -113,7 +116,7 @@ public static class KyrolusDataProtectionExtensions
         ArgumentNullException.ThrowIfNull(protector);
         ArgumentException.ThrowIfNullOrWhiteSpace(protectedData);
 
-        var combinedPayload = protector.Unprotect(protectedData);
+        var combinedPayload = protector.CreateProtector(TimeLimitedPurpose).Unprotect(protectedData);
         var separatorIndex = combinedPayload.IndexOf(ExpirySeparator);
 
         if (separatorIndex <= 0)
@@ -312,7 +315,7 @@ public static class KyrolusDataProtectionExtensions
         ArgumentNullException.ThrowIfNull(value);
 
         var json = JsonSerializer.Serialize(value, serializerOptions);
-        return protector.Protect(json);
+        return CreateObjectProtector<T>(protector, ObjectPurpose).Protect(json);
     }
 
     /// <summary>
@@ -326,7 +329,7 @@ public static class KyrolusDataProtectionExtensions
         ArgumentNullException.ThrowIfNull(protector);
         ArgumentException.ThrowIfNullOrWhiteSpace(protectedData);
 
-        var json = protector.Unprotect(protectedData);
+        var json = CreateObjectProtector<T>(protector, ObjectPurpose).Unprotect(protectedData);
         var result = JsonSerializer.Deserialize<T>(json, serializerOptions);
         if (result is null)
         {
@@ -378,7 +381,7 @@ public static class KyrolusDataProtectionExtensions
         ArgumentNullException.ThrowIfNull(value);
 
         var json = JsonSerializer.Serialize(value, serializerOptions);
-        return protector.ProtectWithExpiry(json, lifetime);
+        return CreateObjectProtector<T>(protector, ObjectWithExpiryPurpose).ProtectWithExpiry(json, lifetime);
     }
 
     /// <summary>
@@ -394,7 +397,7 @@ public static class KyrolusDataProtectionExtensions
         ArgumentNullException.ThrowIfNull(value);
 
         var json = JsonSerializer.Serialize(value, serializerOptions);
-        return protector.ProtectWithExpiry(json, expiration);
+        return CreateObjectProtector<T>(protector, ObjectWithExpiryPurpose).ProtectWithExpiry(json, expiration);
     }
 
     /// <summary>
@@ -408,7 +411,7 @@ public static class KyrolusDataProtectionExtensions
         ArgumentNullException.ThrowIfNull(protector);
         ArgumentException.ThrowIfNullOrWhiteSpace(protectedData);
 
-        var json = protector.UnprotectWithExpiry(protectedData);
+        var json = CreateObjectProtector<T>(protector, ObjectWithExpiryPurpose).UnprotectWithExpiry(protectedData);
         var result = JsonSerializer.Deserialize<T>(json, serializerOptions);
         if (result is null)
         {
@@ -503,11 +506,10 @@ public static class KyrolusDataProtectionExtensions
             basePurpose = "AnonymousType";
         }
 
-        var fullPurpose = string.IsNullOrWhiteSpace(subPurpose)
-            ? basePurpose
-            : $"{basePurpose}.{subPurpose.Trim()}";
-
-        return factory.CreateProtector(fullPurpose);
+        var baseProtector = factory.CreateProtector(basePurpose);
+        return string.IsNullOrWhiteSpace(subPurpose)
+            ? baseProtector
+            : baseProtector.CreateProtector(subPurpose.Trim());
     }
 
     /// <summary>
@@ -528,6 +530,17 @@ public static class KyrolusDataProtectionExtensions
     #endregion
 
     #region Private Base64Url Helpers
+
+    private static IDataProtector CreateObjectProtector<T>(IDataProtector protector, string formatPurpose)
+    {
+        var typePurpose = typeof(T).FullName ?? typeof(T).Name;
+        if (string.IsNullOrWhiteSpace(typePurpose))
+        {
+            typePurpose = "AnonymousType";
+        }
+
+        return protector.CreateProtector(formatPurpose).CreateProtector(typePurpose);
+    }
 
     private static string Base64ToBase64Url(string base64)
     {

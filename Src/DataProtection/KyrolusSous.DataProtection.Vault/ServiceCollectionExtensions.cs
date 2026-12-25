@@ -2,6 +2,7 @@ using KyrolusSous.DataProtection.Abstractions;
 using Microsoft.AspNetCore.DataProtection.KeyManagement;
 using Microsoft.AspNetCore.DataProtection.XmlEncryption;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace KyrolusSous.DataProtection.Vault;
 
@@ -21,10 +22,18 @@ public static class ServiceCollectionExtensions
         var options = new KyrolusVaultOptions();
         configure(options);
 
-        var client = httpClient ?? new HttpClient { Timeout = options.Timeout };
+        var client = httpClient ?? new HttpClient(new SocketsHttpHandler
+        {
+            AllowAutoRedirect = false
+        })
+        {
+            Timeout = options.Timeout
+        };
         var encryptor = new KyrolusVaultXmlEncryptor(client, options);
 
-        builder.Services.AddSingleton<IXmlEncryptor>(encryptor);
+        builder.Services.Replace(ServiceDescriptor.Singleton(options));
+        builder.Services.Replace(ServiceDescriptor.Singleton(client));
+        builder.Services.Replace(ServiceDescriptor.Singleton<IXmlEncryptor>(encryptor));
         builder.Services.Configure<KeyManagementOptions>(opt => opt.XmlEncryptor = encryptor);
 
         return builder;

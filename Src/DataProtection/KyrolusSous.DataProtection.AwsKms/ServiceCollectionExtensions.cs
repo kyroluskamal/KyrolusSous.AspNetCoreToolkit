@@ -24,17 +24,19 @@ public static class ServiceCollectionExtensions
             throw new ArgumentException("KeyId is required.", nameof(keyId));
         }
 
-        builder.Services.TryAddSingleton(kmsClient);
         var options = new KyrolusAwsKmsOptions
         {
             KeyId = keyId,
-            EncryptionContext = encryptionContext
+            EncryptionContext = encryptionContext is null
+                ? null
+                : new Dictionary<string, string>(encryptionContext, StringComparer.Ordinal)
         };
 
-        builder.Services.TryAddSingleton(options);
+        builder.Services.Replace(ServiceDescriptor.Singleton(kmsClient));
+        builder.Services.Replace(ServiceDescriptor.Singleton(options));
 
         var encryptor = new KyrolusAwsKmsXmlEncryptor(kmsClient, options);
-        builder.Services.AddSingleton<IXmlEncryptor>(encryptor);
+        builder.Services.Replace(ServiceDescriptor.Singleton<IXmlEncryptor>(encryptor));
         builder.Services.Configure<KeyManagementOptions>(opt => opt.XmlEncryptor = encryptor);
 
         return builder;
@@ -51,7 +53,21 @@ public static class ServiceCollectionExtensions
             throw new ArgumentException("KeyId is required.", nameof(keyId));
         }
 
-        var kmsClient = new AmazonKeyManagementServiceClient();
-        return builder.AddKyrolusDataProtectionAwsKms(kmsClient, keyId, encryptionContext);
+        var options = new KyrolusAwsKmsOptions
+        {
+            KeyId = keyId,
+            EncryptionContext = encryptionContext is null
+                ? null
+                : new Dictionary<string, string>(encryptionContext, StringComparer.Ordinal)
+        };
+
+        builder.Services.Replace(ServiceDescriptor.Singleton<IAmazonKeyManagementService>(_ => new AmazonKeyManagementServiceClient()));
+        builder.Services.Replace(ServiceDescriptor.Singleton(options));
+        builder.Services.Replace(ServiceDescriptor.Singleton<IXmlEncryptor>(sp =>
+            new KyrolusAwsKmsXmlEncryptor(sp.GetRequiredService<IAmazonKeyManagementService>(), options)));
+        builder.Services.AddOptions<KeyManagementOptions>()
+            .Configure<IXmlEncryptor>((opt, encryptor) => opt.XmlEncryptor = encryptor);
+
+        return builder;
     }
 }

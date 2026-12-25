@@ -21,49 +21,64 @@ public sealed class KyrolusEncryptedFileKeyEscrowSink(
 
     public void Store(Guid keyId, XElement element)
     {
-        Directory.CreateDirectory(directoryPath);
-
         var filePath = Path.Combine(directoryPath, $"{keyId}.xml");
         var xml = element.ToString(SaveOptions.DisableFormatting);
         var payload = options.Enabled
-            ? EncryptPayload(xml)
+            ? EncryptPayload(keyId, xml)
             : xml;
 
-        File.WriteAllText(filePath, payload);
+        KyrolusDataProtectionKeyBackupService.WritePrivateTextFileAtomic(directoryPath, filePath, payload);
     }
 
-    private string EncryptPayload(string xml)
+    private string EncryptPayload(Guid keyId, string xml)
     {
-        var key = ResolveKey();
-        var plaintext = Encoding.UTF8.GetBytes(xml);
-        var nonce = RandomNumberGenerator.GetBytes(NonceSize);
-        var tag = new byte[TagSize];
-        var cipher = new byte[plaintext.Length];
+        var (key, shouldZeroKey) = ResolveKey();
+        byte[]? plaintext = null;
+        try
+        {
+            plaintext = Encoding.UTF8.GetBytes(xml);
+            var nonce = RandomNumberGenerator.GetBytes(NonceSize);
+            var tag = new byte[TagSize];
+            var cipher = new byte[plaintext.Length];
+            var aad = Encoding.UTF8.GetBytes($"kyrolus-escrow-v1|{options.PayloadPrefix}|{keyId:D}");
 
-        using var aes = new AesGcm(key, TagSize);
-        aes.Encrypt(nonce, plaintext, cipher, tag);
+            using var aes = new AesGcm(key, TagSize);
+            aes.Encrypt(nonce, plaintext, cipher, tag, aad);
 
-        var combined = new byte[nonce.Length + tag.Length + cipher.Length];
-        Buffer.BlockCopy(nonce, 0, combined, 0, nonce.Length);
-        Buffer.BlockCopy(tag, 0, combined, nonce.Length, tag.Length);
-        Buffer.BlockCopy(cipher, 0, combined, nonce.Length + tag.Length, cipher.Length);
+            var combined = new byte[nonce.Length + tag.Length + cipher.Length];
+            Buffer.BlockCopy(nonce, 0, combined, 0, nonce.Length);
+            Buffer.BlockCopy(tag, 0, combined, nonce.Length, tag.Length);
+            Buffer.BlockCopy(cipher, 0, combined, nonce.Length + tag.Length, cipher.Length);
 
-        return options.PayloadPrefix + Convert.ToBase64String(combined);
+            return options.PayloadPrefix + Convert.ToBase64String(combined);
+        }
+        finally
+        {
+            if (plaintext is not null)
+            {
+                CryptographicOperations.ZeroMemory(plaintext);
+            }
+
+            if (shouldZeroKey)
+            {
+                CryptographicOperations.ZeroMemory(key);
+            }
+        }
     }
 
-    private byte[] ResolveKey()
+    private (byte[] Key, bool ShouldZero) ResolveKey()
     {
         if (options.EncryptionKey is { Length: > 0 })
         {
             ValidateKey(options.EncryptionKey);
-            return options.EncryptionKey;
+            return (options.EncryptionKey, false);
         }
 
         if (!string.IsNullOrWhiteSpace(options.EncryptionKeyBase64))
         {
             var key = Convert.FromBase64String(options.EncryptionKeyBase64);
             ValidateKey(key);
-            return key;
+            return (key, true);
         }
 
         throw new InvalidOperationException(

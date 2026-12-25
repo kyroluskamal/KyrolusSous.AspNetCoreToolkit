@@ -242,7 +242,7 @@ public class DataProtectionTests
         {
             var services = new ServiceCollection();
             services.AddLogging();
-            services.AddKyrolusDataProtection()
+            services.AddKyrolusDataProtection(o => o.ApplicationName = "Kyrolus.UnitTests")
                 .AddKyrolusDataProtectionFileSystem(tempDir);
 
             var sp = services.BuildServiceProvider();
@@ -284,7 +284,7 @@ public class DataProtectionTests
         {
             var services = new ServiceCollection();
             services.AddLogging();
-            services.AddKyrolusDataProtection()
+            services.AddKyrolusDataProtection(o => o.ApplicationName = "Kyrolus.UnitTests")
                 .AddKyrolusDataProtectionFileSystem(tempDir);
 
             var sp = services.BuildServiceProvider();
@@ -359,7 +359,7 @@ public class DataProtectionTests
         {
             var services = new ServiceCollection();
             services.AddLogging();
-            services.AddKyrolusDataProtection()
+            services.AddKyrolusDataProtection(o => o.ApplicationName = "Kyrolus.UnitTests")
                 .AddKyrolusDataProtectionFileSystem(tempDir);
 
             var sp = services.BuildServiceProvider();

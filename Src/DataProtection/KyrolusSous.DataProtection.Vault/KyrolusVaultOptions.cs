@@ -16,9 +16,9 @@ public sealed class KyrolusVaultOptions
     public string Token { get; set; } = string.Empty;
 
     /// <summary>
-    /// Gets or sets the transit key name in Vault. Default is "dataprotection".
+    /// Gets or sets the transit key name in Vault. Required and must be unique per application.
     /// </summary>
-    public string KeyName { get; set; } = "dataprotection";
+    public string KeyName { get; set; } = string.Empty;
 
     /// <summary>
     /// Gets or sets the mount path of the Transit secrets engine in Vault. Default is "transit".

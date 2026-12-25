@@ -30,6 +30,10 @@ internal sealed class KyrolusGcpKmsXmlEncryptor : IXmlEncryptor
         {
             throw new ArgumentException("CryptoKey name is required.", nameof(options));
         }
+        if (string.IsNullOrWhiteSpace(this.options.CryptoKeyName))
+        {
+            throw new ArgumentException("CryptoKey name is required.", nameof(options));
+        }
     }
 
     public EncryptedXmlInfo Encrypt(XElement plaintextElement)
@@ -38,29 +42,34 @@ internal sealed class KyrolusGcpKmsXmlEncryptor : IXmlEncryptor
 
         var plaintextBytes = Encoding.UTF8.GetBytes(plaintextElement.ToString(SaveOptions.DisableFormatting));
         var dataKeyPlain = new byte[32];
-        RandomNumberGenerator.Fill(dataKeyPlain);
-
-        var encryptResponse = kmsClient.Encrypt(new EncryptRequest
-        {
-            Name = options.CryptoKeyName,
-            Plaintext = ByteString.CopyFrom(dataKeyPlain)
-        });
-
-        var encryptedKey = encryptResponse.Ciphertext.ToByteArray();
-
+        byte[] encryptedKey;
         var nonce = new byte[12];
-        RandomNumberGenerator.Fill(nonce);
-
         var tag = new byte[TagSize];
         var ciphertext = new byte[plaintextBytes.Length];
 
         try
         {
+            RandomNumberGenerator.Fill(dataKeyPlain);
+            var kmsAad = BuildKmsAad(options.CryptoKeyName);
+
+            var encryptResponse = kmsClient.Encrypt(new EncryptRequest
+            {
+                Name = options.CryptoKeyName,
+                Plaintext = ByteString.CopyFrom(dataKeyPlain),
+                AdditionalAuthenticatedData = ByteString.CopyFrom(kmsAad)
+            });
+
+            encryptedKey = encryptResponse.Ciphertext.ToByteArray();
+
+            RandomNumberGenerator.Fill(nonce);
+            var gcmAad = BuildGcmAad(options.CryptoKeyName, encryptedKey);
+
             using var aes = new AesGcm(dataKeyPlain, TagSize);
-            aes.Encrypt(nonce, plaintextBytes, ciphertext, tag);
+            aes.Encrypt(nonce, plaintextBytes, ciphertext, tag, gcmAad);
         }
         finally
         {
+            CryptographicOperations.ZeroMemory(plaintextBytes);
             CryptographicOperations.ZeroMemory(dataKeyPlain);
         }
 
@@ -75,6 +84,16 @@ internal sealed class KyrolusGcpKmsXmlEncryptor : IXmlEncryptor
             new XElement(CiphertextElement, Convert.ToBase64String(ciphertext)));
 
         return new EncryptedXmlInfo(encryptedElement, typeof(KyrolusGcpKmsXmlDecryptor));
+    }
+
+    internal static byte[] BuildKmsAad(string cryptoKeyName)
+    {
+        return Encoding.UTF8.GetBytes($"kyrolus-gcpkms-v1|{cryptoKeyName}");
+    }
+
+    internal static byte[] BuildGcmAad(string cryptoKeyName, byte[] encryptedKey)
+    {
+        return Encoding.UTF8.GetBytes($"kyrolus-gcpkms-v1|{cryptoKeyName}|{Convert.ToBase64String(encryptedKey)}");
     }
 
     internal static byte[] GetRequiredBase64(XElement parent, string name)
@@ -106,6 +125,10 @@ internal sealed class KyrolusGcpKmsXmlDecryptor : IXmlDecryptor
     {
         this.kmsClient = kmsClient ?? throw new ArgumentNullException(nameof(kmsClient));
         this.options = options ?? throw new ArgumentNullException(nameof(options));
+        if (string.IsNullOrWhiteSpace(this.options.CryptoKeyName))
+        {
+            throw new ArgumentException("CryptoKey name is required.", nameof(options));
+        }
     }
 
     public XElement Decrypt(XElement encryptedElement)
@@ -116,9 +139,10 @@ internal sealed class KyrolusGcpKmsXmlDecryptor : IXmlDecryptor
             ?? throw new InvalidDataException("Missing gcpKms element.");
 
         var keyName = provider.Element(KeyNameElement)?.Value;
-        if (string.IsNullOrWhiteSpace(keyName))
+        if (!string.IsNullOrWhiteSpace(keyName) &&
+            !string.Equals(keyName, options.CryptoKeyName, StringComparison.Ordinal))
         {
-            keyName = options.CryptoKeyName;
+            throw new CryptographicException("GCP KMS envelope keyName does not match the configured CryptoKeyName.");
         }
 
         var encryptedKey = KyrolusGcpKmsXmlEncryptor.GetRequiredBase64(provider, DataKeyElement);
@@ -126,10 +150,12 @@ internal sealed class KyrolusGcpKmsXmlDecryptor : IXmlDecryptor
         var tag = KyrolusGcpKmsXmlEncryptor.GetRequiredBase64(provider, TagElement);
         var ciphertext = KyrolusGcpKmsXmlEncryptor.GetRequiredBase64(encryptedElement, CiphertextElement);
 
+        var kmsAad = KyrolusGcpKmsXmlEncryptor.BuildKmsAad(options.CryptoKeyName);
         var decryptResponse = kmsClient.Decrypt(new DecryptRequest
         {
-            Name = keyName,
-            Ciphertext = ByteString.CopyFrom(encryptedKey)
+            Name = options.CryptoKeyName,
+            Ciphertext = ByteString.CopyFrom(encryptedKey),
+            AdditionalAuthenticatedData = ByteString.CopyFrom(kmsAad)
         });
 
         var dataKeyPlain = decryptResponse.Plaintext.ToByteArray();
@@ -137,15 +163,17 @@ internal sealed class KyrolusGcpKmsXmlDecryptor : IXmlDecryptor
 
         try
         {
+            var gcmAad = KyrolusGcpKmsXmlEncryptor.BuildGcmAad(options.CryptoKeyName, encryptedKey);
             using var aes = new AesGcm(dataKeyPlain, TagSize);
-            aes.Decrypt(nonce, ciphertext, tag, plaintext);
+            aes.Decrypt(nonce, ciphertext, tag, plaintext, gcmAad);
+
+            var xml = Encoding.UTF8.GetString(plaintext);
+            return XElement.Parse(xml);
         }
         finally
         {
+            CryptographicOperations.ZeroMemory(plaintext);
             CryptographicOperations.ZeroMemory(dataKeyPlain);
         }
-
-        var xml = Encoding.UTF8.GetString(plaintext);
-        return XElement.Parse(xml);
     }
 }

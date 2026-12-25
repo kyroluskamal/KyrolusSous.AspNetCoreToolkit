@@ -29,6 +29,7 @@ public static class ServiceCollectionExtensions
             o.DefaultKeyLifetime = options.DefaultKeyLifetime;
             o.AutoGenerateKeys = options.AutoGenerateKeys;
             o.KeyProtection = options.KeyProtection;
+            o.KeyRotation = options.KeyRotation;
         })
         .ValidateOnStart();
 
@@ -109,7 +110,21 @@ public static class ServiceCollectionExtensions
                 $"Certificate '{protection.CertificateThumbprint}' not found in {protection.StoreLocation}/{protection.StoreName}.");
         }
 
-        return matches[0];
+        var certificate = matches[0];
+        if (!certificate.HasPrivateKey)
+        {
+            throw new InvalidOperationException(
+                $"Certificate '{protection.CertificateThumbprint}' does not have an accessible private key.");
+        }
+
+        var now = DateTime.UtcNow;
+        if (certificate.NotBefore.ToUniversalTime() > now || certificate.NotAfter.ToUniversalTime() < now)
+        {
+            throw new InvalidOperationException(
+                $"Certificate '{protection.CertificateThumbprint}' is not currently valid.");
+        }
+
+        return certificate;
     }
 
     private static void DecorateKeyManager(IServiceCollection services)

@@ -23,9 +23,11 @@ internal sealed class KyrolusVaultXmlEncryptor : IXmlEncryptor
         _httpClient = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
         _options = options ?? throw new ArgumentNullException(nameof(options));
 
-        if (string.IsNullOrWhiteSpace(_options.VaultAddress))
+        if (string.IsNullOrWhiteSpace(_options.VaultAddress) ||
+            !Uri.TryCreate(_options.VaultAddress, UriKind.Absolute, out var vaultUri) ||
+            !string.Equals(vaultUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
         {
-            throw new ArgumentException("VaultAddress is required.", nameof(options));
+            throw new ArgumentException("VaultAddress must be an absolute HTTPS URI.", nameof(options));
         }
 
         if (string.IsNullOrWhiteSpace(_options.KeyName))
@@ -39,10 +41,20 @@ internal sealed class KyrolusVaultXmlEncryptor : IXmlEncryptor
         ArgumentNullException.ThrowIfNull(plaintextElement);
 
         var xmlString = plaintextElement.ToString(SaveOptions.DisableFormatting);
-        var base64Plaintext = Convert.ToBase64String(Encoding.UTF8.GetBytes(xmlString));
+        var xmlBytes = Encoding.UTF8.GetBytes(xmlString);
+        string base64Plaintext;
+        try
+        {
+            base64Plaintext = Convert.ToBase64String(xmlBytes);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(xmlBytes);
+        }
 
-        var mount = string.IsNullOrWhiteSpace(_options.MountPath) ? "transit" : _options.MountPath.Trim('/');
-        var requestUrl = $"{_options.VaultAddress.TrimEnd('/')}/v1/{mount}/encrypt/{_options.KeyName}";
+        var mount = ValidateAndEscapeMountPath(_options.MountPath);
+        var key = ValidateAndEscapeSegment(_options.KeyName, nameof(_options.KeyName));
+        var requestUrl = $"{_options.VaultAddress.TrimEnd('/')}/v1/{mount}/encrypt/{key}";
 
         using var request = new HttpRequestMessage(HttpMethod.Post, requestUrl)
         {
@@ -84,6 +96,36 @@ internal sealed class KyrolusVaultXmlEncryptor : IXmlEncryptor
         return new EncryptedXmlInfo(encryptedElement, typeof(KyrolusVaultXmlDecryptor));
     }
 
+    internal static string ValidateAndEscapeMountPath(string? mountPath)
+    {
+        var normalized = string.IsNullOrWhiteSpace(mountPath) ? "transit" : mountPath.Trim().Trim('/');
+        var segments = normalized.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (segments.Length == 0)
+        {
+            throw new CryptographicException("Invalid Vault mountPath.");
+        }
+
+        for (var i = 0; i < segments.Length; i++)
+        {
+            segments[i] = ValidateAndEscapeSegment(segments[i], "mountPath");
+        }
+
+        return string.Join('/', segments);
+    }
+
+    internal static string ValidateAndEscapeSegment(string value, string name)
+    {
+        if (string.IsNullOrWhiteSpace(value) ||
+            value is "." or ".." ||
+            value.Contains("..", StringComparison.Ordinal) ||
+            value.IndexOfAny(['/', '\\', '?', '#', '\r', '\n']) >= 0)
+        {
+            throw new CryptographicException($"Invalid Vault {name} value.");
+        }
+
+        return Uri.EscapeDataString(value);
+    }
+
     internal static string? TryExtractVaultError(string? responseBody)
     {
         if (string.IsNullOrWhiteSpace(responseBody)) return null;
@@ -120,6 +162,18 @@ internal sealed class KyrolusVaultXmlDecryptor : IXmlDecryptor
     {
         _httpClient = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
         _options = options ?? throw new ArgumentNullException(nameof(options));
+
+        if (string.IsNullOrWhiteSpace(_options.VaultAddress) ||
+            !Uri.TryCreate(_options.VaultAddress, UriKind.Absolute, out var vaultUri) ||
+            !string.Equals(vaultUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ArgumentException("VaultAddress must be an absolute HTTPS URI.", nameof(options));
+        }
+
+        if (string.IsNullOrWhiteSpace(_options.KeyName))
+        {
+            throw new ArgumentException("KeyName is required.", nameof(options));
+        }
     }
 
     public XElement Decrypt(XElement encryptedElement)
@@ -134,8 +188,22 @@ internal sealed class KyrolusVaultXmlDecryptor : IXmlDecryptor
         var ciphertext = encryptedElement.Element(CiphertextElement)?.Value
             ?? throw new InvalidDataException("Missing ciphertext element in encrypted data protection key.");
 
-        var mount = string.IsNullOrWhiteSpace(mountPath) ? "transit" : mountPath.Trim().Trim('/');
-        var key = string.IsNullOrWhiteSpace(keyName) ? _options.KeyName : keyName.Trim().Trim('/');
+        var configuredMount = string.IsNullOrWhiteSpace(_options.MountPath) ? "transit" : _options.MountPath.Trim().Trim('/');
+        var envelopeMount = string.IsNullOrWhiteSpace(mountPath) ? configuredMount : mountPath.Trim().Trim('/');
+        if (!string.Equals(envelopeMount, configuredMount, StringComparison.Ordinal))
+        {
+            throw new CryptographicException("Vault envelope mountPath does not match the configured MountPath.");
+        }
+
+        var configuredKey = _options.KeyName.Trim().Trim('/');
+        var envelopeKey = string.IsNullOrWhiteSpace(keyName) ? configuredKey : keyName.Trim().Trim('/');
+        if (!string.Equals(envelopeKey, configuredKey, StringComparison.Ordinal))
+        {
+            throw new CryptographicException("Vault envelope keyName does not match the configured KeyName.");
+        }
+
+        var mount = KyrolusVaultXmlEncryptor.ValidateAndEscapeMountPath(configuredMount);
+        var key = KyrolusVaultXmlEncryptor.ValidateAndEscapeSegment(configuredKey, "keyName");
         var requestUrl = $"{_options.VaultAddress.TrimEnd('/')}/v1/{mount}/decrypt/{key}";
 
         using var request = new HttpRequestMessage(HttpMethod.Post, requestUrl)
@@ -168,8 +236,14 @@ internal sealed class KyrolusVaultXmlDecryptor : IXmlDecryptor
             .GetString() ?? throw new InvalidOperationException("Vault did not return valid decrypted plaintext.");
 
         var xmlBytes = Convert.FromBase64String(base64Plaintext);
-        var xmlString = Encoding.UTF8.GetString(xmlBytes);
-
-        return XElement.Parse(xmlString);
+        try
+        {
+            var xmlString = Encoding.UTF8.GetString(xmlBytes);
+            return XElement.Parse(xmlString);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(xmlBytes);
+        }
     }
 }

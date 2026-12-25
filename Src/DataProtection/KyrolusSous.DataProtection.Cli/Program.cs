@@ -31,33 +31,38 @@ internal static class Program
 
         var command = args[0].ToLowerInvariant();
         var provider = (GetOption(args, "--provider") ?? "file").Trim().ToLowerInvariant();
-        var appName = GetOption(args, "--app") ?? "default";
+        var appName = GetOption(args, "--app");
+        if (string.IsNullOrWhiteSpace(appName))
+        {
+            throw new ArgumentException("--app is required.");
+        }
         var path = GetOption(args, "--path");
-        var redis = GetOption(args, "--redis");
-        var key = GetOption(args, "--key") ?? "DataProtection-Keys";
-        var azureConn = GetOption(args, "--azure-conn");
+        var redis = GetOption(args, "--redis") ?? Environment.GetEnvironmentVariable("KYROLUS_DP_REDIS");
+        var key = GetOption(args, "--key") ?? $"DataProtection-Keys:{appName}";
+        var azureConn = GetOption(args, "--azure-conn") ?? Environment.GetEnvironmentVariable("KYROLUS_DP_AZURE_CONN");
         var azureContainer = GetOption(args, "--azure-container");
         var azureBlob = GetOption(args, "--azure-blob");
         var keyVault = GetOption(args, "--keyvault");
         var keyVaultCredentialMode = GetOption(args, "--keyvault-credential");
         var keyVaultTenantId = GetOption(args, "--keyvault-tenant-id");
         var keyVaultClientId = GetOption(args, "--keyvault-client-id");
-        var keyVaultClientSecret = GetOption(args, "--keyvault-client-secret");
+        var keyVaultClientSecret = GetOption(args, "--keyvault-client-secret")
+            ?? Environment.GetEnvironmentVariable("KYROLUS_DP_KEYVAULT_CLIENT_SECRET");
         var keyVaultManagedIdentity = GetOption(args, "--keyvault-managed-identity");
         var awsKmsKey = GetOption(args, "--aws-kms-key");
         var awsKmsContext = GetOption(args, "--aws-kms-context");
         var gcpKmsKey = GetOption(args, "--gcp-kms-key");
-        var efConnection = GetOption(args, "--ef-connection");
+        var efConnection = GetOption(args, "--ef-connection") ?? Environment.GetEnvironmentVariable("KYROLUS_DP_EF_CONN");
         var efProvider = GetOption(args, "--ef-provider");
         var efMySqlVersion = GetOption(args, "--ef-mysql-version");
-        var martenConn = GetOption(args, "--marten-conn");
+        var martenConn = GetOption(args, "--marten-conn") ?? Environment.GetEnvironmentVariable("KYROLUS_DP_MARTEN_CONN");
         var martenSchema = GetOption(args, "--marten-schema");
         var martenTenant = GetOption(args, "--marten-tenant");
         var martenSession = GetOption(args, "--marten-session");
         var xmlRepoType = GetOption(args, "--xml-repo-type");
         var xmlRepoAssembly = GetOption(args, "--xml-repo-assembly");
         var vaultAddress = GetOption(args, "--vault-address");
-        var vaultToken = GetOption(args, "--vault-token");
+        var vaultToken = GetOption(args, "--vault-token") ?? Environment.GetEnvironmentVariable("KYROLUS_DP_VAULT_TOKEN");
         var vaultKey = GetOption(args, "--vault-key");
         var vaultMount = GetOption(args, "--vault-mount");
         var lifetime = ParseLifetime(GetOption(args, "--lifetime") ?? GetOption(args, "--lifetime-days"));
@@ -165,7 +170,7 @@ internal static class Program
                 builder.AddKyrolusDataProtectionAzureBlobStorage(
                     args.AzureConn,
                     args.AzureContainer,
-                    string.IsNullOrWhiteSpace(args.AzureBlob) ? "dataprotection-keys.xml" : args.AzureBlob);
+                    args.AzureBlob);
                 break;
             case "azure-keyvault":
             case "keyvault":
@@ -334,7 +339,24 @@ internal static class Program
             return;
         }
 
-        await File.WriteAllTextAsync(outputPath, json, cancellationToken).ConfigureAwait(false);
+        var streamOptions = new FileStreamOptions
+        {
+            Mode = FileMode.Create,
+            Access = FileAccess.Write,
+            Share = FileShare.None,
+            Options = FileOptions.Asynchronous
+        };
+        if (!OperatingSystem.IsWindows())
+        {
+            streamOptions.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        }
+
+        await using (var stream = new FileStream(outputPath, streamOptions))
+        await using (var writer = new StreamWriter(stream, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false)))
+        {
+            await writer.WriteAsync(json.AsMemory(), cancellationToken).ConfigureAwait(false);
+            await writer.FlushAsync(cancellationToken).ConfigureAwait(false);
+        }
         Console.WriteLine($"Exported {documents.Count} keys to {outputPath}");
     }
 
@@ -604,7 +626,12 @@ internal static class Program
                 : new ManagedIdentityCredential(ManagedIdentityId.FromUserAssignedClientId(managedIdentityId));
         }
 
-        return new DefaultAzureCredential();
+        if (string.IsNullOrEmpty(normalized) || normalized is "default")
+        {
+            return new DefaultAzureCredential();
+        }
+
+        throw new ArgumentException($"Unsupported --keyvault-credential value: '{mode}'.");
     }
 
     private static string? GetOption(string[] args, string name)

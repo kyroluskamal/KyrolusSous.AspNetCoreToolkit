@@ -10,9 +10,13 @@ namespace KyrolusSous.DataProtection.Runtime;
 public static class KyrolusDataProtectionStreamExtensions
 {
     private static readonly byte[] StreamMagic = "KSDP"u8.ToArray();
-    private const byte StreamVersion = 0x01;
+    private const byte StreamVersion = 0x02;
+    private const string StreamPurpose = "Kyrolus.Stream.v2";
+    private const int StreamIdSize = 16;
+    private const int ChunkHeaderSize = StreamIdSize + sizeof(long) + 1; // streamId + index + isFinal
     private const int DefaultChunkSize = 64 * 1024; // 64 KB
     private const int MaxAllowedChunkSize = 16 * 1024 * 1024; // 16 MB max safety limit
+    private const int MaxCipherChunkOverhead = 1024;
 
     /// <summary>
     /// Encrypts the input stream and writes framed ciphertext chunks to the output stream.
@@ -38,36 +42,52 @@ public static class KyrolusDataProtectionStreamExtensions
             throw new ArgumentOutOfRangeException(nameof(chunkSize), "Chunk size must be between 1 byte and 16 MB.");
         }
 
-        // 1. Write magic and format version
+        var streamProtector = protector.CreateProtector(StreamPurpose);
+        var streamId = RandomNumberGenerator.GetBytes(StreamIdSize);
+
+        // 1. Write magic, format version, and random stream ID
         await outputStream.WriteAsync(StreamMagic, cancellationToken).ConfigureAwait(false);
         outputStream.WriteByte(StreamVersion);
+        await outputStream.WriteAsync(streamId, cancellationToken).ConfigureAwait(false);
 
         var buffer = ArrayPool<byte>.Shared.Rent(chunkSize);
         var lengthBuffer = new byte[4];
+        long chunkIndex = 0;
 
         try
         {
             int bytesRead;
             while ((bytesRead = await inputStream.ReadAsync(buffer.AsMemory(0, chunkSize), cancellationToken).ConfigureAwait(false)) > 0)
             {
-                var slice = new byte[bytesRead];
-                Buffer.BlockCopy(buffer, 0, slice, 0, bytesRead);
-
-                var encryptedBytes = protector.Protect(slice);
-
-                BitConverter.TryWriteBytes(lengthBuffer, encryptedBytes.Length);
-                await outputStream.WriteAsync(lengthBuffer, cancellationToken).ConfigureAwait(false);
-                await outputStream.WriteAsync(encryptedBytes, cancellationToken).ConfigureAwait(false);
+                await WriteAuthenticatedChunkAsync(
+                    streamProtector,
+                    outputStream,
+                    streamId,
+                    chunkIndex++,
+                    isFinal: false,
+                    buffer,
+                    bytesRead,
+                    lengthBuffer,
+                    cancellationToken).ConfigureAwait(false);
             }
 
-            // Write 0-length end-of-stream marker
-            BitConverter.TryWriteBytes(lengthBuffer, 0);
-            await outputStream.WriteAsync(lengthBuffer, cancellationToken).ConfigureAwait(false);
+            // Write authenticated final marker chunk
+            await WriteAuthenticatedChunkAsync(
+                streamProtector,
+                outputStream,
+                streamId,
+                chunkIndex,
+                isFinal: true,
+                [],
+                0,
+                lengthBuffer,
+                cancellationToken).ConfigureAwait(false);
+
             await outputStream.FlushAsync(cancellationToken).ConfigureAwait(false);
         }
         finally
         {
-            ArrayPool<byte>.Shared.Return(buffer);
+            ArrayPool<byte>.Shared.Return(buffer, clearArray: true);
         }
     }
 
@@ -105,20 +125,19 @@ public static class KyrolusDataProtectionStreamExtensions
             throw new CryptographicException($"Unsupported Kyrolus DataProtection stream format version '{versionBuffer[0]}'.");
         }
 
+        var streamId = new byte[StreamIdSize];
+        await ReadExactAsync(inputStream, streamId, cancellationToken).ConfigureAwait(false);
+
+        var streamProtector = protector.CreateProtector(StreamPurpose);
         var lengthBuffer = new byte[4];
+        long expectedIndex = 0;
 
         while (true)
         {
             await ReadExactAsync(inputStream, lengthBuffer, cancellationToken).ConfigureAwait(false);
             var chunkLength = BitConverter.ToInt32(lengthBuffer, 0);
 
-            if (chunkLength == 0)
-            {
-                // End of stream reached
-                break;
-            }
-
-            if (chunkLength < 0 || chunkLength > MaxAllowedChunkSize)
+            if (chunkLength <= 0 || chunkLength > MaxAllowedChunkSize + ChunkHeaderSize + MaxCipherChunkOverhead)
             {
                 throw new CryptographicException($"Invalid chunk size '{chunkLength}' encountered in DataProtection stream.");
             }
@@ -126,11 +145,79 @@ public static class KyrolusDataProtectionStreamExtensions
             var chunkCipher = new byte[chunkLength];
             await ReadExactAsync(inputStream, chunkCipher, cancellationToken).ConfigureAwait(false);
 
-            var plainChunk = protector.Unprotect(chunkCipher);
-            await outputStream.WriteAsync(plainChunk, cancellationToken).ConfigureAwait(false);
+            var plainFrame = streamProtector.Unprotect(chunkCipher);
+            try
+            {
+                if (plainFrame.Length < ChunkHeaderSize)
+                {
+                    throw new CryptographicException("Invalid authenticated chunk header in DataProtection stream.");
+                }
+
+                if (!plainFrame.AsSpan(0, StreamIdSize).SequenceEqual(streamId))
+                {
+                    throw new CryptographicException("Stream identifier mismatch detected in DataProtection stream.");
+                }
+
+                var chunkIndex = BitConverter.ToInt64(plainFrame, StreamIdSize);
+                if (chunkIndex != expectedIndex)
+                {
+                    throw new CryptographicException("Chunk sequence mismatch detected in DataProtection stream.");
+                }
+
+                var isFinal = plainFrame[StreamIdSize + sizeof(long)] != 0;
+                expectedIndex++;
+
+                var payloadLength = plainFrame.Length - ChunkHeaderSize;
+                if (payloadLength > 0)
+                {
+                    await outputStream.WriteAsync(plainFrame.AsMemory(ChunkHeaderSize, payloadLength), cancellationToken).ConfigureAwait(false);
+                }
+
+                if (isFinal)
+                {
+                    break;
+                }
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(plainFrame);
+            }
         }
 
         await outputStream.FlushAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task WriteAuthenticatedChunkAsync(
+        IDataProtector streamProtector,
+        Stream outputStream,
+        byte[] streamId,
+        long chunkIndex,
+        bool isFinal,
+        byte[] source,
+        int count,
+        byte[] lengthBuffer,
+        CancellationToken cancellationToken)
+    {
+        var frame = new byte[ChunkHeaderSize + count];
+        try
+        {
+            Buffer.BlockCopy(streamId, 0, frame, 0, StreamIdSize);
+            BitConverter.TryWriteBytes(frame.AsSpan(StreamIdSize, sizeof(long)), chunkIndex);
+            frame[StreamIdSize + sizeof(long)] = isFinal ? (byte)1 : (byte)0;
+            if (count > 0)
+            {
+                Buffer.BlockCopy(source, 0, frame, ChunkHeaderSize, count);
+            }
+
+            var encryptedBytes = streamProtector.Protect(frame);
+            BitConverter.TryWriteBytes(lengthBuffer, encryptedBytes.Length);
+            await outputStream.WriteAsync(lengthBuffer, cancellationToken).ConfigureAwait(false);
+            await outputStream.WriteAsync(encryptedBytes, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(frame);
+        }
     }
 
     private static async Task ReadExactAsync(Stream stream, byte[] buffer, CancellationToken cancellationToken)

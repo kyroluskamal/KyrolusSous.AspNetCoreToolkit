@@ -19,9 +19,9 @@ public sealed class KyrolusDataProtectionHealthCheck(
             var keys = await repository.ExportAsync(cancellationToken).ConfigureAwait(false);
             return HealthCheckResult.Healthy($"DataProtection keys available: {keys.Count}.");
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            return HealthCheckResult.Unhealthy("DataProtection key repository is unavailable.", ex);
+            return HealthCheckResult.Unhealthy("DataProtection key repository is unavailable.");
         }
     }
 }

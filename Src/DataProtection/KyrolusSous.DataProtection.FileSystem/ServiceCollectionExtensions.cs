@@ -19,7 +19,16 @@ public static class ServiceCollectionExtensions
 
         if (ensureDirectory)
         {
-            Directory.CreateDirectory(directoryPath);
+            if (OperatingSystem.IsWindows())
+            {
+                Directory.CreateDirectory(directoryPath);
+            }
+            else
+            {
+                const UnixFileMode dirMode =
+                    UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+                Directory.CreateDirectory(directoryPath, dirMode);
+            }
         }
 
         builder.DataProtection.PersistKeysToFileSystem(new DirectoryInfo(directoryPath));

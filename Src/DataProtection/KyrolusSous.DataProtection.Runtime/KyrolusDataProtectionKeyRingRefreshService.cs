@@ -91,16 +91,16 @@ public sealed class KyrolusDataProtectionKeyRingRefreshService(
             key.IsRevoked);
     }
 
-    private static Task WaitForTokenAsync(CancellationToken token, CancellationToken stoppingToken)
+    private static async Task WaitForTokenAsync(CancellationToken token, CancellationToken stoppingToken)
     {
         if (token.IsCancellationRequested)
         {
-            return Task.CompletedTask;
+            return;
         }
 
         var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var reg1 = token.Register(() => tcs.TrySetResult());
         using var reg2 = stoppingToken.Register(() => tcs.TrySetCanceled(stoppingToken));
-        return tcs.Task;
+        await tcs.Task.ConfigureAwait(false);
     }
 }

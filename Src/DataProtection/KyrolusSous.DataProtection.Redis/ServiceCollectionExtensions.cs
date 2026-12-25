@@ -12,21 +12,21 @@ public static class ServiceCollectionExtensions
     public static KyrolusDataProtectionBuilder AddKyrolusDataProtectionRedis(
         this KyrolusDataProtectionBuilder builder,
         IConnectionMultiplexer connection,
-        string key = "DataProtection-Keys")
+        string? key = null)
     {
         if (builder is null) throw new ArgumentNullException(nameof(builder));
         if (connection is null) throw new ArgumentNullException(nameof(connection));
-        if (string.IsNullOrWhiteSpace(key)) throw new ArgumentException("Key is required.", nameof(key));
+        var resolvedKey = ResolveRedisKey(builder, key);
 
         builder.Services.TryAddSingleton(connection);
-        builder.DataProtection.PersistKeysToStackExchangeRedis(connection, key);
+        builder.DataProtection.PersistKeysToStackExchangeRedis(connection, resolvedKey);
         return builder;
     }
 
     public static KyrolusDataProtectionBuilder AddKyrolusDataProtectionRedis(
         this KyrolusDataProtectionBuilder builder,
         string connectionString,
-        string key = "DataProtection-Keys")
+        string? key = null)
     {
         if (builder is null) throw new ArgumentNullException(nameof(builder));
         if (string.IsNullOrWhiteSpace(connectionString))
@@ -34,10 +34,29 @@ public static class ServiceCollectionExtensions
             throw new ArgumentException("Connection string is required.", nameof(connectionString));
         }
 
+        var resolvedKey = ResolveRedisKey(builder, key);
         var connection = ConnectionMultiplexer.Connect(connectionString);
         builder.Services.TryAddSingleton<IConnectionMultiplexer>(connection);
-        builder.DataProtection.PersistKeysToStackExchangeRedis(connection, key);
+        builder.DataProtection.PersistKeysToStackExchangeRedis(connection, resolvedKey);
         return builder;
+    }
+
+    private static string ResolveRedisKey(KyrolusDataProtectionBuilder builder, string? key)
+    {
+        if (!string.IsNullOrWhiteSpace(key))
+        {
+            return key;
+        }
+
+        if (string.IsNullOrWhiteSpace(builder.Options.ApplicationName) ||
+            string.Equals(builder.Options.ApplicationName, "default", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ArgumentException(
+                "A Redis key is required when ApplicationName is not explicitly configured to a non-default value.",
+                nameof(key));
+        }
+
+        return $"DataProtection-Keys:{builder.Options.ApplicationName}";
     }
 
     public static KyrolusDataProtectionBuilder AddKyrolusDataProtectionRedisKeyRingRefreshNotifications(

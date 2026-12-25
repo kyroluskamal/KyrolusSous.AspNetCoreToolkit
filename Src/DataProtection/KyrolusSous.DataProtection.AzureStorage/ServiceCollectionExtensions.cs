@@ -11,7 +11,7 @@ public static class ServiceCollectionExtensions
         this KyrolusDataProtectionBuilder builder,
         string connectionString,
         string containerName,
-        string blobName = "dataprotection-keys.xml")
+        string? blobName = null)
     {
         ArgumentNullException.ThrowIfNull(builder);
         if (string.IsNullOrWhiteSpace(connectionString))
@@ -24,12 +24,8 @@ public static class ServiceCollectionExtensions
             throw new ArgumentException("Container name is required.", nameof(containerName));
         }
 
-        if (string.IsNullOrWhiteSpace(blobName))
-        {
-            throw new ArgumentException("Blob name is required.", nameof(blobName));
-        }
-
-        var blobClient = new BlobClient(connectionString, containerName, blobName);
+        var resolvedBlobName = ResolveBlobName(builder, blobName);
+        var blobClient = new BlobClient(connectionString, containerName, resolvedBlobName);
         builder.DataProtection.PersistKeysToAzureBlobStorage(blobClient);
         return builder;
     }
@@ -37,17 +33,35 @@ public static class ServiceCollectionExtensions
     public static KyrolusDataProtectionBuilder AddKyrolusDataProtectionAzureBlobStorage(
         this KyrolusDataProtectionBuilder builder,
         BlobContainerClient containerClient,
-        string blobName = "dataprotection-keys.xml")
+        string? blobName = null)
     {
         ArgumentNullException.ThrowIfNull(builder);
         ArgumentNullException.ThrowIfNull(containerClient);
-        if (string.IsNullOrWhiteSpace(blobName))
-        {
-            throw new ArgumentException("Blob name is required.", nameof(blobName));
-        }
+        var resolvedBlobName = ResolveBlobName(builder, blobName);
 
-        var blobClient = containerClient.GetBlobClient(blobName);
+        var blobClient = containerClient.GetBlobClient(resolvedBlobName);
         builder.DataProtection.PersistKeysToAzureBlobStorage(blobClient);
         return builder;
+    }
+
+    private static string ResolveBlobName(KyrolusDataProtectionBuilder builder, string? blobName)
+    {
+        if (!string.IsNullOrWhiteSpace(blobName))
+        {
+            return blobName;
+        }
+
+        if (string.IsNullOrWhiteSpace(builder.Options.ApplicationName) ||
+            string.Equals(builder.Options.ApplicationName, "default", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ArgumentException(
+                "A blob name is required when ApplicationName is not explicitly configured to a non-default value.",
+                nameof(blobName));
+        }
+
+        var sanitized = new string(builder.Options.ApplicationName
+            .Select(ch => char.IsLetterOrDigit(ch) || ch is '-' or '_' or '.' ? ch : '-')
+            .ToArray());
+        return $"dataprotection-keys-{sanitized}.xml";
     }
 }

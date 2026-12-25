@@ -11,8 +11,10 @@ public sealed class KyrolusFileKeyEscrowSink(string directoryPath) : IKeyEscrowS
 
     public void Store(Guid keyId, XElement element)
     {
-        Directory.CreateDirectory(directoryPath);
         var filePath = Path.Combine(directoryPath, $"{keyId}.xml");
-        File.WriteAllText(filePath, element.ToString(SaveOptions.DisableFormatting));
+        KyrolusDataProtectionKeyBackupService.WritePrivateTextFileAtomic(
+            directoryPath,
+            filePath,
+            element.ToString(SaveOptions.DisableFormatting));
     }
 }

@@ -98,6 +98,9 @@ public sealed class KyrolusRedisKeyRingRefreshNotifier(
             ((int)signal.Reason).ToString(CultureInfo.InvariantCulture));
     }
 
+    private const int MaxMessageLength = 4096;
+    private const int MaxIdentifierLength = 256;
+
     private static bool TryDeserialize(
         RedisValue value,
         out KyrolusKeyRingRefreshSignal signal)
@@ -109,7 +112,13 @@ public sealed class KyrolusRedisKeyRingRefreshNotifier(
             return false;
         }
 
-        var parts = value.ToString().Split('|');
+        var raw = value.ToString();
+        if (raw.Length == 0 || raw.Length > MaxMessageLength)
+        {
+            return false;
+        }
+
+        var parts = raw.Split('|', 4);
         if (parts.Length < 4)
         {
             return false;
@@ -125,16 +134,46 @@ public sealed class KyrolusRedisKeyRingRefreshNotifier(
             return false;
         }
 
+        var appName = SanitizeIdentifier(Unescape(parts[0]));
+        var instance = SanitizeIdentifier(Unescape(parts[1]));
+        if (string.IsNullOrEmpty(appName) || string.IsNullOrEmpty(instance))
+        {
+            return false;
+        }
+
         var reason = Enum.IsDefined(typeof(KyrolusKeyRingRefreshReason), reasonValue)
             ? (KyrolusKeyRingRefreshReason)reasonValue
             : KyrolusKeyRingRefreshReason.Unknown;
 
         signal = new KyrolusKeyRingRefreshSignal(
-            Unescape(parts[0]),
-            Unescape(parts[1]),
+            appName,
+            instance,
             new DateTimeOffset(ticks, TimeSpan.Zero),
             reason);
         return true;
+    }
+
+    private static string SanitizeIdentifier(string value)
+    {
+        if (string.IsNullOrEmpty(value))
+        {
+            return string.Empty;
+        }
+
+        if (value.Length > MaxIdentifierLength)
+        {
+            return string.Empty;
+        }
+
+        foreach (var ch in value)
+        {
+            if (char.IsControl(ch))
+            {
+                return string.Empty;
+            }
+        }
+
+        return value;
     }
 
     private static string Escape(string value)

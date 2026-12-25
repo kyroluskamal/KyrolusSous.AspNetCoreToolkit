@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using KyrolusSous.DataProtection.Abstractions;
 using Microsoft.AspNetCore.DataProtection.KeyManagement;
 using Microsoft.Extensions.Hosting;
@@ -17,6 +18,7 @@ public sealed class KyrolusDataProtectionKeyCleanupService(
         options ?? throw new ArgumentNullException(nameof(options));
     private readonly ILogger<KyrolusDataProtectionKeyCleanupService> logger =
         logger ?? throw new ArgumentNullException(nameof(logger));
+    private readonly ConcurrentDictionary<Guid, DateTimeOffset> revokedObservedAt = new();
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -52,11 +54,14 @@ public sealed class KyrolusDataProtectionKeyCleanupService(
                 return true;
             }
 
-            if (current.DeleteRevokedKeys &&
-                key.IsRevoked &&
-                key.CreationDate < now - current.RevokedKeyGracePeriod)
+            if (current.DeleteRevokedKeys && key.IsRevoked)
             {
-                return true;
+                var observedAt = revokedObservedAt.GetOrAdd(key.KeyId, now);
+                if (observedAt < now - current.RevokedKeyGracePeriod)
+                {
+                    revokedObservedAt.TryRemove(key.KeyId, out _);
+                    return true;
+                }
             }
 
             return false;

@@ -22,12 +22,12 @@ public static class ServiceCollectionExtensions
             throw new ArgumentException("CryptoKey name is required.", nameof(cryptoKeyName));
         }
 
-        builder.Services.TryAddSingleton(kmsClient);
         var options = new KyrolusGcpKmsOptions { CryptoKeyName = cryptoKeyName };
-        builder.Services.TryAddSingleton(options);
+        builder.Services.Replace(ServiceDescriptor.Singleton(kmsClient));
+        builder.Services.Replace(ServiceDescriptor.Singleton(options));
 
         var encryptor = new KyrolusGcpKmsXmlEncryptor(kmsClient, options);
-        builder.Services.AddSingleton<IXmlEncryptor>(encryptor);
+        builder.Services.Replace(ServiceDescriptor.Singleton<IXmlEncryptor>(encryptor));
         builder.Services.Configure<KeyManagementOptions>(opt => opt.XmlEncryptor = encryptor);
 
         return builder;
