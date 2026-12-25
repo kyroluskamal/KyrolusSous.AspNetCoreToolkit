@@ -43,8 +43,13 @@ public static class ServiceCollectionExtensions
 
     private static string ResolveRedisKey(KyrolusDataProtectionBuilder builder, string? key)
     {
-        if (!string.IsNullOrWhiteSpace(key))
+        if (key is not null)
         {
+            if (string.IsNullOrWhiteSpace(key))
+            {
+                throw new ArgumentException("Redis key cannot be empty or whitespace.", nameof(key));
+            }
+
             return key;
         }
 
