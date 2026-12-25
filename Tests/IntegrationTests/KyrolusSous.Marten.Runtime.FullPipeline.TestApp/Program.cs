@@ -221,6 +221,7 @@ builder.Services.AddKyrolus(builder =>
             EndpointNames.GetAll,
             EndpointNames.GetById,
             EndpointNames.Add,
+            EndpointNames.AddRange,
             EndpointNames.Update,
             EndpointNames.Patch,
             EndpointNames.Delete,
