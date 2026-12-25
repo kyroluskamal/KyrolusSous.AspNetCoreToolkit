@@ -298,7 +298,22 @@ public class KyrolusMartenRepositoryAsync<TSession, TEntity, TKey>(TSession root
     {
         if (CacheProvider is null) return;
         var resolvedPolicy = await ResolveCachePolicyAsync("InvalidateCacheAsync", tenantId, cancellationToken).ConfigureAwait(false);
-        if (!IsCacheEnabled(resolvedPolicy)) return;
+        if (!IsCacheEnabled(resolvedPolicy))
+        {
+            var getByIdPolicy = await ResolveCachePolicyAsync("GetByIdAsync", tenantId, cancellationToken).ConfigureAwait(false);
+            if (IsCacheEnabled(getByIdPolicy))
+            {
+                await CacheProvider.RemoveAsync(BuildCacheKey(tenantId, id, getByIdPolicy.KeySuffix), cancellationToken).ConfigureAwait(false);
+            }
+
+            var getAllPolicy = await ResolveCachePolicyAsync("GetAllAsync", tenantId, cancellationToken).ConfigureAwait(false);
+            if (IsCacheEnabled(getAllPolicy))
+            {
+                await CacheProvider.RemoveAsync(BuildCacheAllKey(tenantId, getAllPolicy.KeySuffix), cancellationToken).ConfigureAwait(false);
+            }
+
+            return;
+        }
 
         var key = BuildCacheKey(tenantId, id, resolvedPolicy.KeySuffix);
         await CacheProvider.RemoveAsync(key, cancellationToken).ConfigureAwait(false);
