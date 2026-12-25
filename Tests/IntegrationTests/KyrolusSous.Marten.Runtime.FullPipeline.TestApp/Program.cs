@@ -684,6 +684,7 @@ app.MapPost("/api/orders/diagnostics/query-helper", async (
     [FromBody] KyrolusSous.Repositories.Marten.Abstractions.Query.QueryRequest? request,
     [FromServices] KyrolusSous.Repositories.Marten.Abstractions.Query.IKyrolusQueryHelper<Order> helper,
     [FromServices] IKyrolusMartenUnitOfWork<IDocumentSession> unitOfWork,
+    [FromServices] IKyrolusTenantResolver tenantResolver,
     CancellationToken ct) =>
 {
     try
@@ -693,7 +694,8 @@ app.MapPost("/api/orders/diagnostics/query-helper", async (
         var options = new KyrolusSous.Repositories.Marten.Abstractions.Records.MartenQueryOptions<Order>(
             Filter: query.Filter,
             OrderBy: query.OrderBy,
-            IncludeExpressions: query.Includes);
+            IncludeExpressions: query.Includes,
+            TenantId: tenantResolver.ResolveTenantId());
         var items = await repository.GetAllAsync(options, ct).ConfigureAwait(false);
         return Results.Ok(items);
     }
@@ -706,6 +708,7 @@ app.MapPost("/api/orders/diagnostics/query-helper", async (
 app.MapPost("/api/orders/diagnostics/filter-builder", async (
     [FromBody] TestFilterBuilderDiagnosticsRequest? request,
     [FromServices] IKyrolusMartenUnitOfWork<IDocumentSession> unitOfWork,
+    [FromServices] IKyrolusTenantResolver tenantResolver,
     CancellationToken ct) =>
 {
     try
@@ -751,7 +754,9 @@ app.MapPost("/api/orders/diagnostics/filter-builder", async (
 
         var repository = unitOfWork.GetRepository<IKyrolusMartenRepositoryAsync<IDocumentSession, Order, Guid>>();
         var items = await repository.GetAllAsync(
-            new KyrolusSous.Repositories.Marten.Abstractions.Records.MartenQueryOptions<Order>(Filter: filter),
+            new KyrolusSous.Repositories.Marten.Abstractions.Records.MartenQueryOptions<Order>(
+                Filter: filter,
+                TenantId: tenantResolver.ResolveTenantId()),
             ct).ConfigureAwait(false);
         return Results.Ok(items);
     }
@@ -764,6 +769,7 @@ app.MapPost("/api/orders/diagnostics/filter-builder", async (
 app.MapPost("/api/orders/diagnostics/runtime-filter-expression-builder", async (
     [FromBody] TestFilterBuilderDiagnosticsRequest? request,
     [FromServices] IKyrolusMartenUnitOfWork<IDocumentSession> unitOfWork,
+    [FromServices] IKyrolusTenantResolver tenantResolver,
     CancellationToken ct) =>
 {
     try
@@ -782,7 +788,9 @@ app.MapPost("/api/orders/diagnostics/runtime-filter-expression-builder", async (
 
         var repository = unitOfWork.GetRepository<IKyrolusMartenRepositoryAsync<IDocumentSession, Order, Guid>>();
         var items = await repository.GetAllAsync(
-            new KyrolusSous.Repositories.Marten.Abstractions.Records.MartenQueryOptions<Order>(Filter: filter),
+            new KyrolusSous.Repositories.Marten.Abstractions.Records.MartenQueryOptions<Order>(
+                Filter: filter,
+                TenantId: tenantResolver.ResolveTenantId()),
             ct).ConfigureAwait(false);
         return Results.Ok(items);
     }
