@@ -46,9 +46,8 @@ public static partial class KyrolusRateLimitPartitionKeys
             !string.IsNullOrWhiteSpace(val))
         {
             var raw = val.ToString();
-            var commaIdx = raw.IndexOf(',');
-            var ipStr = commaIdx >= 0 ? raw[..commaIdx].Trim() : raw.Trim();
-            if (IPAddress.TryParse(ipStr, out var parsedForwardedIp))
+            var parsedForwardedIp = ExtractRightmostUntrustedIp(raw, isTrustedProxy!);
+            if (parsedForwardedIp is not null)
                 return parsedForwardedIp.ToString();
         }
 
@@ -184,27 +183,36 @@ public static partial class KyrolusRateLimitPartitionKeys
 
     /// <summary>
     /// Resolves a partition key based on the forwarded port via <c>X-Forwarded-Port</c>, falling back to the local connection port.
-    /// Enables accurate port-based rate partitioning when operating behind external load balancers or Kubernetes Ingress controllers.
+    /// Forwarded port headers are ignored unless a non-null <paramref name="isTrustedProxy"/> predicate approves the direct connecting IP,
+    /// preventing rate limiter bypass via spoofed headers (CWE-290).
     /// </summary>
     /// <param name="context">The active HTTP context.</param>
     /// <param name="forwardedPortHeader">The forwarded port header to inspect. Defaults to <c>"X-Forwarded-Port"</c>.</param>
+    /// <param name="isTrustedProxy">Predicate validating whether the immediate connecting remote IP is an authorized reverse proxy.</param>
     /// <returns>The forwarded port partition key formatted as <c>"fwdport_{port}"</c>, or <c>"fwdport_unknown"</c>.</returns>
-    public static string GetForwardedPortKey(HttpContext context, string forwardedPortHeader = "X-Forwarded-Port")
+    public static string GetForwardedPortKey(
+        HttpContext context,
+        string forwardedPortHeader = "X-Forwarded-Port",
+        Func<IPAddress, bool>? isTrustedProxy = null)
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentException.ThrowIfNullOrWhiteSpace(forwardedPortHeader);
 
-        if (context.Request.Headers.TryGetValue(forwardedPortHeader, out var val) && !string.IsNullOrWhiteSpace(val))
+        if (IsTrustedProxy(context, isTrustedProxy) &&
+            context.Request.Headers.TryGetValue(forwardedPortHeader, out var val) &&
+            !string.IsNullOrWhiteSpace(val))
         {
-            var raw = val.ToString().Trim();
-            var commaIdx = raw.IndexOf(',');
-            var portStr = commaIdx >= 0 ? raw[..commaIdx].Trim() : raw;
-            if (int.TryParse(portStr, CultureInfo.InvariantCulture, out var fwdPort) && fwdPort > 0)
+            var entries = val.ToString().Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            if (entries.Length > 0 &&
+                TryParseNonNegativeInt(entries[^1], out var fwdPort) &&
+                fwdPort is > 0 and <= 65535)
+            {
                 return $"fwdport_{fwdPort}";
+            }
         }
 
         var localPort = context.Connection.LocalPort;
-        return localPort > 0 ? $"fwdport_{localPort}" : "fwdport_unknown";
+        return localPort is > 0 and <= 65535 ? $"fwdport_{localPort}" : "fwdport_unknown";
     }
 
     /// <summary>
@@ -213,15 +221,17 @@ public static partial class KyrolusRateLimitPartitionKeys
     /// <param name="context">The active HTTP context.</param>
     /// <param name="clientKeyResolver">An optional function resolving the client's identity. If null, defaults to <see cref="GetClientIpKey(HttpContext)"/>.</param>
     /// <param name="forwardedPortHeader">The forwarded port header to inspect.</param>
+    /// <param name="isTrustedProxy">Predicate validating whether the immediate connecting remote IP is an authorized reverse proxy.</param>
     /// <returns>A compound key formatted as <c>"{fwdPortKey}:{clientKey}"</c>.</returns>
     public static string GetForwardedPortAndClientKey(
         HttpContext context,
         Func<HttpContext, string>? clientKeyResolver = null,
-        string forwardedPortHeader = "X-Forwarded-Port")
+        string forwardedPortHeader = "X-Forwarded-Port",
+        Func<IPAddress, bool>? isTrustedProxy = null)
     {
         ArgumentNullException.ThrowIfNull(context);
 
-        var portKey = GetForwardedPortKey(context, forwardedPortHeader);
+        var portKey = GetForwardedPortKey(context, forwardedPortHeader, isTrustedProxy);
         var clientKey = clientKeyResolver?.Invoke(context) ?? GetClientIpKey(context);
         return $"{portKey}:{clientKey}";
     }

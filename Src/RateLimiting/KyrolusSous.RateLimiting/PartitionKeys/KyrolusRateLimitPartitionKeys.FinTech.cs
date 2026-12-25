@@ -16,16 +16,24 @@ public static partial class KyrolusRateLimitPartitionKeys
         "X-PSP"
     ];
 
+    private static readonly HashSet<string> AllowedProcessors = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "stripe", "adyen", "paypal", "paymob", "fawry", "checkout", "braintree", "square", "worldpay", "klarna", "tap", "moyasar"
+    };
+
     /// <summary>
     /// Resolves a partition key based on the targeted Payment Service Provider or Payment Processor (<c>"fin_proc_stripe"</c>, <c>"fin_proc_adyen"</c>, <c>"fin_proc_paypal"</c>).
-    /// Prevents downtime or rate-limit throttling from one upstream payment gateway from impacting other checkout routes.
+    /// Requires a non-null <paramref name="isTrustedProxy"/> predicate before honoring upstream payment headers, and allowlists known processors.
     /// </summary>
-    /// <param name="context">The active HTTP context.</param>
-    /// <param name="processorHeaderCandidates">Optional prioritized list of header names.</param>
-    /// <returns>The payment processor partition key formatted as <c>"fin_proc_{name}"</c>, or <c>"fin_proc_unknown"</c>.</returns>
-    public static string GetPaymentProcessorKey(HttpContext context, string[]? processorHeaderCandidates = null)
+    public static string GetPaymentProcessorKey(
+        HttpContext context,
+        string[]? processorHeaderCandidates = null,
+        Func<IPAddress, bool>? isTrustedProxy = null)
     {
         ArgumentNullException.ThrowIfNull(context);
+
+        if (!IsTrustedProxy(context, isTrustedProxy))
+            return "fin_proc_unknown";
 
         var candidates = processorHeaderCandidates is { Length: > 0 } ? processorHeaderCandidates : DefaultProcessorHeaders;
         foreach (var header in candidates)
@@ -33,8 +41,10 @@ public static partial class KyrolusRateLimitPartitionKeys
             if (context.Request.Headers.TryGetValue(header, out var val) && !string.IsNullOrWhiteSpace(val))
             {
                 var raw = val.ToString().Trim().ToLowerInvariant();
-                if (!string.IsNullOrWhiteSpace(raw))
-                    return $"fin_proc_{SanitizeSegment(raw)}";
+                if (AllowedProcessors.Contains(raw))
+                    return $"fin_proc_{raw}";
+
+                return "fin_proc_unknown";
             }
         }
 
@@ -44,18 +54,15 @@ public static partial class KyrolusRateLimitPartitionKeys
     /// <summary>
     /// Resolves a compound partition key combining the payment processor with a client partition key.
     /// </summary>
-    /// <param name="context">The active HTTP context.</param>
-    /// <param name="clientKeyResolver">An optional function resolving the client's identity. If null, defaults to <see cref="GetClientIpKey(HttpContext)"/>.</param>
-    /// <param name="processorHeaderCandidates">Optional prioritized list of header names.</param>
-    /// <returns>A compound key formatted as <c>"{processorKey}:{clientKey}"</c>.</returns>
     public static string GetPaymentProcessorAndClientKey(
         HttpContext context,
         Func<HttpContext, string>? clientKeyResolver = null,
-        string[]? processorHeaderCandidates = null)
+        string[]? processorHeaderCandidates = null,
+        Func<IPAddress, bool>? isTrustedProxy = null)
     {
         ArgumentNullException.ThrowIfNull(context);
 
-        var procKey = GetPaymentProcessorKey(context, processorHeaderCandidates);
+        var procKey = GetPaymentProcessorKey(context, processorHeaderCandidates, isTrustedProxy);
         var clientKey = clientKeyResolver?.Invoke(context) ?? GetClientIpKey(context);
         return $"{procKey}:{clientKey}";
     }
@@ -80,18 +87,22 @@ public static partial class KyrolusRateLimitPartitionKeys
         HttpContext context,
         decimal micropaymentThreshold = 5m,
         decimal highValueThreshold = 10000m,
-        string[]? amountHeaderCandidates = null)
+        string[]? amountHeaderCandidates = null,
+        Func<IPAddress, bool>? isTrustedProxy = null)
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentOutOfRangeException.ThrowIfNegative(micropaymentThreshold);
         ArgumentOutOfRangeException.ThrowIfLessThan(highValueThreshold, micropaymentThreshold);
+
+        if (!IsTrustedProxy(context, isTrustedProxy))
+            return "fin_amount_unspecified";
 
         var candidates = amountHeaderCandidates is { Length: > 0 } ? amountHeaderCandidates : DefaultAmountHeaders;
         foreach (var header in candidates)
         {
             if (context.Request.Headers.TryGetValue(header, out var val) && !string.IsNullOrWhiteSpace(val))
             {
-                if (decimal.TryParse(val.ToString().Trim(), CultureInfo.InvariantCulture, out var amount))
+                if (decimal.TryParse(val.ToString().Trim(), NumberStyles.Number, CultureInfo.InvariantCulture, out var amount) && amount > 0m)
                 {
                     if (amount <= micropaymentThreshold)
                         return "fin_amount_micropayment";
@@ -99,6 +110,8 @@ public static partial class KyrolusRateLimitPartitionKeys
                         return "fin_amount_high_value";
                     return "fin_amount_standard";
                 }
+
+                return "fin_amount_unspecified";
             }
         }
 
@@ -108,22 +121,17 @@ public static partial class KyrolusRateLimitPartitionKeys
     /// <summary>
     /// Resolves a compound partition key combining the transaction amount tier with a client partition key.
     /// </summary>
-    /// <param name="context">The active HTTP context.</param>
-    /// <param name="clientKeyResolver">An optional function resolving the client's identity. If null, defaults to <see cref="GetClientIpKey(HttpContext)"/>.</param>
-    /// <param name="micropaymentThreshold">Threshold for micropayments.</param>
-    /// <param name="highValueThreshold">Threshold for high value transactions.</param>
-    /// <param name="amountHeaderCandidates">Optional prioritized list of header names.</param>
-    /// <returns>A compound key formatted as <c>"{amountTierKey}:{clientKey}"</c>.</returns>
     public static string GetTransactionAmountTierAndClientKey(
         HttpContext context,
         Func<HttpContext, string>? clientKeyResolver = null,
         decimal micropaymentThreshold = 5m,
         decimal highValueThreshold = 10000m,
-        string[]? amountHeaderCandidates = null)
+        string[]? amountHeaderCandidates = null,
+        Func<IPAddress, bool>? isTrustedProxy = null)
     {
         ArgumentNullException.ThrowIfNull(context);
 
-        var amountKey = GetTransactionAmountTierKey(context, micropaymentThreshold, highValueThreshold, amountHeaderCandidates);
+        var amountKey = GetTransactionAmountTierKey(context, micropaymentThreshold, highValueThreshold, amountHeaderCandidates, isTrustedProxy);
         var clientKey = clientKeyResolver?.Invoke(context) ?? GetClientIpKey(context);
         return $"{amountKey}:{clientKey}";
     }
@@ -143,9 +151,15 @@ public static partial class KyrolusRateLimitPartitionKeys
     /// <param name="context">The active HTTP context.</param>
     /// <param name="cardHeaderCandidates">Optional prioritized list of header names.</param>
     /// <returns>The card network partition key formatted as <c>"card_{brand}"</c>, or <c>"card_unknown"</c>.</returns>
-    public static string GetCardNetworkKey(HttpContext context, string[]? cardHeaderCandidates = null)
+    public static string GetCardNetworkKey(
+        HttpContext context,
+        string[]? cardHeaderCandidates = null,
+        Func<IPAddress, bool>? isTrustedProxy = null)
     {
         ArgumentNullException.ThrowIfNull(context);
+
+        if (!IsTrustedProxy(context, isTrustedProxy))
+            return "card_unknown";
 
         var candidates = cardHeaderCandidates is { Length: > 0 } ? cardHeaderCandidates : DefaultCardHeaders;
         foreach (var header in candidates)
@@ -153,16 +167,18 @@ public static partial class KyrolusRateLimitPartitionKeys
             if (context.Request.Headers.TryGetValue(header, out var val) && !string.IsNullOrWhiteSpace(val))
             {
                 var raw = val.ToString().Trim().ToLowerInvariant();
-                if (raw.Contains("visa")) return "card_visa";
-                if (raw.Contains("mastercard") || raw.Contains("master_card") || raw.Contains("mc")) return "card_mastercard";
-                if (raw.Contains("amex") || raw.Contains("american_express")) return "card_amex";
-                if (raw.Contains("discover")) return "card_discover";
-                if (raw.Contains("unionpay") || raw.Contains("cup")) return "card_unionpay";
-                if (raw.Contains("jcb")) return "card_jcb";
-                if (raw.Contains("mada")) return "card_mada";
-                if (raw.Contains("meeza")) return "card_meeza";
-
-                return $"card_{SanitizeSegment(raw)}";
+                return raw switch
+                {
+                    "visa" => "card_visa",
+                    "mastercard" or "master_card" or "mc" => "card_mastercard",
+                    "amex" or "american_express" => "card_amex",
+                    "discover" => "card_discover",
+                    "unionpay" or "cup" => "card_unionpay",
+                    "jcb" => "card_jcb",
+                    "mada" => "card_mada",
+                    "meeza" => "card_meeza",
+                    _ => "card_unknown"
+                };
             }
         }
 
@@ -172,18 +188,15 @@ public static partial class KyrolusRateLimitPartitionKeys
     /// <summary>
     /// Resolves a compound partition key combining the card network brand with a client partition key.
     /// </summary>
-    /// <param name="context">The active HTTP context.</param>
-    /// <param name="clientKeyResolver">An optional function resolving the client's identity. If null, defaults to <see cref="GetClientIpKey(HttpContext)"/>.</param>
-    /// <param name="cardHeaderCandidates">Optional prioritized list of header names.</param>
-    /// <returns>A compound key formatted as <c>"{cardNetworkKey}:{clientKey}"</c>.</returns>
     public static string GetCardNetworkAndClientKey(
         HttpContext context,
         Func<HttpContext, string>? clientKeyResolver = null,
-        string[]? cardHeaderCandidates = null)
+        string[]? cardHeaderCandidates = null,
+        Func<IPAddress, bool>? isTrustedProxy = null)
     {
         ArgumentNullException.ThrowIfNull(context);
 
-        var cardKey = GetCardNetworkKey(context, cardHeaderCandidates);
+        var cardKey = GetCardNetworkKey(context, cardHeaderCandidates, isTrustedProxy);
         var clientKey = clientKeyResolver?.Invoke(context) ?? GetClientIpKey(context);
         return $"{cardKey}:{clientKey}";
     }
@@ -192,22 +205,23 @@ public static partial class KyrolusRateLimitPartitionKeys
     /// Resolves a partition key based on the payment clearing rail or Open Banking protocol (<c>"fin_rail_instant"</c>, <c>"fin_rail_batch"</c>, <c>"fin_rail_standard"</c>).
     /// Segregates real-time rails (SEPA Instant, FedNow, FasterPayments, PIX) from asynchronous settlement rails (ACH, BACS).
     /// </summary>
-    /// <param name="context">The active HTTP context.</param>
-    /// <returns>The payment rail partition key.</returns>
-    public static string GetPaymentRailKey(HttpContext context)
+    public static string GetPaymentRailKey(HttpContext context, Func<IPAddress, bool>? isTrustedProxy = null)
     {
         ArgumentNullException.ThrowIfNull(context);
+
+        if (!IsTrustedProxy(context, isTrustedProxy))
+            return "fin_rail_standard";
 
         if (context.Request.Headers.TryGetValue("X-Payment-Rail", out var val) ||
             context.Request.Headers.TryGetValue("X-Clearing-System", out val))
         {
             var raw = val.ToString().Trim().ToLowerInvariant();
-            if (raw.Contains("instant") || raw.Contains("fednow") || raw.Contains("faster") || raw.Contains("pix") || raw.Contains("sepa_instant"))
-                return "fin_rail_instant";
-            if (raw.Contains("ach") || raw.Contains("bacs") || raw.Contains("batch"))
-                return "fin_rail_batch";
-
-            return $"fin_rail_{SanitizeSegment(raw)}";
+            return raw switch
+            {
+                "instant" or "fednow" or "faster" or "fasterpayments" or "pix" or "sepa_instant" => "fin_rail_instant",
+                "ach" or "bacs" or "batch" => "fin_rail_batch",
+                _ => "fin_rail_standard"
+            };
         }
 
         return "fin_rail_standard";
@@ -216,14 +230,14 @@ public static partial class KyrolusRateLimitPartitionKeys
     /// <summary>
     /// Resolves a compound partition key combining the payment clearing rail with a client partition key.
     /// </summary>
-    /// <param name="context">The active HTTP context.</param>
-    /// <param name="clientKeyResolver">An optional function resolving the client's identity. If null, defaults to <see cref="GetClientIpKey(HttpContext)"/>.</param>
-    /// <returns>A compound key formatted as <c>"{railKey}:{clientKey}"</c>.</returns>
-    public static string GetPaymentRailAndClientKey(HttpContext context, Func<HttpContext, string>? clientKeyResolver = null)
+    public static string GetPaymentRailAndClientKey(
+        HttpContext context,
+        Func<HttpContext, string>? clientKeyResolver = null,
+        Func<IPAddress, bool>? isTrustedProxy = null)
     {
         ArgumentNullException.ThrowIfNull(context);
 
-        var railKey = GetPaymentRailKey(context);
+        var railKey = GetPaymentRailKey(context, isTrustedProxy);
         var clientKey = clientKeyResolver?.Invoke(context) ?? GetClientIpKey(context);
         return $"{railKey}:{clientKey}";
     }

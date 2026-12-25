@@ -25,8 +25,10 @@ public static partial class KyrolusRateLimitPartitionKeys
             var raw = val.ToString().Trim();
             if (!string.IsNullOrWhiteSpace(raw))
             {
-                var p = prefix ?? headerName.Trim().ToLowerInvariant();
-                return $"{p}_{raw}";
+                var p = SanitizeSegment(prefix ?? headerName, 32);
+                var safe = SanitizeSegment(raw, MaxSegmentLength);
+                if (!string.IsNullOrEmpty(safe))
+                    return $"{p}_{safe}";
             }
         }
 
@@ -69,7 +71,7 @@ public static partial class KyrolusRateLimitPartitionKeys
         {
             var raw = cookieVal.Trim();
             if (!string.IsNullOrWhiteSpace(raw))
-                return $"cookie_{raw}";
+                return $"cookie_{HashPartitionSegment(raw)}";
         }
 
         return $"ip_{GetClientIpKey(context)}";
@@ -109,8 +111,10 @@ public static partial class KyrolusRateLimitPartitionKeys
             var raw = val.ToString().Trim();
             if (!string.IsNullOrWhiteSpace(raw))
             {
-                var p = prefix ?? queryParameterName.Trim().ToLowerInvariant();
-                return $"{p}_{raw}";
+                var p = SanitizeSegment(prefix ?? queryParameterName, 32);
+                var safe = SanitizeSegment(raw, MaxSegmentLength);
+                if (!string.IsNullOrEmpty(safe))
+                    return $"{p}_{safe}";
             }
         }
 
@@ -132,7 +136,8 @@ public static partial class KyrolusRateLimitPartitionKeys
         if (string.IsNullOrWhiteSpace(host))
             return "host_unknown";
 
-        return $"host_{host.Trim().ToLowerInvariant()}";
+        var sanitized = SanitizeSegment(host, MaxSegmentLength);
+        return string.IsNullOrEmpty(sanitized) ? "host_unknown" : $"host_{sanitized}";
     }
 
     /// <summary>
@@ -183,10 +188,9 @@ public static partial class KyrolusRateLimitPartitionKeys
         if (context.Request.Headers.TryGetValue("Origin", out var val) && !string.IsNullOrWhiteSpace(val))
         {
             var raw = val.ToString().Trim();
-            if (Uri.TryCreate(raw, UriKind.Absolute, out var uri))
-                return $"origin_{uri.Host.ToLowerInvariant()}";
-
-            return $"origin_{raw.ToLowerInvariant()}";
+            var target = Uri.TryCreate(raw, UriKind.Absolute, out var uri) ? uri.Host : raw;
+            var sanitized = SanitizeSegment(target, MaxSegmentLength);
+            return string.IsNullOrEmpty(sanitized) ? "origin_unknown" : $"origin_{sanitized}";
         }
 
         return "origin_unknown";
@@ -241,9 +245,9 @@ public static partial class KyrolusRateLimitPartitionKeys
         {
             if (context.Request.Headers.TryGetValue(header, out var val) && !string.IsNullOrWhiteSpace(val))
             {
-                var raw = val.ToString().Trim();
-                if (!string.IsNullOrWhiteSpace(raw))
-                    return $"version_{raw.ToLowerInvariant()}";
+                var sanitized = SanitizeSegment(val.ToString(), 24);
+                if (!string.IsNullOrWhiteSpace(sanitized))
+                    return $"version_{sanitized}";
             }
         }
 
@@ -252,9 +256,9 @@ public static partial class KyrolusRateLimitPartitionKeys
         {
             if (context.Request.Query.TryGetValue(q, out var val) && !string.IsNullOrWhiteSpace(val))
             {
-                var raw = val.ToString().Trim();
-                if (!string.IsNullOrWhiteSpace(raw))
-                    return $"version_{raw.ToLowerInvariant()}";
+                var sanitized = SanitizeSegment(val.ToString(), 24);
+                if (!string.IsNullOrWhiteSpace(sanitized))
+                    return $"version_{sanitized}";
             }
         }
 
@@ -264,8 +268,12 @@ public static partial class KyrolusRateLimitPartitionKeys
             var segments = path.Split('/', StringSplitOptions.RemoveEmptyEntries);
             foreach (var seg in segments)
             {
-                if (seg.Length >= 2 && (seg[0] == 'v' || seg[0] == 'V') && char.IsDigit(seg[1]))
-                    return $"version_{seg.ToLowerInvariant()}";
+                if (seg.Length >= 2 && (seg[0] == 'v' || seg[0] == 'V') && seg[1] is >= '0' and <= '9')
+                {
+                    var sanitized = SanitizeSegment(seg, 24);
+                    if (!string.IsNullOrEmpty(sanitized))
+                        return $"version_{sanitized}";
+                }
             }
         }
 

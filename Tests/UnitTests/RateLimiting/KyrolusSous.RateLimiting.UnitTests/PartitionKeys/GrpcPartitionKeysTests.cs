@@ -31,8 +31,9 @@ public sealed class GrpcPartitionKeysTests
         KyrolusRateLimitPartitionKeys.GetGrpcCallTypeKey(callContext).ShouldBe("grpc_unary");
 
         callContext.Request.Headers["X-Grpc-Call-Type"] = "bidi_streaming";
-        KyrolusRateLimitPartitionKeys.GetGrpcCallTypeKey(callContext).ShouldBe("grpc_bidi_streaming");
-        KyrolusRateLimitPartitionKeys.GetGrpcCallTypeAndClientKey(callContext).ShouldBe("grpc_bidi_streaming:198.51.100.42");
+        KyrolusRateLimitPartitionKeys.GetGrpcCallTypeKey(callContext).ShouldBe("grpc_unary");
+        KyrolusRateLimitPartitionKeys.GetGrpcCallTypeKey(callContext, ip => ip.Equals(BaseIp)).ShouldBe("grpc_bidi_streaming");
+        KyrolusRateLimitPartitionKeys.GetGrpcCallTypeAndClientKey(callContext, isTrustedProxy: ip => ip.Equals(BaseIp)).ShouldBe("grpc_bidi_streaming:198.51.100.42");
 
         // gRPC Timeout Deadline Budget
         var deadlineContext = new DefaultHttpContext();

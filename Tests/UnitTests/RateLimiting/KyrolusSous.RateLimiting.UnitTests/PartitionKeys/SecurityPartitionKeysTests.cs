@@ -16,11 +16,12 @@ public sealed class SecurityPartitionKeysTests
         var context = new DefaultHttpContext();
         context.Connection.RemoteIpAddress = BaseIp;
 
-        // Country
+        // Country (fails closed without trusted proxy)
         KyrolusRateLimitPartitionKeys.GetGeoCountryKey(context).ShouldBe("country_unknown");
         context.Request.Headers["CF-IPCountry"] = "eg";
-        KyrolusRateLimitPartitionKeys.GetGeoCountryKey(context).ShouldBe("country_EG");
-        KyrolusRateLimitPartitionKeys.GetGeoCountryAndClientKey(context).ShouldBe("country_EG:198.51.100.42");
+        KyrolusRateLimitPartitionKeys.GetGeoCountryKey(context).ShouldBe("country_unknown");
+        KyrolusRateLimitPartitionKeys.GetGeoCountryKey(context, isTrustedProxy: ip => ip.Equals(BaseIp)).ShouldBe("country_EG");
+        KyrolusRateLimitPartitionKeys.GetGeoCountryAndClientKey(context, isTrustedProxy: ip => ip.Equals(BaseIp)).ShouldBe("country_EG:198.51.100.42");
 
         // City
         var cityContext = new DefaultHttpContext();
@@ -142,9 +143,11 @@ public sealed class SecurityPartitionKeysTests
         var context = new DefaultHttpContext();
         context.Connection.RemoteIpAddress = BaseIp;
 
-        // Idempotency Key
+        // Idempotency Key (scoped by client IP hash and SHA-256 hashed)
         context.Request.Headers["Idempotency-Key"] = "fin_tx_7b8b54b0";
-        KyrolusRateLimitPartitionKeys.GetIdempotencyKey(context).ShouldBe("idempotency_fin_tx_7b8b54b0");
+        var idempKey = KyrolusRateLimitPartitionKeys.GetIdempotencyKey(context);
+        idempKey.ShouldStartWith("idempotency_");
+        idempKey.ShouldNotContain("fin_tx_7b8b54b0");
 
         // Timestamp Skew
         var now = DateTimeOffset.UtcNow;
@@ -171,11 +174,12 @@ public sealed class SecurityPartitionKeysTests
         KyrolusRateLimitPartitionKeys.GetHeaderOrderingAnomalyKey(uaContext).ShouldBe("client_automation");
         KyrolusRateLimitPartitionKeys.GetHeaderOrderingAnomalyAndClientKey(uaContext).ShouldBe("client_automation:198.51.100.42");
 
-        // WAF IP Threat Score
+        // WAF IP Threat Score (fails closed without trusted proxy)
         var threatContext = new DefaultHttpContext();
         threatContext.Connection.RemoteIpAddress = BaseIp;
         threatContext.Request.Headers["CF-Threat-Score"] = "30";
-        KyrolusRateLimitPartitionKeys.GetIpReputationScoreKey(threatContext).ShouldBe("threat_low");
-        KyrolusRateLimitPartitionKeys.GetIpReputationScoreAndClientKey(threatContext).ShouldBe("threat_low:198.51.100.42");
+        KyrolusRateLimitPartitionKeys.GetIpReputationScoreKey(threatContext).ShouldBe("threat_unknown");
+        KyrolusRateLimitPartitionKeys.GetIpReputationScoreKey(threatContext, ip => ip.Equals(BaseIp)).ShouldBe("threat_low");
+        KyrolusRateLimitPartitionKeys.GetIpReputationScoreAndClientKey(threatContext, isTrustedProxy: ip => ip.Equals(BaseIp)).ShouldBe("threat_low:198.51.100.42");
     }
 }

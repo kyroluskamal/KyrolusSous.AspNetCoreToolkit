@@ -16,7 +16,9 @@ public sealed class TopologyPartitionKeysTests
         var context = new DefaultHttpContext();
         context.Connection.RemoteIpAddress = BaseIp;
 
-        // DB Replica Intent
+        Func<IPAddress, bool> trusted = ip => ip.Equals(BaseIp);
+
+        // DB Replica Intent (fails closed without trusted proxy)
         context.Request.Method = "GET";
         KyrolusRateLimitPartitionKeys.GetDatabaseReplicaIntentKey(context).ShouldBe("db_replica");
         KyrolusRateLimitPartitionKeys.GetDatabaseReplicaIntentAndClientKey(context).ShouldBe("db_replica:198.51.100.42");
@@ -25,24 +27,27 @@ public sealed class TopologyPartitionKeysTests
         KyrolusRateLimitPartitionKeys.GetDatabaseReplicaIntentKey(context).ShouldBe("db_primary");
 
         context.Request.Headers["X-Database-Target"] = "replica";
-        KyrolusRateLimitPartitionKeys.GetDatabaseReplicaIntentKey(context).ShouldBe("db_replica");
+        KyrolusRateLimitPartitionKeys.GetDatabaseReplicaIntentKey(context).ShouldBe("db_primary");
+        KyrolusRateLimitPartitionKeys.GetDatabaseReplicaIntentKey(context, isTrustedProxy: trusted).ShouldBe("db_replica");
 
-        // Data Residency
+        // Data Residency (fails closed without trusted proxy)
         var resContext = new DefaultHttpContext();
         resContext.Connection.RemoteIpAddress = BaseIp;
         KyrolusRateLimitPartitionKeys.GetDataResidencyKey(resContext).ShouldBe("residency_global");
 
         resContext.Request.Headers["X-Data-Residency"] = "eu-gdpr";
-        KyrolusRateLimitPartitionKeys.GetDataResidencyKey(resContext).ShouldBe("residency_eu-gdpr");
-        KyrolusRateLimitPartitionKeys.GetDataResidencyAndClientKey(resContext).ShouldBe("residency_eu-gdpr:198.51.100.42");
+        KyrolusRateLimitPartitionKeys.GetDataResidencyKey(resContext).ShouldBe("residency_global");
+        KyrolusRateLimitPartitionKeys.GetDataResidencyKey(resContext, isTrustedProxy: trusted).ShouldBe("residency_eu-gdpr");
+        KyrolusRateLimitPartitionKeys.GetDataResidencyAndClientKey(resContext, isTrustedProxy: trusted).ShouldBe("residency_eu-gdpr:198.51.100.42");
 
-        // Tenant Database Shard
+        // Tenant Database Shard (fails closed without trusted proxy)
         var shardContext = new DefaultHttpContext();
         shardContext.Connection.RemoteIpAddress = BaseIp;
         KyrolusRateLimitPartitionKeys.GetTenantDatabaseShardKey(shardContext).ShouldBe("dbshard_default");
 
         shardContext.Request.Headers["X-Tenant-Shard"] = "cluster_db_07";
-        KyrolusRateLimitPartitionKeys.GetTenantDatabaseShardKey(shardContext).ShouldBe("dbshard_cluster_db_07");
-        KyrolusRateLimitPartitionKeys.GetTenantDatabaseShardAndClientKey(shardContext).ShouldBe("dbshard_cluster_db_07:198.51.100.42");
+        KyrolusRateLimitPartitionKeys.GetTenantDatabaseShardKey(shardContext).ShouldBe("dbshard_default");
+        KyrolusRateLimitPartitionKeys.GetTenantDatabaseShardKey(shardContext, isTrustedProxy: trusted).ShouldBe("dbshard_cluster_db_07");
+        KyrolusRateLimitPartitionKeys.GetTenantDatabaseShardAndClientKey(shardContext, isTrustedProxy: trusted).ShouldBe("dbshard_cluster_db_07:198.51.100.42");
     }
 }

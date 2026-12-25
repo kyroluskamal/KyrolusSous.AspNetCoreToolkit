@@ -31,7 +31,12 @@ public static partial class KyrolusRateLimitPartitionKeys
             var serviceName = dotIdx >= 0 && dotIdx < rawService.Length - 1 ? rawService[(dotIdx + 1)..] : rawService;
             var methodName = segments[1];
 
-            return $"grpc_{SanitizeSegment(serviceName)}_{SanitizeSegment(methodName)}";
+            var safeService = SanitizeSegment(serviceName, 48);
+            var safeMethod = SanitizeSegment(methodName, 48);
+            if (string.IsNullOrEmpty(safeService) || string.IsNullOrEmpty(safeMethod))
+                return "grpc_non_rpc";
+
+            return $"grpc_{safeService}_{safeMethod}";
         }
 
         return "grpc_non_rpc";
@@ -58,17 +63,18 @@ public static partial class KyrolusRateLimitPartitionKeys
     /// </summary>
     /// <param name="context">The active HTTP context.</param>
     /// <returns>The gRPC call pattern partition key.</returns>
-    public static string GetGrpcCallTypeKey(HttpContext context)
+    public static string GetGrpcCallTypeKey(HttpContext context, Func<IPAddress, bool>? isTrustedProxy = null)
     {
         ArgumentNullException.ThrowIfNull(context);
 
-        if (context.Request.Headers.TryGetValue("X-Grpc-Call-Type", out var val) && !string.IsNullOrWhiteSpace(val))
+        if (IsTrustedProxy(context, isTrustedProxy) &&
+            context.Request.Headers.TryGetValue("X-Grpc-Call-Type", out var val) && !string.IsNullOrWhiteSpace(val))
         {
             var raw = val.ToString().Trim().ToLowerInvariant();
-            if (raw.Contains("bidi")) return "grpc_bidi_streaming";
-            if (raw.Contains("client")) return "grpc_client_streaming";
-            if (raw.Contains("server")) return "grpc_server_streaming";
-            if (raw.Contains("unary")) return "grpc_unary";
+            if (raw.Contains("bidi", StringComparison.Ordinal)) return "grpc_bidi_streaming";
+            if (raw.Contains("client", StringComparison.Ordinal)) return "grpc_client_streaming";
+            if (raw.Contains("server", StringComparison.Ordinal)) return "grpc_server_streaming";
+            if (raw.Contains("unary", StringComparison.Ordinal)) return "grpc_unary";
         }
 
         var ct = context.Request.ContentType;
@@ -81,14 +87,14 @@ public static partial class KyrolusRateLimitPartitionKeys
     /// <summary>
     /// Resolves a compound partition key combining the gRPC call pattern with a client partition key.
     /// </summary>
-    /// <param name="context">The active HTTP context.</param>
-    /// <param name="clientKeyResolver">An optional function resolving the client's identity. If null, defaults to <see cref="GetClientIpKey(HttpContext)"/>.</param>
-    /// <returns>A compound key formatted as <c>"{callTypeKey}:{clientKey}"</c>.</returns>
-    public static string GetGrpcCallTypeAndClientKey(HttpContext context, Func<HttpContext, string>? clientKeyResolver = null)
+    public static string GetGrpcCallTypeAndClientKey(
+        HttpContext context,
+        Func<HttpContext, string>? clientKeyResolver = null,
+        Func<IPAddress, bool>? isTrustedProxy = null)
     {
         ArgumentNullException.ThrowIfNull(context);
 
-        var callKey = GetGrpcCallTypeKey(context);
+        var callKey = GetGrpcCallTypeKey(context, isTrustedProxy);
         var clientKey = clientKeyResolver?.Invoke(context) ?? GetClientIpKey(context);
         return $"{callKey}:{clientKey}";
     }
@@ -117,7 +123,9 @@ public static partial class KyrolusRateLimitPartitionKeys
             {
                 var unit = raw[^1];
                 var numberPart = raw[..^1];
-                if (double.TryParse(numberPart, CultureInfo.InvariantCulture, out var timeoutValue))
+                if (double.TryParse(numberPart, NumberStyles.Float, CultureInfo.InvariantCulture, out var timeoutValue) &&
+                    double.IsFinite(timeoutValue) &&
+                    timeoutValue > 0)
                 {
                     var seconds = unit switch
                     {
@@ -127,8 +135,11 @@ public static partial class KyrolusRateLimitPartitionKeys
                         'm' => timeoutValue / 1000.0,
                         'u' => timeoutValue / 1000000.0,
                         'n' => timeoutValue / 1000000000.0,
-                        _ => timeoutValue
+                        _ => -1
                     };
+
+                    if (seconds < 0 || !double.IsFinite(seconds))
+                        return "grpc_deadline_none";
 
                     if (seconds <= tightTimeoutSeconds)
                         return "grpc_deadline_tight";

@@ -19,13 +19,14 @@ public static partial class KyrolusRateLimitPartitionKeys
         ArgumentNullException.ThrowIfNull(context);
         ArgumentException.ThrowIfNullOrWhiteSpace(headerName);
 
+        var clientScope = HashPartitionSegment(GetClientIpKey(context), 8);
         if (context.Request.Headers.TryGetValue(headerName, out var val) && !string.IsNullOrWhiteSpace(val))
         {
             var raw = val.ToString().Trim();
             if (!string.IsNullOrWhiteSpace(raw))
             {
-                var p = prefix ?? "idempotency";
-                return $"{p}_{raw}";
+                var p = SanitizeSegment(prefix ?? "idempotency", 24);
+                return $"{p}_{clientScope}_{HashPartitionSegment(raw)}";
             }
         }
 
@@ -36,8 +37,8 @@ public static partial class KyrolusRateLimitPartitionKeys
             var raw = altVal.ToString().Trim();
             if (!string.IsNullOrWhiteSpace(raw))
             {
-                var p = prefix ?? "idempotency";
-                return $"{p}_{raw}";
+                var p = SanitizeSegment(prefix ?? "idempotency", 24);
+                return $"{p}_{clientScope}_{HashPartitionSegment(raw)}";
             }
         }
 
@@ -62,37 +63,41 @@ public static partial class KyrolusRateLimitPartitionKeys
     /// <param name="countryHeaderCandidates">Optional prioritized list of header names to search for country code. If null, defaults to standard CDN headers.</param>
     /// <param name="fallbackCountry">The fallback country code to use when no header matches. Defaults to <c>"unknown"</c>.</param>
     /// <returns>The country partition key formatted as <c>"country_{code}"</c> in uppercase.</returns>
-    public static string GetGeoCountryKey(HttpContext context, string[]? countryHeaderCandidates = null, string fallbackCountry = "unknown")
+    public static string GetGeoCountryKey(
+        HttpContext context,
+        string[]? countryHeaderCandidates = null,
+        string fallbackCountry = "unknown",
+        Func<IPAddress, bool>? isTrustedProxy = null)
     {
         ArgumentNullException.ThrowIfNull(context);
 
-        var candidates = countryHeaderCandidates is { Length: > 0 } ? countryHeaderCandidates : DefaultCountryHeaders;
-        foreach (var header in candidates)
+        if (IsTrustedProxy(context, isTrustedProxy))
         {
-            if (context.Request.Headers.TryGetValue(header, out var val) && !string.IsNullOrWhiteSpace(val))
+            var candidates = countryHeaderCandidates is { Length: > 0 } ? countryHeaderCandidates : DefaultCountryHeaders;
+            foreach (var header in candidates)
             {
-                var code = val.ToString().Trim();
-                if (!string.IsNullOrWhiteSpace(code))
-                    return $"country_{code.ToUpperInvariant()}";
+                if (context.Request.Headers.TryGetValue(header, out var val) && !string.IsNullOrWhiteSpace(val))
+                {
+                    var sanitized = SanitizeSegment(val.ToString(), 8);
+                    if (!string.IsNullOrWhiteSpace(sanitized))
+                        return $"country_{sanitized.ToUpperInvariant()}";
+                }
             }
         }
 
-        return $"country_{fallbackCountry.Trim().ToLowerInvariant()}";
+        var safeFallback = SanitizeSegment(fallbackCountry, 16);
+        return string.IsNullOrEmpty(safeFallback) ? "country_unknown" : $"country_{safeFallback}";
     }
 
-    /// <summary>
-    /// Resolves a compound partition key combining the geographic country code with a client partition key.
-    /// Enables regional rate limiting while preserving individual client fairness within that country.
-    /// </summary>
-    /// <param name="context">The active HTTP context.</param>
-    /// <param name="clientKeyResolver">An optional function resolving the client's identity. If null, defaults to <see cref="GetClientIpKey(HttpContext)"/>.</param>
-    /// <param name="countryHeaderCandidates">Optional prioritized list of header names to search for country code.</param>
-    /// <returns>A compound key formatted as <c>"{countryKey}:{clientKey}"</c>.</returns>
-    public static string GetGeoCountryAndClientKey(HttpContext context, Func<HttpContext, string>? clientKeyResolver = null, string[]? countryHeaderCandidates = null)
+    public static string GetGeoCountryAndClientKey(
+        HttpContext context,
+        Func<HttpContext, string>? clientKeyResolver = null,
+        string[]? countryHeaderCandidates = null,
+        Func<IPAddress, bool>? isTrustedProxy = null)
     {
         ArgumentNullException.ThrowIfNull(context);
 
-        var countryKey = GetGeoCountryKey(context, countryHeaderCandidates);
+        var countryKey = GetGeoCountryKey(context, countryHeaderCandidates, isTrustedProxy: isTrustedProxy);
         var clientKey = clientKeyResolver?.Invoke(context) ?? GetClientIpKey(context);
         return $"{countryKey}:{clientKey}";
     }
@@ -765,35 +770,30 @@ public static partial class KyrolusRateLimitPartitionKeys
     {
         ArgumentNullException.ThrowIfNull(context);
 
-        if (!context.Request.HasFormContentType)
+        // Never trigger synchronous Request.Form body parsing before rate limiting.
+        var formFeature = context.Features.Get<Microsoft.AspNetCore.Http.Features.IFormFeature>();
+        if (formFeature?.Form is null)
             return "ext_none";
 
-        try
-        {
-            var files = context.Request.Form.Files;
-            if (files.Count == 0)
-                return "ext_none";
-
-            var hasScriptable = false;
-            foreach (var file in files)
-            {
-                var ext = Path.GetExtension(file.FileName);
-                if (string.IsNullOrWhiteSpace(ext))
-                    continue;
-
-                if (ExecutableExtensions.Contains(ext))
-                    return "ext_executable";
-
-                if (ScriptableExtensions.Contains(ext))
-                    hasScriptable = true;
-            }
-
-            return hasScriptable ? "ext_scriptable" : "ext_standard";
-        }
-        catch
-        {
+        var files = formFeature.Form.Files;
+        if (files.Count == 0)
             return "ext_none";
+
+        var hasScriptable = false;
+        foreach (var file in files)
+        {
+            var ext = Path.GetExtension(file.FileName);
+            if (string.IsNullOrWhiteSpace(ext))
+                continue;
+
+            if (ExecutableExtensions.Contains(ext))
+                return "ext_executable";
+
+            if (ScriptableExtensions.Contains(ext))
+                hasScriptable = true;
         }
+
+        return hasScriptable ? "ext_scriptable" : "ext_standard";
     }
 
     /// <summary>
@@ -913,20 +913,25 @@ public static partial class KyrolusRateLimitPartitionKeys
     /// </summary>
     /// <param name="context">The active HTTP context.</param>
     /// <returns>The IP threat reputation partition key.</returns>
-    public static string GetIpReputationScoreKey(HttpContext context)
+    public static string GetIpReputationScoreKey(HttpContext context, Func<IPAddress, bool>? isTrustedProxy = null)
     {
         ArgumentNullException.ThrowIfNull(context);
 
-        int score = 0;
-        if (context.Request.Headers.TryGetValue("CF-Threat-Score", out var cfThreat) && int.TryParse(cfThreat, out var cfScore))
-            score = cfScore;
-        else if (context.Request.Headers.TryGetValue("X-Amzn-Waf-Threat-Score", out var awsThreat) && int.TryParse(awsThreat, out var awsScore))
-            score = awsScore;
-        else if (context.Request.Headers.TryGetValue("X-Akamai-Threat-Score", out var akThreat) && int.TryParse(akThreat, out var akScore))
-            score = akScore;
-        else if (context.Request.Headers.TryGetValue("X-Threat-Score", out var genThreat) && int.TryParse(genThreat, out var genScore))
-            score = genScore;
+        if (!IsTrustedProxy(context, isTrustedProxy))
+            return "threat_unknown";
 
+        int score = -1;
+        if (context.Request.Headers.TryGetValue("CF-Threat-Score", out var cfThreat) && !string.IsNullOrWhiteSpace(cfThreat))
+            score = TryParseNonNegativeInt(cfThreat.ToString(), out var cfScore) ? cfScore : 100;
+        else if (context.Request.Headers.TryGetValue("X-Amzn-Waf-Threat-Score", out var awsThreat) && !string.IsNullOrWhiteSpace(awsThreat))
+            score = TryParseNonNegativeInt(awsThreat.ToString(), out var awsScore) ? awsScore : 100;
+        else if (context.Request.Headers.TryGetValue("X-Akamai-Threat-Score", out var akThreat) && !string.IsNullOrWhiteSpace(akThreat))
+            score = TryParseNonNegativeInt(akThreat.ToString(), out var akScore) ? akScore : 100;
+        else if (context.Request.Headers.TryGetValue("X-Threat-Score", out var genThreat) && !string.IsNullOrWhiteSpace(genThreat))
+            score = TryParseNonNegativeInt(genThreat.ToString(), out var genScore) ? genScore : 100;
+
+        if (score < 0)
+            return "threat_unknown";
         if (score < 15)
             return "threat_clean";
         if (score < 50)
@@ -937,17 +942,14 @@ public static partial class KyrolusRateLimitPartitionKeys
         return "threat_critical";
     }
 
-    /// <summary>
-    /// Resolves a compound partition key combining the IP threat reputation score with a client partition key.
-    /// </summary>
-    /// <param name="context">The active HTTP context.</param>
-    /// <param name="clientKeyResolver">An optional function resolving the client's identity. If null, defaults to <see cref="GetClientIpKey(HttpContext)"/>.</param>
-    /// <returns>A compound key formatted as <c>"{threatKey}:{clientKey}"</c>.</returns>
-    public static string GetIpReputationScoreAndClientKey(HttpContext context, Func<HttpContext, string>? clientKeyResolver = null)
+    public static string GetIpReputationScoreAndClientKey(
+        HttpContext context,
+        Func<HttpContext, string>? clientKeyResolver = null,
+        Func<IPAddress, bool>? isTrustedProxy = null)
     {
         ArgumentNullException.ThrowIfNull(context);
 
-        var threatKey = GetIpReputationScoreKey(context);
+        var threatKey = GetIpReputationScoreKey(context, isTrustedProxy);
         var clientKey = clientKeyResolver?.Invoke(context) ?? GetClientIpKey(context);
         return $"{threatKey}:{clientKey}";
     }

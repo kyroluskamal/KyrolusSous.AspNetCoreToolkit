@@ -22,10 +22,10 @@ public sealed class NetworkPartitionKeysTests
         context.Request.Headers["CF-Connecting-IP"] = "203.0.113.195";
         KyrolusRateLimitPartitionKeys.GetClientIpKey(context, "CF-Connecting-IP").ShouldBe("198.51.100.42");
 
-        // Forwarded header with multiple comma-separated IPs requires trusted proxy predicate
+        // Forwarded header with multiple comma-separated IPs requires trusted proxy predicate and walks right-to-left
         context.Request.Headers["X-Forwarded-For"] = "192.0.2.1, 10.0.0.1";
         KyrolusRateLimitPartitionKeys.GetClientIpKey(context, "X-Forwarded-For").ShouldBe("198.51.100.42");
-        KyrolusRateLimitPartitionKeys.GetClientIpKey(context, "X-Forwarded-For", ip => ip.Equals(BaseIp)).ShouldBe("192.0.2.1");
+        KyrolusRateLimitPartitionKeys.GetClientIpKey(context, "X-Forwarded-For", ip => ip.Equals(BaseIp) || ip.Equals(IPAddress.Parse("10.0.0.1"))).ShouldBe("192.0.2.1");
 
         // Trusted proxy validation: allowed
         KyrolusRateLimitPartitionKeys.GetClientIpKey(context, "CF-Connecting-IP", ip => ip.Equals(BaseIp)).ShouldBe("203.0.113.195");
@@ -80,8 +80,10 @@ public sealed class NetworkPartitionKeysTests
 
         KyrolusRateLimitPartitionKeys.GetForwardedPortKey(context).ShouldBe("fwdport_8443");
         context.Request.Headers["X-Forwarded-Port"] = "443";
-        KyrolusRateLimitPartitionKeys.GetForwardedPortKey(context).ShouldBe("fwdport_443");
-        KyrolusRateLimitPartitionKeys.GetForwardedPortAndClientKey(context).ShouldBe("fwdport_443:198.51.100.42");
+        // Fails closed without trusted proxy
+        KyrolusRateLimitPartitionKeys.GetForwardedPortKey(context).ShouldBe("fwdport_8443");
+        KyrolusRateLimitPartitionKeys.GetForwardedPortKey(context, isTrustedProxy: ip => ip.Equals(BaseIp)).ShouldBe("fwdport_443");
+        KyrolusRateLimitPartitionKeys.GetForwardedPortAndClientKey(context, isTrustedProxy: ip => ip.Equals(BaseIp)).ShouldBe("fwdport_443:198.51.100.42");
     }
 
     [Fact(DisplayName = "ConnectionId and Scheme partition transport sockets correctly")]

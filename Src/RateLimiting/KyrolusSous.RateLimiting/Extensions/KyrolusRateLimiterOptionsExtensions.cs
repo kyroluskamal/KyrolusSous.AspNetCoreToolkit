@@ -40,7 +40,7 @@ public static class KyrolusRateLimiterOptionsExtensions
                 return RateLimitPartition.GetNoLimiter(string.Empty);
             }
 
-            var key = partitionKeyResolver(context);
+            var key = KyrolusRateLimitPartitionKeys.GuardPartitionKey(partitionKeyResolver(context));
             return RateLimitPartition.GetSlidingWindowLimiter(key, _ =>
             {
                 var limiterOptions = new SlidingWindowRateLimiterOptions();
@@ -77,7 +77,7 @@ public static class KyrolusRateLimiterOptionsExtensions
                 return RateLimitPartition.GetNoLimiter(string.Empty);
             }
 
-            var key = partitionKeyResolver(context);
+            var key = KyrolusRateLimitPartitionKeys.GuardPartitionKey(partitionKeyResolver(context));
             return RateLimitPartition.GetSlidingWindowLimiter(key, partitionKey =>
             {
                 var limiterOptions = new SlidingWindowRateLimiterOptions();
@@ -116,7 +116,7 @@ public static class KyrolusRateLimiterOptionsExtensions
             var resolver = context.RequestServices.GetService<TResolver>()
                 ?? context.RequestServices.GetServices<IKyrolusPartitionKeyResolver>().OfType<TResolver>().FirstOrDefault()
                 ?? ActivatorUtilities.CreateInstance<TResolver>(context.RequestServices);
-            var key = resolver.ResolveKey(context);
+            var key = KyrolusRateLimitPartitionKeys.GuardPartitionKey(resolver.ResolveKey(context));
             return RateLimitPartition.GetSlidingWindowLimiter(key, _ =>
             {
                 var limiterOptions = new SlidingWindowRateLimiterOptions();
@@ -154,7 +154,7 @@ public static class KyrolusRateLimiterOptionsExtensions
                 return RateLimitPartition.GetNoLimiter(string.Empty);
             }
 
-            var key = partitionKeyResolver(context);
+            var key = KyrolusRateLimitPartitionKeys.GuardPartitionKey(partitionKeyResolver(context));
             return RateLimitPartition.GetFixedWindowLimiter(key, _ =>
             {
                 var limiterOptions = new FixedWindowRateLimiterOptions();
@@ -191,7 +191,7 @@ public static class KyrolusRateLimiterOptionsExtensions
                 return RateLimitPartition.GetNoLimiter(string.Empty);
             }
 
-            var key = partitionKeyResolver(context);
+            var key = KyrolusRateLimitPartitionKeys.GuardPartitionKey(partitionKeyResolver(context));
             return RateLimitPartition.GetFixedWindowLimiter(key, partitionKey =>
             {
                 var limiterOptions = new FixedWindowRateLimiterOptions();
@@ -229,7 +229,7 @@ public static class KyrolusRateLimiterOptionsExtensions
                 return RateLimitPartition.GetNoLimiter(string.Empty);
             }
 
-            var key = partitionKeyResolver(context);
+            var key = KyrolusRateLimitPartitionKeys.GuardPartitionKey(partitionKeyResolver(context));
             return RateLimitPartition.GetTokenBucketLimiter(key, _ =>
             {
                 var limiterOptions = new TokenBucketRateLimiterOptions();
@@ -267,7 +267,7 @@ public static class KyrolusRateLimiterOptionsExtensions
                 return RateLimitPartition.GetNoLimiter(string.Empty);
             }
 
-            var key = partitionKeyResolver(context);
+            var key = KyrolusRateLimitPartitionKeys.GuardPartitionKey(partitionKeyResolver(context));
             return RateLimitPartition.GetConcurrencyLimiter(key, _ =>
             {
                 var limiterOptions = new ConcurrencyLimiterOptions();

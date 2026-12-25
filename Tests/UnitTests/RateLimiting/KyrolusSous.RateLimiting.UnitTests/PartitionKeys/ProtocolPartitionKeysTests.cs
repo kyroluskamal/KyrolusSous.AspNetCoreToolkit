@@ -54,15 +54,16 @@ public sealed class ProtocolPartitionKeysTests
         connContext.Request.Headers.Connection = "Upgrade";
         KyrolusRateLimitPartitionKeys.GetConnectionHeaderKey(connContext).ShouldBe("conn_mode_upgrade");
 
-        // Concurrent Stream Depth
+        // Concurrent Stream Depth (fails closed without trusted proxy)
         var streamDepthContext = new DefaultHttpContext();
         streamDepthContext.Connection.RemoteIpAddress = BaseIp;
         streamDepthContext.Request.Headers["X-Concurrent-Streams"] = "25";
-        KyrolusRateLimitPartitionKeys.GetConcurrentStreamBucketKey(streamDepthContext).ShouldBe("stream_depth_moderate");
-        KyrolusRateLimitPartitionKeys.GetConcurrentStreamBucketAndClientKey(streamDepthContext).ShouldBe("stream_depth_moderate:198.51.100.42");
+        KyrolusRateLimitPartitionKeys.GetConcurrentStreamBucketKey(streamDepthContext).ShouldBe("stream_depth_low");
+        KyrolusRateLimitPartitionKeys.GetConcurrentStreamBucketKey(streamDepthContext, isTrustedProxy: ip => ip.Equals(BaseIp)).ShouldBe("stream_depth_moderate");
+        KyrolusRateLimitPartitionKeys.GetConcurrentStreamBucketAndClientKey(streamDepthContext, isTrustedProxy: ip => ip.Equals(BaseIp)).ShouldBe("stream_depth_moderate:198.51.100.42");
 
         streamDepthContext.Request.Headers["X-Concurrent-Streams"] = "80";
-        KyrolusRateLimitPartitionKeys.GetConcurrentStreamBucketKey(streamDepthContext).ShouldBe("stream_depth_saturated");
+        KyrolusRateLimitPartitionKeys.GetConcurrentStreamBucketKey(streamDepthContext, isTrustedProxy: ip => ip.Equals(BaseIp)).ShouldBe("stream_depth_saturated");
 
         Should.Throw<ArgumentOutOfRangeException>(() => KyrolusRateLimitPartitionKeys.GetConcurrentStreamBucketKey(streamDepthContext, moderateThreshold: 0));
         Should.Throw<ArgumentOutOfRangeException>(() => KyrolusRateLimitPartitionKeys.GetConcurrentStreamBucketKey(streamDepthContext, moderateThreshold: 20, saturatedThreshold: 10));

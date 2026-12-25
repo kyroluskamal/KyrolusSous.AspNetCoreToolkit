@@ -28,8 +28,8 @@ public static partial class KyrolusRateLimitPartitionKeys
         if (string.IsNullOrWhiteSpace(model))
             return "aimodel_unspecified";
 
-        var sanitized = model.Trim().ToLowerInvariant().Replace('/', '_').Replace(':', '_').Replace(' ', '_');
-        return $"aimodel_{sanitized}";
+        var sanitized = SanitizeSegment(model, 48);
+        return string.IsNullOrEmpty(sanitized) ? "aimodel_unspecified" : $"aimodel_{sanitized}";
     }
 
     /// <summary>
@@ -126,7 +126,7 @@ public static partial class KyrolusRateLimitPartitionKeys
         {
             if (context.Request.Headers.TryGetValue(header, out var val) && !string.IsNullOrWhiteSpace(val))
             {
-                if (int.TryParse(val.ToString().Trim(), CultureInfo.InvariantCulture, out var tokens))
+                if (TryParseNonNegativeInt(val.ToString(), out var tokens))
                 {
                     if (tokens <= shortThreshold)
                         return "ai_tokens_short";
@@ -134,6 +134,9 @@ public static partial class KyrolusRateLimitPartitionKeys
                         return "ai_tokens_medium";
                     return "ai_tokens_massive";
                 }
+
+                // Negative, non-numeric, or overflowing token count: fail closed to massive bucket.
+                return "ai_tokens_massive";
             }
         }
 
@@ -191,12 +194,12 @@ public static partial class KyrolusRateLimitPartitionKeys
         if (!string.IsNullOrWhiteSpace(task))
         {
             var raw = task.Trim().ToLowerInvariant();
-            if (raw.Contains("embed")) return "ai_task_embeddings";
-            if (raw.Contains("chat") || raw.Contains("completion")) return "ai_task_chat";
-            if (raw.Contains("vision") || raw.Contains("image")) return "ai_task_vision";
-            if (raw.Contains("audio") || raw.Contains("speech")) return "ai_task_audio";
-            if (raw.Contains("rerank")) return "ai_task_rerank";
-            return $"ai_task_{SanitizeSegment(raw)}";
+            if (raw.Contains("embed", StringComparison.Ordinal)) return "ai_task_embeddings";
+            if (raw.Contains("chat", StringComparison.Ordinal) || raw.Contains("completion", StringComparison.Ordinal)) return "ai_task_chat";
+            if (raw.Contains("vision", StringComparison.Ordinal) || raw.Contains("image", StringComparison.Ordinal)) return "ai_task_vision";
+            if (raw.Contains("audio", StringComparison.Ordinal) || raw.Contains("speech", StringComparison.Ordinal)) return "ai_task_audio";
+            if (raw.Contains("rerank", StringComparison.Ordinal)) return "ai_task_rerank";
+            return "ai_task_general";
         }
 
         return "ai_task_general";
@@ -223,9 +226,12 @@ public static partial class KyrolusRateLimitPartitionKeys
     /// </summary>
     /// <param name="context">The active HTTP context.</param>
     /// <returns>The reasoning effort partition key.</returns>
-    public static string GetAiReasoningEffortKey(HttpContext context)
+    public static string GetAiReasoningEffortKey(HttpContext context, Func<IPAddress, bool>? isTrustedProxy = null)
     {
         ArgumentNullException.ThrowIfNull(context);
+
+        if (!IsTrustedProxy(context, isTrustedProxy))
+            return "ai_reasoning_none";
 
         if (context.Request.Headers.TryGetValue("X-AI-Reasoning-Effort", out var val) ||
             context.Request.Headers.TryGetValue("X-Reasoning-Effort", out val))
@@ -242,14 +248,14 @@ public static partial class KyrolusRateLimitPartitionKeys
     /// <summary>
     /// Resolves a compound partition key combining the AI reasoning effort with a client partition key.
     /// </summary>
-    /// <param name="context">The active HTTP context.</param>
-    /// <param name="clientKeyResolver">An optional function resolving the client's identity. If null, defaults to <see cref="GetClientIpKey(HttpContext)"/>.</param>
-    /// <returns>A compound key formatted as <c>"{reasoningKey}:{clientKey}"</c>.</returns>
-    public static string GetAiReasoningEffortAndClientKey(HttpContext context, Func<HttpContext, string>? clientKeyResolver = null)
+    public static string GetAiReasoningEffortAndClientKey(
+        HttpContext context,
+        Func<HttpContext, string>? clientKeyResolver = null,
+        Func<IPAddress, bool>? isTrustedProxy = null)
     {
         ArgumentNullException.ThrowIfNull(context);
 
-        var reasoningKey = GetAiReasoningEffortKey(context);
+        var reasoningKey = GetAiReasoningEffortKey(context, isTrustedProxy);
         var clientKey = clientKeyResolver?.Invoke(context) ?? GetClientIpKey(context);
         return $"{reasoningKey}:{clientKey}";
     }
@@ -270,13 +276,10 @@ public static partial class KyrolusRateLimitPartitionKeys
             context.Request.Headers.TryGetValue("X-Agent-Turn", out dVal) ||
             context.Request.Headers.TryGetValue("X-Recursion-Depth", out dVal))
         {
-            if (int.TryParse(dVal.ToString().Trim(), CultureInfo.InvariantCulture, out var depth))
-            {
-                if (depth > maxDepth)
-                    return "ai_agent_loop_risk";
+            if (!TryParseNonNegativeInt(dVal.ToString(), out var depth) || depth > maxDepth)
+                return "ai_agent_loop_risk";
 
-                return $"ai_agent_depth_{depth}";
-            }
+            return $"ai_agent_depth_{depth}";
         }
 
         return "ai_agent_direct";

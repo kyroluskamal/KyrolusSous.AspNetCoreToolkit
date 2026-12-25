@@ -97,7 +97,7 @@ public static partial class KyrolusRateLimitPartitionKeys
         {
             var key = val.ToString().Trim();
             if (!string.IsNullOrWhiteSpace(key))
-                return $"apikey_{key}";
+                return $"apikey_{HashPartitionSegment(key)}";
         }
 
         return $"ip_{GetClientIpKey(context)}";
@@ -252,13 +252,16 @@ public static partial class KyrolusRateLimitPartitionKeys
         if (context.Request.Headers.TryGetValue("Authorization", out var authVal) && !string.IsNullOrWhiteSpace(authVal))
         {
             var raw = authVal.ToString().Trim();
-            if (raw.StartsWith("Bearer", StringComparison.OrdinalIgnoreCase))
+            var spaceIdx = raw.IndexOf(' ');
+            var scheme = spaceIdx >= 0 ? raw[..spaceIdx] : raw;
+            if (string.Equals(scheme, "Bearer", StringComparison.OrdinalIgnoreCase))
                 return "auth_bearer";
-            if (raw.StartsWith("Basic", StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(scheme, "Basic", StringComparison.OrdinalIgnoreCase))
                 return "auth_basic";
-            if (raw.StartsWith("Digest", StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(scheme, "Digest", StringComparison.OrdinalIgnoreCase))
                 return "auth_digest";
-            if (raw.StartsWith("Negotiate", StringComparison.OrdinalIgnoreCase) || raw.StartsWith("NTLM", StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(scheme, "Negotiate", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(scheme, "NTLM", StringComparison.OrdinalIgnoreCase))
                 return "auth_negotiate";
         }
 
@@ -301,39 +304,38 @@ public static partial class KyrolusRateLimitPartitionKeys
     public static string GetSubscriptionTierKey(
         HttpContext context,
         string[]? tierHeaderCandidates = null,
-        string fallbackTier = "community")
+        string fallbackTier = "community",
+        Func<IPAddress, bool>? isTrustedProxy = null)
     {
         ArgumentNullException.ThrowIfNull(context);
 
-        var candidates = tierHeaderCandidates is { Length: > 0 } ? tierHeaderCandidates : DefaultTierHeaders;
-        foreach (var header in candidates)
+        if (IsTrustedProxy(context, isTrustedProxy))
         {
-            if (context.Request.Headers.TryGetValue(header, out var val) && !string.IsNullOrWhiteSpace(val))
+            var candidates = tierHeaderCandidates is { Length: > 0 } ? tierHeaderCandidates : DefaultTierHeaders;
+            foreach (var header in candidates)
             {
-                var raw = val.ToString().Trim().ToLowerInvariant();
-                if (!string.IsNullOrWhiteSpace(raw))
-                    return $"tier_{raw}";
+                if (context.Request.Headers.TryGetValue(header, out var val) && !string.IsNullOrWhiteSpace(val))
+                {
+                    var sanitized = SanitizeSegment(val.ToString(), 32);
+                    if (!string.IsNullOrWhiteSpace(sanitized))
+                        return $"tier_{sanitized}";
+                }
             }
         }
 
-        return $"tier_{fallbackTier.Trim().ToLowerInvariant()}";
+        var safeFallback = SanitizeSegment(fallbackTier, 32);
+        return string.IsNullOrEmpty(safeFallback) ? "tier_community" : $"tier_{safeFallback}";
     }
 
-    /// <summary>
-    /// Resolves a compound partition key combining the subscription tier with a client partition key.
-    /// </summary>
-    /// <param name="context">The active HTTP context.</param>
-    /// <param name="clientKeyResolver">An optional function resolving the client's identity. If null, defaults to <see cref="GetClientIpKey(HttpContext)"/>.</param>
-    /// <param name="tierHeaderCandidates">Optional prioritized list of header names to search for subscription tier.</param>
-    /// <returns>A compound key formatted as <c>"{tierKey}:{clientKey}"</c>.</returns>
     public static string GetSubscriptionTierAndClientKey(
         HttpContext context,
         Func<HttpContext, string>? clientKeyResolver = null,
-        string[]? tierHeaderCandidates = null)
+        string[]? tierHeaderCandidates = null,
+        Func<IPAddress, bool>? isTrustedProxy = null)
     {
         ArgumentNullException.ThrowIfNull(context);
 
-        var tierKey = GetSubscriptionTierKey(context, tierHeaderCandidates);
+        var tierKey = GetSubscriptionTierKey(context, tierHeaderCandidates, isTrustedProxy: isTrustedProxy);
         var clientKey = clientKeyResolver?.Invoke(context) ?? GetClientIpKey(context);
         return $"{tierKey}:{clientKey}";
     }
@@ -466,10 +468,12 @@ public static partial class KyrolusRateLimitPartitionKeys
         var rawKey = apiKeyResolver?.Invoke(context);
         if (string.IsNullOrWhiteSpace(rawKey))
         {
+            // Only trust API key tier prefixes when the principal is authenticated or a custom resolver was supplied.
+            if (context.User?.Identity?.IsAuthenticated != true)
+                return "apikey_tier_none";
+
             if (context.Request.Headers.TryGetValue("X-API-Key", out var hVal) && !string.IsNullOrWhiteSpace(hVal))
                 rawKey = hVal.ToString().Trim();
-            else if (context.Request.Query.TryGetValue("apiKey", out var qVal) && !string.IsNullOrWhiteSpace(qVal))
-                rawKey = qVal.ToString().Trim();
         }
 
         if (string.IsNullOrWhiteSpace(rawKey))

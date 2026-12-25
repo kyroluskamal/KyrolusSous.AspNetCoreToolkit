@@ -53,10 +53,14 @@ public sealed class IdentityPartitionKeysTests
 
         KyrolusRateLimitPartitionKeys.GetApiKey(context).ShouldBe("ip_198.51.100.42");
         context.Request.Headers["X-API-Key"] = "sk_live_secret999";
-        KyrolusRateLimitPartitionKeys.GetApiKey(context).ShouldBe("apikey_sk_live_secret999");
+        var hashedApiKey = KyrolusRateLimitPartitionKeys.GetApiKey(context);
+        hashedApiKey.ShouldStartWith("apikey_");
+        hashedApiKey.ShouldNotContain("sk_live_secret999");
         KyrolusRateLimitPartitionKeys.GetApiKey(context, "Custom-Key").ShouldBe("ip_198.51.100.42");
 
-        // Tiers
+        // Tiers require authenticated principal or custom resolver
+        KyrolusRateLimitPartitionKeys.GetApiKeyTierKey(context).ShouldBe("apikey_tier_none");
+        context.User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "u1")], "ApiKey"));
         KyrolusRateLimitPartitionKeys.GetApiKeyTierKey(context).ShouldBe("apikey_tier_live");
         KyrolusRateLimitPartitionKeys.GetApiKeyTierAndClientKey(context).ShouldBe("apikey_tier_live:198.51.100.42");
 
@@ -202,11 +206,12 @@ public sealed class IdentityPartitionKeysTests
         KyrolusRateLimitPartitionKeys.GetTokenAudienceKey(audContext).ShouldBe("aud_https___api.kyrolus.com_orders");
         KyrolusRateLimitPartitionKeys.GetTokenAudienceAndClientKey(audContext).ShouldBe("aud_https___api.kyrolus.com_orders:198.51.100.42");
 
-        // Subscription Tier
+        // Subscription Tier (fails closed without trusted proxy)
         var tierContext = new DefaultHttpContext();
         tierContext.Connection.RemoteIpAddress = BaseIp;
         tierContext.Request.Headers["X-Subscription-Tier"] = "enterprise";
-        KyrolusRateLimitPartitionKeys.GetSubscriptionTierKey(tierContext).ShouldBe("tier_enterprise");
-        KyrolusRateLimitPartitionKeys.GetSubscriptionTierAndClientKey(tierContext).ShouldBe("tier_enterprise:198.51.100.42");
+        KyrolusRateLimitPartitionKeys.GetSubscriptionTierKey(tierContext).ShouldBe("tier_community");
+        KyrolusRateLimitPartitionKeys.GetSubscriptionTierKey(tierContext, isTrustedProxy: ip => ip.Equals(BaseIp)).ShouldBe("tier_enterprise");
+        KyrolusRateLimitPartitionKeys.GetSubscriptionTierAndClientKey(tierContext, isTrustedProxy: ip => ip.Equals(BaseIp)).ShouldBe("tier_enterprise:198.51.100.42");
     }
 }

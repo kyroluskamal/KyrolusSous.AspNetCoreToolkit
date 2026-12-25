@@ -21,18 +21,24 @@ public static partial class KyrolusRateLimitPartitionKeys
     /// <param name="context">The active HTTP context.</param>
     /// <param name="firmwareHeaderCandidates">Optional prioritized list of header names.</param>
     /// <returns>The firmware rollout partition key formatted as <c>"fw_{version}"</c>, or <c>"fw_unspecified"</c>.</returns>
-    public static string GetFirmwareRolloutGroupKey(HttpContext context, string[]? firmwareHeaderCandidates = null)
+    public static string GetFirmwareRolloutGroupKey(
+        HttpContext context,
+        string[]? firmwareHeaderCandidates = null,
+        Func<IPAddress, bool>? isTrustedProxy = null)
     {
         ArgumentNullException.ThrowIfNull(context);
+
+        if (!IsTrustedProxy(context, isTrustedProxy))
+            return "fw_unspecified";
 
         var candidates = firmwareHeaderCandidates is { Length: > 0 } ? firmwareHeaderCandidates : DefaultFirmwareHeaders;
         foreach (var header in candidates)
         {
             if (context.Request.Headers.TryGetValue(header, out var val) && !string.IsNullOrWhiteSpace(val))
             {
-                var raw = val.ToString().Trim().ToLowerInvariant();
-                if (!string.IsNullOrWhiteSpace(raw))
-                    return $"fw_{SanitizeSegment(raw)}";
+                var sanitized = SanitizeSegment(val.ToString(), 32);
+                if (!string.IsNullOrWhiteSpace(sanitized))
+                    return $"fw_{sanitized}";
             }
         }
 
@@ -42,18 +48,15 @@ public static partial class KyrolusRateLimitPartitionKeys
     /// <summary>
     /// Resolves a compound partition key combining the firmware rollout version with a client partition key.
     /// </summary>
-    /// <param name="context">The active HTTP context.</param>
-    /// <param name="clientKeyResolver">An optional function resolving the client's identity. If null, defaults to <see cref="GetClientIpKey(HttpContext)"/>.</param>
-    /// <param name="firmwareHeaderCandidates">Optional prioritized list of header names.</param>
-    /// <returns>A compound key formatted as <c>"{firmwareKey}:{clientKey}"</c>.</returns>
     public static string GetFirmwareRolloutGroupAndClientKey(
         HttpContext context,
         Func<HttpContext, string>? clientKeyResolver = null,
-        string[]? firmwareHeaderCandidates = null)
+        string[]? firmwareHeaderCandidates = null,
+        Func<IPAddress, bool>? isTrustedProxy = null)
     {
         ArgumentNullException.ThrowIfNull(context);
 
-        var fwKey = GetFirmwareRolloutGroupKey(context, firmwareHeaderCandidates);
+        var fwKey = GetFirmwareRolloutGroupKey(context, firmwareHeaderCandidates, isTrustedProxy);
         var clientKey = clientKeyResolver?.Invoke(context) ?? GetClientIpKey(context);
         return $"{fwKey}:{clientKey}";
     }
@@ -72,18 +75,24 @@ public static partial class KyrolusRateLimitPartitionKeys
     /// <param name="context">The active HTTP context.</param>
     /// <param name="fleetHeaderCandidates">Optional prioritized list of header names.</param>
     /// <returns>The hardware fleet category partition key formatted as <c>"fleet_{model}"</c>, or <c>"fleet_unknown"</c>.</returns>
-    public static string GetHardwareFleetCategoryKey(HttpContext context, string[]? fleetHeaderCandidates = null)
+    public static string GetHardwareFleetCategoryKey(
+        HttpContext context,
+        string[]? fleetHeaderCandidates = null,
+        Func<IPAddress, bool>? isTrustedProxy = null)
     {
         ArgumentNullException.ThrowIfNull(context);
+
+        if (!IsTrustedProxy(context, isTrustedProxy))
+            return "fleet_unknown";
 
         var candidates = fleetHeaderCandidates is { Length: > 0 } ? fleetHeaderCandidates : DefaultHardwareFleetHeaders;
         foreach (var header in candidates)
         {
             if (context.Request.Headers.TryGetValue(header, out var val) && !string.IsNullOrWhiteSpace(val))
             {
-                var raw = val.ToString().Trim().ToLowerInvariant();
-                if (!string.IsNullOrWhiteSpace(raw))
-                    return $"fleet_{SanitizeSegment(raw)}";
+                var sanitized = SanitizeSegment(val.ToString(), 32);
+                if (!string.IsNullOrWhiteSpace(sanitized))
+                    return $"fleet_{sanitized}";
             }
         }
 
@@ -93,39 +102,36 @@ public static partial class KyrolusRateLimitPartitionKeys
     /// <summary>
     /// Resolves a compound partition key combining the hardware fleet category with a client partition key.
     /// </summary>
-    /// <param name="context">The active HTTP context.</param>
-    /// <param name="clientKeyResolver">An optional function resolving the client's identity. If null, defaults to <see cref="GetClientIpKey(HttpContext)"/>.</param>
-    /// <param name="fleetHeaderCandidates">Optional prioritized list of header names.</param>
-    /// <returns>A compound key formatted as <c>"{fleetKey}:{clientKey}"</c>.</returns>
     public static string GetHardwareFleetCategoryAndClientKey(
         HttpContext context,
         Func<HttpContext, string>? clientKeyResolver = null,
-        string[]? fleetHeaderCandidates = null)
+        string[]? fleetHeaderCandidates = null,
+        Func<IPAddress, bool>? isTrustedProxy = null)
     {
         ArgumentNullException.ThrowIfNull(context);
 
-        var fleetKey = GetHardwareFleetCategoryKey(context, fleetHeaderCandidates);
+        var fleetKey = GetHardwareFleetCategoryKey(context, fleetHeaderCandidates, isTrustedProxy);
         var clientKey = clientKeyResolver?.Invoke(context) ?? GetClientIpKey(context);
         return $"{fleetKey}:{clientKey}";
     }
 
     /// <summary>
     /// Resolves a partition key based on the sensor telemetry reporting frequency mode (<c>"telemetry_realtime"</c>, <c>"telemetry_power_save"</c>, <c>"telemetry_standard"</c>).
-    /// Enables higher burst allowances for emergency realtime vehicle collision/alert signals while enforcing strict quotas on low-power periodic heartbeats.
     /// </summary>
-    /// <param name="context">The active HTTP context.</param>
-    /// <returns>The telemetry reporting frequency mode partition key.</returns>
-    public static string GetTelemetryFrequencyModeKey(HttpContext context)
+    public static string GetTelemetryFrequencyModeKey(HttpContext context, Func<IPAddress, bool>? isTrustedProxy = null)
     {
         ArgumentNullException.ThrowIfNull(context);
+
+        if (!IsTrustedProxy(context, isTrustedProxy))
+            return "telemetry_standard";
 
         if (context.Request.Headers.TryGetValue("X-Telemetry-Mode", out var val) ||
             context.Request.Headers.TryGetValue("X-Reporting-Interval", out val))
         {
             var raw = val.ToString().Trim().ToLowerInvariant();
-            if (raw.Contains("realtime") || raw.Contains("instant") || raw.Contains("emergency") || raw.Contains("high"))
+            if (raw is "realtime" or "instant" or "emergency" or "high")
                 return "telemetry_realtime";
-            if (raw.Contains("powersave") || raw.Contains("power_save") || raw.Contains("battery") || raw.Contains("low"))
+            if (raw is "powersave" or "power_save" or "battery" or "low")
                 return "telemetry_power_save";
         }
 
@@ -135,14 +141,14 @@ public static partial class KyrolusRateLimitPartitionKeys
     /// <summary>
     /// Resolves a compound partition key combining the telemetry frequency mode with a client partition key.
     /// </summary>
-    /// <param name="context">The active HTTP context.</param>
-    /// <param name="clientKeyResolver">An optional function resolving the client's identity. If null, defaults to <see cref="GetClientIpKey(HttpContext)"/>.</param>
-    /// <returns>A compound key formatted as <c>"{telemetryModeKey}:{clientKey}"</c>.</returns>
-    public static string GetTelemetryFrequencyModeAndClientKey(HttpContext context, Func<HttpContext, string>? clientKeyResolver = null)
+    public static string GetTelemetryFrequencyModeAndClientKey(
+        HttpContext context,
+        Func<HttpContext, string>? clientKeyResolver = null,
+        Func<IPAddress, bool>? isTrustedProxy = null)
     {
         ArgumentNullException.ThrowIfNull(context);
 
-        var modeKey = GetTelemetryFrequencyModeKey(context);
+        var modeKey = GetTelemetryFrequencyModeKey(context, isTrustedProxy);
         var clientKey = clientKeyResolver?.Invoke(context) ?? GetClientIpKey(context);
         return $"{modeKey}:{clientKey}";
     }

@@ -24,7 +24,10 @@ public static partial class KyrolusRateLimitPartitionKeys
     /// <param name="context">The active HTTP context.</param>
     /// <param name="assuranceHeaderCandidates">Optional prioritized list of header names.</param>
     /// <returns>The authentication assurance level partition key.</returns>
-    public static string GetAuthAssuranceLevelKey(HttpContext context, string[]? assuranceHeaderCandidates = null)
+    public static string GetAuthAssuranceLevelKey(
+        HttpContext context,
+        string[]? assuranceHeaderCandidates = null,
+        Func<IPAddress, bool>? isTrustedProxy = null)
     {
         ArgumentNullException.ThrowIfNull(context);
 
@@ -51,18 +54,21 @@ public static partial class KyrolusRateLimitPartitionKeys
             return "aal_low";
         }
 
-        // 2. Inspect Edge Gateway Headers
+        // 2. Inspect Edge Gateway Headers only from trusted proxies
+        if (!IsTrustedProxy(context, isTrustedProxy))
+            return "aal_unauthenticated";
+
         var candidates = assuranceHeaderCandidates is { Length: > 0 } ? assuranceHeaderCandidates : DefaultAssuranceHeaders;
         foreach (var header in candidates)
         {
             if (context.Request.Headers.TryGetValue(header, out var val) && !string.IsNullOrWhiteSpace(val))
             {
                 var raw = val.ToString().Trim().ToLowerInvariant();
-                if (raw.Contains("fido") || raw.Contains("webauthn") || raw.Contains("aal3") || raw.Contains("passkey"))
+                if (raw.Contains("fido", StringComparison.Ordinal) || raw.Contains("webauthn", StringComparison.Ordinal) || raw.Contains("aal3", StringComparison.Ordinal) || raw.Contains("passkey", StringComparison.Ordinal))
                     return "aal_high";
-                if (raw.Contains("mfa") || raw.Contains("otp") || raw.Contains("aal2") || raw.Contains("totp"))
+                if (raw.Contains("mfa", StringComparison.Ordinal) || raw.Contains("otp", StringComparison.Ordinal) || raw.Contains("aal2", StringComparison.Ordinal) || raw.Contains("totp", StringComparison.Ordinal))
                     return "aal_medium";
-                if (raw.Contains("pwd") || raw.Contains("password") || raw.Contains("aal1"))
+                if (raw.Contains("pwd", StringComparison.Ordinal) || raw.Contains("password", StringComparison.Ordinal) || raw.Contains("aal1", StringComparison.Ordinal))
                     return "aal_low";
             }
         }
@@ -70,21 +76,15 @@ public static partial class KyrolusRateLimitPartitionKeys
         return "aal_unauthenticated";
     }
 
-    /// <summary>
-    /// Resolves a compound partition key combining the authentication assurance level with a client partition key.
-    /// </summary>
-    /// <param name="context">The active HTTP context.</param>
-    /// <param name="clientKeyResolver">An optional function resolving the client's identity. If null, defaults to <see cref="GetClientIpKey(HttpContext)"/>.</param>
-    /// <param name="assuranceHeaderCandidates">Optional prioritized list of header names.</param>
-    /// <returns>A compound key formatted as <c>"{aalKey}:{clientKey}"</c>.</returns>
     public static string GetAuthAssuranceLevelAndClientKey(
         HttpContext context,
         Func<HttpContext, string>? clientKeyResolver = null,
-        string[]? assuranceHeaderCandidates = null)
+        string[]? assuranceHeaderCandidates = null,
+        Func<IPAddress, bool>? isTrustedProxy = null)
     {
         ArgumentNullException.ThrowIfNull(context);
 
-        var aalKey = GetAuthAssuranceLevelKey(context, assuranceHeaderCandidates);
+        var aalKey = GetAuthAssuranceLevelKey(context, assuranceHeaderCandidates, isTrustedProxy);
         var clientKey = clientKeyResolver?.Invoke(context) ?? GetClientIpKey(context);
         return $"{aalKey}:{clientKey}";
     }
@@ -104,9 +104,15 @@ public static partial class KyrolusRateLimitPartitionKeys
     /// <param name="context">The active HTTP context.</param>
     /// <param name="complianceHeaderCandidates">Optional prioritized list of header names.</param>
     /// <returns>The device compliance partition key.</returns>
-    public static string GetDeviceComplianceStateKey(HttpContext context, string[]? complianceHeaderCandidates = null)
+    public static string GetDeviceComplianceStateKey(
+        HttpContext context,
+        string[]? complianceHeaderCandidates = null,
+        Func<IPAddress, bool>? isTrustedProxy = null)
     {
         ArgumentNullException.ThrowIfNull(context);
+
+        if (!IsTrustedProxy(context, isTrustedProxy))
+            return "device_unmanaged";
 
         var candidates = complianceHeaderCandidates is { Length: > 0 } ? complianceHeaderCandidates : DefaultComplianceHeaders;
         foreach (var header in candidates)
@@ -124,21 +130,15 @@ public static partial class KyrolusRateLimitPartitionKeys
         return "device_unmanaged";
     }
 
-    /// <summary>
-    /// Resolves a compound partition key combining the device compliance status with a client partition key.
-    /// </summary>
-    /// <param name="context">The active HTTP context.</param>
-    /// <param name="clientKeyResolver">An optional function resolving the client's identity. If null, defaults to <see cref="GetClientIpKey(HttpContext)"/>.</param>
-    /// <param name="complianceHeaderCandidates">Optional prioritized list of header names.</param>
-    /// <returns>A compound key formatted as <c>"{deviceStateKey}:{clientKey}"</c>.</returns>
     public static string GetDeviceComplianceStateAndClientKey(
         HttpContext context,
         Func<HttpContext, string>? clientKeyResolver = null,
-        string[]? complianceHeaderCandidates = null)
+        string[]? complianceHeaderCandidates = null,
+        Func<IPAddress, bool>? isTrustedProxy = null)
     {
         ArgumentNullException.ThrowIfNull(context);
 
-        var stateKey = GetDeviceComplianceStateKey(context, complianceHeaderCandidates);
+        var stateKey = GetDeviceComplianceStateKey(context, complianceHeaderCandidates, isTrustedProxy);
         var clientKey = clientKeyResolver?.Invoke(context) ?? GetClientIpKey(context);
         return $"{stateKey}:{clientKey}";
     }
@@ -164,11 +164,15 @@ public static partial class KyrolusRateLimitPartitionKeys
         HttpContext context,
         int highRiskThreshold = 70,
         int mediumRiskThreshold = 30,
-        string[]? riskHeaderCandidates = null)
+        string[]? riskHeaderCandidates = null,
+        Func<IPAddress, bool>? isTrustedProxy = null)
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentOutOfRangeException.ThrowIfNegative(mediumRiskThreshold);
         ArgumentOutOfRangeException.ThrowIfLessThan(highRiskThreshold, mediumRiskThreshold);
+
+        if (!IsTrustedProxy(context, isTrustedProxy))
+            return "identity_risk_unknown";
 
         var candidates = riskHeaderCandidates is { Length: > 0 } ? riskHeaderCandidates : DefaultIdentityRiskHeaders;
         foreach (var header in candidates)
@@ -176,7 +180,7 @@ public static partial class KyrolusRateLimitPartitionKeys
             if (context.Request.Headers.TryGetValue(header, out var val) && !string.IsNullOrWhiteSpace(val))
             {
                 var raw = val.ToString().Trim().ToLowerInvariant();
-                if (int.TryParse(raw, CultureInfo.InvariantCulture, out var score))
+                if (TryParseNonNegativeInt(raw, out var score))
                 {
                     if (score >= highRiskThreshold)
                         return "identity_risk_high";
@@ -189,31 +193,26 @@ public static partial class KyrolusRateLimitPartitionKeys
                 if (raw is "high" or "critical" or "severe") return "identity_risk_high";
                 if (raw is "medium" or "moderate") return "identity_risk_medium";
                 if (raw is "low") return "identity_risk_low";
+
+                // Invalid / negative / overflowing risk score fails closed to high risk.
+                return "identity_risk_high";
             }
         }
 
-        return "identity_risk_none";
+        return "identity_risk_unknown";
     }
 
-    /// <summary>
-    /// Resolves a compound partition key combining the identity risk score with a client partition key.
-    /// </summary>
-    /// <param name="context">The active HTTP context.</param>
-    /// <param name="clientKeyResolver">An optional function resolving the client's identity. If null, defaults to <see cref="GetClientIpKey(HttpContext)"/>.</param>
-    /// <param name="highRiskThreshold">Threshold for high risk.</param>
-    /// <param name="mediumRiskThreshold">Threshold for medium risk.</param>
-    /// <param name="riskHeaderCandidates">Optional prioritized list of header names.</param>
-    /// <returns>A compound key formatted as <c>"{riskKey}:{clientKey}"</c>.</returns>
     public static string GetIdentityRiskScoreAndClientKey(
         HttpContext context,
         Func<HttpContext, string>? clientKeyResolver = null,
         int highRiskThreshold = 70,
         int mediumRiskThreshold = 30,
-        string[]? riskHeaderCandidates = null)
+        string[]? riskHeaderCandidates = null,
+        Func<IPAddress, bool>? isTrustedProxy = null)
     {
         ArgumentNullException.ThrowIfNull(context);
 
-        var riskKey = GetIdentityRiskScoreKey(context, highRiskThreshold, mediumRiskThreshold, riskHeaderCandidates);
+        var riskKey = GetIdentityRiskScoreKey(context, highRiskThreshold, mediumRiskThreshold, riskHeaderCandidates, isTrustedProxy);
         var clientKey = clientKeyResolver?.Invoke(context) ?? GetClientIpKey(context);
         return $"{riskKey}:{clientKey}";
     }

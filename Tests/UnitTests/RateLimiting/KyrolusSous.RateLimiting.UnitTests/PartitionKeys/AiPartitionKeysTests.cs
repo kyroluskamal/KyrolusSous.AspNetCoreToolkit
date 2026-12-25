@@ -23,7 +23,7 @@ public sealed class AiPartitionKeysTests
 
         var queryContext = new DefaultHttpContext();
         queryContext.Request.QueryString = new QueryString("?model=claude/3.5-sonnet");
-        KyrolusRateLimitPartitionKeys.GetAiModelKey(queryContext).ShouldBe("aimodel_claude_3.5-sonnet");
+        KyrolusRateLimitPartitionKeys.GetAiModelKey(queryContext).ShouldBe("aimodel_claude_3_5-sonnet");
     }
 
     [Fact(DisplayName = "AI Stream Mode resolves streaming vs unary modes accurately")]
@@ -71,13 +71,14 @@ public sealed class AiPartitionKeysTests
         KyrolusRateLimitPartitionKeys.GetAiTaskCapabilityKey(taskContext).ShouldBe("ai_task_vision");
         KyrolusRateLimitPartitionKeys.GetAiTaskCapabilityAndClientKey(taskContext).ShouldBe("ai_task_vision:198.51.100.42");
 
-        // Reasoning Effort
+        // Reasoning Effort (fails closed without trusted proxy)
         var reasonContext = new DefaultHttpContext();
         reasonContext.Connection.RemoteIpAddress = BaseIp;
         KyrolusRateLimitPartitionKeys.GetAiReasoningEffortKey(reasonContext).ShouldBe("ai_reasoning_none");
         reasonContext.Request.Headers["X-AI-Reasoning-Effort"] = "high";
-        KyrolusRateLimitPartitionKeys.GetAiReasoningEffortKey(reasonContext).ShouldBe("ai_reasoning_high");
-        KyrolusRateLimitPartitionKeys.GetAiReasoningEffortAndClientKey(reasonContext).ShouldBe("ai_reasoning_high:198.51.100.42");
+        KyrolusRateLimitPartitionKeys.GetAiReasoningEffortKey(reasonContext).ShouldBe("ai_reasoning_none");
+        KyrolusRateLimitPartitionKeys.GetAiReasoningEffortKey(reasonContext, ip => ip.Equals(BaseIp)).ShouldBe("ai_reasoning_high");
+        KyrolusRateLimitPartitionKeys.GetAiReasoningEffortAndClientKey(reasonContext, isTrustedProxy: ip => ip.Equals(BaseIp)).ShouldBe("ai_reasoning_high:198.51.100.42");
 
         // Agent Recursion Depth
         var agentContext = new DefaultHttpContext();

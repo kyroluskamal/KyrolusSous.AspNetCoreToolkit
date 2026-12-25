@@ -20,7 +20,10 @@ public static partial class KyrolusRateLimitPartitionKeys
         ArgumentOutOfRangeException.ThrowIfLessThan(mediumThresholdBytes, smallThresholdBytes);
 
         var length = context.Request.ContentLength;
-        if (!length.HasValue || length.Value == 0)
+        if (!length.HasValue)
+            return "payload_unknown"; // Chunked / missing Content-Length must not be classified as empty.
+
+        if (length.Value == 0)
             return "payload_empty";
 
         if (length.Value <= smallThresholdBytes)
@@ -103,21 +106,58 @@ public static partial class KyrolusRateLimitPartitionKeys
     /// </summary>
     /// <param name="context">The active HTTP context.</param>
     /// <returns>The compression encoding category key.</returns>
+    private static HashSet<string> ParseAcceptedEncodings(string headerValue)
+    {
+        var accepted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var entries = headerValue.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        foreach (var entry in entries)
+        {
+            var semiIdx = entry.IndexOf(';');
+            var coding = (semiIdx >= 0 ? entry[..semiIdx] : entry).Trim();
+            if (string.IsNullOrEmpty(coding))
+                continue;
+
+            var rejected = false;
+            if (semiIdx >= 0)
+            {
+                var parms = entry[(semiIdx + 1)..].Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                foreach (var p in parms)
+                {
+                    if (p.StartsWith("q=", StringComparison.OrdinalIgnoreCase) &&
+                        double.TryParse(p[2..].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var q) &&
+                        (!double.IsFinite(q) || q <= 0))
+                    {
+                        rejected = true;
+                        break;
+                    }
+                }
+            }
+
+            if (!rejected)
+                accepted.Add(coding);
+        }
+
+        return accepted;
+    }
+
     public static string GetCompressionEncodingKey(HttpContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
 
         if (context.Request.Headers.TryGetValue("Content-Encoding", out var encVal) && !string.IsNullOrWhiteSpace(encVal))
         {
-            var raw = encVal.ToString().ToLowerInvariant();
-            if (raw.Contains("gzip", StringComparison.Ordinal))
-                return "encoding_gzip";
-            if (raw.Contains("br", StringComparison.Ordinal))
-                return "encoding_brotli";
-            if (raw.Contains("zstd", StringComparison.Ordinal))
-                return "encoding_zstd";
-            if (raw.Contains("deflate", StringComparison.Ordinal))
-                return "encoding_deflate";
+            var tokens = encVal.ToString().Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            foreach (var token in tokens)
+            {
+                if (string.Equals(token, "gzip", StringComparison.OrdinalIgnoreCase))
+                    return "encoding_gzip";
+                if (string.Equals(token, "br", StringComparison.OrdinalIgnoreCase))
+                    return "encoding_brotli";
+                if (string.Equals(token, "zstd", StringComparison.OrdinalIgnoreCase))
+                    return "encoding_zstd";
+                if (string.Equals(token, "deflate", StringComparison.OrdinalIgnoreCase))
+                    return "encoding_deflate";
+            }
         }
 
         return "encoding_identity";
@@ -198,7 +238,9 @@ public static partial class KyrolusRateLimitPartitionKeys
     {
         ArgumentNullException.ThrowIfNull(context);
 
-        if (context.Request.HasFormContentType && context.Request.Form is { Files.Count: > 0 } form)
+        // Never trigger synchronous Request.Form body parsing before rate limiting.
+        var formFeature = context.Features.Get<Microsoft.AspNetCore.Http.Features.IFormFeature>();
+        if (formFeature?.Form is { Files.Count: > 0 } form)
         {
             return form.Files.Count > 1 ? "files_batch" : "files_single";
         }
@@ -277,16 +319,16 @@ public static partial class KyrolusRateLimitPartitionKeys
 
         if (context.Request.Headers.TryGetValue("Accept-Encoding", out var val) && !string.IsNullOrWhiteSpace(val))
         {
-            var raw = val.ToString().ToLowerInvariant();
-            if (raw.Contains("zstd"))
+            var accepted = ParseAcceptedEncodings(val.ToString());
+            if (accepted.Contains("zstd"))
                 return "encoding_zstd";
-            if (raw.Contains("br"))
+            if (accepted.Contains("br"))
                 return "encoding_brotli";
-            if (raw.Contains("gzip"))
+            if (accepted.Contains("gzip"))
                 return "encoding_gzip";
-            if (raw.Contains("deflate"))
+            if (accepted.Contains("deflate"))
                 return "encoding_deflate";
-            if (raw.Contains("identity"))
+            if (accepted.Contains("identity"))
                 return "encoding_identity";
         }
 

@@ -28,7 +28,7 @@ public static partial class KyrolusRateLimitPartitionKeys
         var parts = new string[resolvers.Length];
         for (var i = 0; i < resolvers.Length; i++)
         {
-            parts[i] = resolvers[i](context);
+            parts[i] = EscapeCompositePart(resolvers[i](context), delimiter);
         }
 
         return string.Join(delimiter, parts);
@@ -104,19 +104,22 @@ public static partial class KyrolusRateLimitPartitionKeys
         HttpContext context,
         string[]? costHeaderCandidates = null,
         int heavyThreshold = 100,
-        int mediumThreshold = 20)
+        int mediumThreshold = 20,
+        Func<IPAddress, bool>? isTrustedProxy = null)
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentOutOfRangeException.ThrowIfNegative(mediumThreshold);
         ArgumentOutOfRangeException.ThrowIfLessThan(heavyThreshold, mediumThreshold);
+
+        if (!IsTrustedProxy(context, isTrustedProxy))
+            return "cost_standard";
 
         var candidates = costHeaderCandidates is { Length: > 0 } ? costHeaderCandidates : DefaultCostHeaders;
         foreach (var header in candidates)
         {
             if (context.Request.Headers.TryGetValue(header, out var val) && !string.IsNullOrWhiteSpace(val))
             {
-                var raw = val.ToString().Trim();
-                if (int.TryParse(raw, CultureInfo.InvariantCulture, out var cost))
+                if (TryParseNonNegativeInt(val.ToString(), out var cost))
                 {
                     if (cost >= heavyThreshold)
                         return "cost_heavy";
@@ -124,31 +127,26 @@ public static partial class KyrolusRateLimitPartitionKeys
                         return "cost_medium";
                     return "cost_standard";
                 }
+
+                // Negative, non-numeric, or overflowing cost header fails closed to heavy.
+                return "cost_heavy";
             }
         }
 
         return "cost_standard";
     }
 
-    /// <summary>
-    /// Resolves a compound partition key combining the request cost classification with a client partition key.
-    /// </summary>
-    /// <param name="context">The active HTTP context.</param>
-    /// <param name="clientKeyResolver">An optional function resolving the client's identity. If null, defaults to <see cref="GetClientIpKey(HttpContext)"/>.</param>
-    /// <param name="costHeaderCandidates">Optional prioritized list of header names to search for cost/complexity.</param>
-    /// <param name="heavyThreshold">Threshold above which a request is marked as heavy. Defaults to 100.</param>
-    /// <param name="mediumThreshold">Threshold above which a request is marked as medium. Defaults to 20.</param>
-    /// <returns>A compound key formatted as <c>"{costKey}:{clientKey}"</c>.</returns>
     public static string GetRequestCostAndClientKey(
         HttpContext context,
         Func<HttpContext, string>? clientKeyResolver = null,
         string[]? costHeaderCandidates = null,
         int heavyThreshold = 100,
-        int mediumThreshold = 20)
+        int mediumThreshold = 20,
+        Func<IPAddress, bool>? isTrustedProxy = null)
     {
         ArgumentNullException.ThrowIfNull(context);
 
-        var costKey = GetRequestCostKey(context, costHeaderCandidates, heavyThreshold, mediumThreshold);
+        var costKey = GetRequestCostKey(context, costHeaderCandidates, heavyThreshold, mediumThreshold, isTrustedProxy);
         var clientKey = clientKeyResolver?.Invoke(context) ?? GetClientIpKey(context);
         return $"{costKey}:{clientKey}";
     }
@@ -258,15 +256,19 @@ public static partial class KyrolusRateLimitPartitionKeys
             var raw = tpVal.ToString().Trim();
             var parts = raw.Split('-');
             if (parts.Length >= 4 && parts[1].Length == 32)
-                return $"trace_{parts[1].ToLowerInvariant()}";
+            {
+                var safeTrace = SanitizeSegment(parts[1], 32);
+                if (safeTrace.Length == 32)
+                    return $"trace_{safeTrace}";
+            }
         }
 
         if ((context.Request.Headers.TryGetValue("X-Correlation-ID", out var corrVal) && !string.IsNullOrWhiteSpace(corrVal)) ||
             (context.Request.Headers.TryGetValue("X-Request-ID", out corrVal) && !string.IsNullOrWhiteSpace(corrVal)))
         {
-            var raw = corrVal.ToString().Trim();
-            if (!string.IsNullOrWhiteSpace(raw))
-                return $"trace_{raw.ToLowerInvariant()}";
+            var safeCorr = SanitizeSegment(corrVal.ToString(), MaxSegmentLength);
+            if (!string.IsNullOrWhiteSpace(safeCorr))
+                return $"trace_{safeCorr}";
         }
 
         return $"ip_{GetClientIpKey(context)}";
@@ -392,9 +394,9 @@ public static partial class KyrolusRateLimitPartitionKeys
             (context.Request.Headers.TryGetValue("GraphQL-Operation-Name", out opVal) && !string.IsNullOrWhiteSpace(opVal)) ||
             (context.Request.Query.TryGetValue("operationName", out opVal) && !string.IsNullOrWhiteSpace(opVal)))
         {
-            var raw = opVal.ToString().Trim();
-            if (!string.IsNullOrWhiteSpace(raw))
-                return $"gql_{raw}";
+            var sanitized = SanitizeSegment(opVal.ToString(), MaxSegmentLength);
+            if (!string.IsNullOrWhiteSpace(sanitized))
+                return $"gql_{sanitized}";
         }
 
         return "gql_anonymous";
@@ -785,9 +787,12 @@ public static partial class KyrolusRateLimitPartitionKeys
     /// </summary>
     /// <param name="context">The active HTTP context.</param>
     /// <returns>The region partition key formatted as <c>"region_{region}"</c>, or <c>"region_default"</c>.</returns>
-    public static string GetOriginRegionKey(HttpContext context)
+    public static string GetOriginRegionKey(HttpContext context, Func<IPAddress, bool>? isTrustedProxy = null)
     {
         ArgumentNullException.ThrowIfNull(context);
+
+        if (!IsTrustedProxy(context, isTrustedProxy))
+            return "region_default";
 
         string? region = null;
         if (context.Request.Headers.TryGetValue("X-Region", out var rVal) && !string.IsNullOrWhiteSpace(rVal))
@@ -802,21 +807,18 @@ public static partial class KyrolusRateLimitPartitionKeys
         if (string.IsNullOrWhiteSpace(region))
             return "region_default";
 
-        var sanitized = region.Trim().ToLowerInvariant().Replace(':', '_').Replace('/', '_').Replace(' ', '_');
-        return $"region_{sanitized}";
+        var sanitized = SanitizeSegment(region, 32);
+        return string.IsNullOrEmpty(sanitized) ? "region_default" : $"region_{sanitized}";
     }
 
-    /// <summary>
-    /// Resolves a compound partition key combining the cloud region key with a client partition key.
-    /// </summary>
-    /// <param name="context">The active HTTP context.</param>
-    /// <param name="clientKeyResolver">An optional function resolving the client's identity. If null, defaults to <see cref="GetClientIpKey(HttpContext)"/>.</param>
-    /// <returns>A compound key formatted as <c>"{regionKey}:{clientKey}"</c>.</returns>
-    public static string GetOriginRegionAndClientKey(HttpContext context, Func<HttpContext, string>? clientKeyResolver = null)
+    public static string GetOriginRegionAndClientKey(
+        HttpContext context,
+        Func<HttpContext, string>? clientKeyResolver = null,
+        Func<IPAddress, bool>? isTrustedProxy = null)
     {
         ArgumentNullException.ThrowIfNull(context);
 
-        var regionKey = GetOriginRegionKey(context);
+        var regionKey = GetOriginRegionKey(context, isTrustedProxy);
         var clientKey = clientKeyResolver?.Invoke(context) ?? GetClientIpKey(context);
         return $"{regionKey}:{clientKey}";
     }
@@ -833,14 +835,14 @@ public static partial class KyrolusRateLimitPartitionKeys
         ArgumentNullException.ThrowIfNull(context);
 
         int attempt = 1;
-        if (context.Request.Headers.TryGetValue("Stripe-Delivery-Attempt", out var sVal) && int.TryParse(sVal, out var sParsed))
+        if (context.Request.Headers.TryGetValue("Stripe-Delivery-Attempt", out var sVal) && TryParseNonNegativeInt(sVal.ToString(), out var sParsed))
             attempt = sParsed;
-        else if (context.Request.Headers.TryGetValue("X-GitHub-Delivery-Attempt", out var gVal) && int.TryParse(gVal, out var gParsed))
+        else if (context.Request.Headers.TryGetValue("X-GitHub-Delivery-Attempt", out var gVal) && TryParseNonNegativeInt(gVal.ToString(), out var gParsed))
             attempt = gParsed;
-        else if (context.Request.Headers.TryGetValue("X-Delivery-Attempt", out var dVal) && int.TryParse(dVal, out var dParsed))
+        else if (context.Request.Headers.TryGetValue("X-Delivery-Attempt", out var dVal) && TryParseNonNegativeInt(dVal.ToString(), out var dParsed))
             attempt = dParsed;
-        else if (context.Request.Headers.TryGetValue("X-Retry-Count", out var rVal) && int.TryParse(rVal, out var rParsed))
-            attempt = rParsed + 1;
+        else if (context.Request.Headers.TryGetValue("X-Retry-Count", out var rVal) && TryParseNonNegativeInt(rVal.ToString(), out var rParsed))
+            attempt = rParsed == int.MaxValue ? int.MaxValue : rParsed + 1;
 
         if (attempt <= 1)
             return "attempt_initial";

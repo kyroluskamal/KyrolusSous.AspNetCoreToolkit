@@ -64,18 +64,20 @@ public sealed class RoutingPartitionKeysTests
         var context = new DefaultHttpContext();
         context.Connection.RemoteIpAddress = BaseIp;
 
-        // Session Cookie
+        // Session Cookie is SHA-256 hashed so raw secrets are never retained in partition keys
         KyrolusRateLimitPartitionKeys.GetSessionCookieKey(context).ShouldBe("ip_198.51.100.42");
         context.Request.Headers.Cookie = ".AspNetCore.Session=sess_secret_token_123; other=abc";
-        KyrolusRateLimitPartitionKeys.GetSessionCookieKey(context).ShouldBe("cookie_sess_secret_token_123");
+        var cookieKey = KyrolusRateLimitPartitionKeys.GetSessionCookieKey(context);
+        cookieKey.ShouldStartWith("cookie_");
+        cookieKey.ShouldNotContain("sess_secret_token_123");
 
         // Host
         var hostContext = new DefaultHttpContext();
         hostContext.Connection.RemoteIpAddress = BaseIp;
         hostContext.Request.Host = new HostString("api.acme.com", 8080);
-        KyrolusRateLimitPartitionKeys.GetHostKey(hostContext).ShouldBe("host_api.acme.com");
-        KyrolusRateLimitPartitionKeys.GetHostKey(hostContext, includePort: true).ShouldBe("host_api.acme.com:8080");
-        KyrolusRateLimitPartitionKeys.GetHostAndClientKey(hostContext).ShouldBe("host_api.acme.com:198.51.100.42");
+        KyrolusRateLimitPartitionKeys.GetHostKey(hostContext).ShouldBe("host_api_acme_com");
+        KyrolusRateLimitPartitionKeys.GetHostKey(hostContext, includePort: true).ShouldBe("host_api_acme_com_8080");
+        KyrolusRateLimitPartitionKeys.GetHostAndClientKey(hostContext).ShouldBe("host_api_acme_com:198.51.100.42");
 
         // Cluster
         var clusterContext = new DefaultHttpContext();
@@ -100,8 +102,8 @@ public sealed class RoutingPartitionKeysTests
         // Origin
         KyrolusRateLimitPartitionKeys.GetOriginKey(context).ShouldBe("origin_unknown");
         context.Request.Headers.Origin = "https://app.kyrolus.com";
-        KyrolusRateLimitPartitionKeys.GetOriginKey(context).ShouldBe("origin_app.kyrolus.com");
-        KyrolusRateLimitPartitionKeys.GetOriginAndClientKey(context).ShouldBe("origin_app.kyrolus.com:198.51.100.42");
+        KyrolusRateLimitPartitionKeys.GetOriginKey(context).ShouldBe("origin_app_kyrolus_com");
+        KyrolusRateLimitPartitionKeys.GetOriginAndClientKey(context).ShouldBe("origin_app_kyrolus_com:198.51.100.42");
 
         // Referer
         var refContext = new DefaultHttpContext();
@@ -114,7 +116,7 @@ public sealed class RoutingPartitionKeysTests
         var verContext = new DefaultHttpContext();
         verContext.Connection.RemoteIpAddress = BaseIp;
         verContext.Request.Headers["X-Version"] = "2.1";
-        KyrolusRateLimitPartitionKeys.GetApiVersionKey(verContext).ShouldBe("version_2.1");
+        KyrolusRateLimitPartitionKeys.GetApiVersionKey(verContext).ShouldBe("version_2_1");
 
         // Locale
         var locContext = new DefaultHttpContext();

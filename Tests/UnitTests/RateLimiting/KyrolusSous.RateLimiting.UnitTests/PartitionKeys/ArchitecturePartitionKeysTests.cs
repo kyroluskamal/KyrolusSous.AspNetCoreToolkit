@@ -23,10 +23,10 @@ public sealed class ArchitecturePartitionKeysTests
             context,
             delimiter: "|",
             ctx => KyrolusRateLimitPartitionKeys.GetHostKey(ctx),
-            ctx => KyrolusRateLimitPartitionKeys.GetGeoCountryKey(ctx),
+            ctx => KyrolusRateLimitPartitionKeys.GetGeoCountryKey(ctx, isTrustedProxy: ip => ip.Equals(BaseIp)),
             ctx => KyrolusRateLimitPartitionKeys.GetProtocolAndClientKey(ctx));
 
-        composite.ShouldBe("host_api.acme.com|country_EG|proto_HTTP/3:198.51.100.42");
+        composite.ShouldBe("host_api_acme_com|country_EG|proto_HTTP/3:198.51.100.42");
     }
 
     [Fact(DisplayName = "Request Cost, GraphQL Operation, and User-Agent Engine resolve accurately")]
@@ -35,20 +35,21 @@ public sealed class ArchitecturePartitionKeysTests
         var context = new DefaultHttpContext();
         context.Connection.RemoteIpAddress = BaseIp;
 
-        // Request Cost
+        // Request Cost (fails closed without trusted proxy)
         context.Request.Headers["X-Query-Complexity"] = "150";
-        KyrolusRateLimitPartitionKeys.GetRequestCostKey(context).ShouldBe("cost_heavy");
-        KyrolusRateLimitPartitionKeys.GetRequestCostAndClientKey(context).ShouldBe("cost_heavy:198.51.100.42");
+        KyrolusRateLimitPartitionKeys.GetRequestCostKey(context).ShouldBe("cost_standard");
+        KyrolusRateLimitPartitionKeys.GetRequestCostKey(context, isTrustedProxy: ip => ip.Equals(BaseIp)).ShouldBe("cost_heavy");
+        KyrolusRateLimitPartitionKeys.GetRequestCostAndClientKey(context, isTrustedProxy: ip => ip.Equals(BaseIp)).ShouldBe("cost_heavy:198.51.100.42");
 
         context.Request.Headers["X-Query-Complexity"] = "50";
-        KyrolusRateLimitPartitionKeys.GetRequestCostKey(context).ShouldBe("cost_medium");
+        KyrolusRateLimitPartitionKeys.GetRequestCostKey(context, isTrustedProxy: ip => ip.Equals(BaseIp)).ShouldBe("cost_medium");
 
         // GraphQL Operation
         var gqlContext = new DefaultHttpContext();
         gqlContext.Connection.RemoteIpAddress = BaseIp;
         gqlContext.Request.Headers["X-GraphQL-Operation-Name"] = "GetUserBillingReport";
-        KyrolusRateLimitPartitionKeys.GetGraphQlOperationKey(gqlContext).ShouldBe("gql_GetUserBillingReport");
-        KyrolusRateLimitPartitionKeys.GetGraphQlOperationAndClientKey(gqlContext).ShouldBe("gql_GetUserBillingReport:198.51.100.42");
+        KyrolusRateLimitPartitionKeys.GetGraphQlOperationKey(gqlContext).ShouldBe("gql_getuserbillingreport");
+        KyrolusRateLimitPartitionKeys.GetGraphQlOperationAndClientKey(gqlContext).ShouldBe("gql_getuserbillingreport:198.51.100.42");
 
         // User-Agent Engine
         var uaContext = new DefaultHttpContext();
@@ -120,12 +121,13 @@ public sealed class ArchitecturePartitionKeysTests
         KyrolusRateLimitPartitionKeys.GetAsyncExecutionModeKey(asyncContext).ShouldBe("exec_async");
         KyrolusRateLimitPartitionKeys.GetAsyncExecutionModeAndClientKey(asyncContext).ShouldBe("exec_async:198.51.100.42");
 
-        // Cloud Origin Region
+        // Cloud Origin Region (fails closed without trusted proxy)
         var regionContext = new DefaultHttpContext();
         regionContext.Connection.RemoteIpAddress = BaseIp;
         regionContext.Request.Headers["X-Region"] = "us-east-1";
-        KyrolusRateLimitPartitionKeys.GetOriginRegionKey(regionContext).ShouldBe("region_us-east-1");
-        KyrolusRateLimitPartitionKeys.GetOriginRegionAndClientKey(regionContext).ShouldBe("region_us-east-1:198.51.100.42");
+        KyrolusRateLimitPartitionKeys.GetOriginRegionKey(regionContext).ShouldBe("region_default");
+        KyrolusRateLimitPartitionKeys.GetOriginRegionKey(regionContext, ip => ip.Equals(BaseIp)).ShouldBe("region_us-east-1");
+        KyrolusRateLimitPartitionKeys.GetOriginRegionAndClientKey(regionContext, isTrustedProxy: ip => ip.Equals(BaseIp)).ShouldBe("region_us-east-1:198.51.100.42");
     }
 
     [Fact(DisplayName = "W3C Fetch Metadata, Conditional Requests, and Cache Policy resolve accurately")]

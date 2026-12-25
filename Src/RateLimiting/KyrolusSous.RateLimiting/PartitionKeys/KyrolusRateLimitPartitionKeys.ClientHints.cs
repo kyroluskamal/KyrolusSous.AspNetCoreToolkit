@@ -11,19 +11,39 @@ public static partial class KyrolusRateLimitPartitionKeys
     /// </summary>
     /// <param name="context">The active HTTP context.</param>
     /// <returns>The device platform partition key.</returns>
+    private static readonly HashSet<string> AllowedPlatforms = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "ios", "android", "windows", "macos", "linux", "web", "chromeos", "chrome os", "ipados"
+    };
+
+    private static string NormalizePlatform(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return "platform_unknown";
+
+        var cleaned = raw.Trim().Trim('"').ToLowerInvariant();
+        if (AllowedPlatforms.Contains(cleaned))
+        {
+            return cleaned switch
+            {
+                "chrome os" => "platform_chromeos",
+                "ipados" => "platform_ios",
+                _ => $"platform_{cleaned}"
+            };
+        }
+
+        return "platform_unknown";
+    }
+
     public static string GetDevicePlatformKey(HttpContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
 
         if (context.Request.Headers.TryGetValue("X-App-Platform", out var appPlat) && !string.IsNullOrWhiteSpace(appPlat))
-            return $"platform_{appPlat.ToString().Trim().ToLowerInvariant()}";
+            return NormalizePlatform(appPlat.ToString());
 
         if (context.Request.Headers.TryGetValue("Sec-CH-UA-Platform", out var secPlat) && !string.IsNullOrWhiteSpace(secPlat))
-        {
-            var raw = secPlat.ToString().Trim().Trim('"').ToLowerInvariant();
-            if (!string.IsNullOrWhiteSpace(raw))
-                return $"platform_{raw}";
-        }
+            return NormalizePlatform(secPlat.ToString());
 
         if (context.Request.Headers.TryGetValue("User-Agent", out var uaVal) && !string.IsNullOrWhiteSpace(uaVal))
         {
@@ -110,8 +130,14 @@ public static partial class KyrolusRateLimitPartitionKeys
         if (context.Request.Headers.TryGetValue("ECT", out var val) && !string.IsNullOrWhiteSpace(val))
         {
             var raw = val.ToString().Trim().ToLowerInvariant();
-            if (!string.IsNullOrWhiteSpace(raw))
-                return $"ect_{raw}";
+            return raw switch
+            {
+                "slow-2g" => "ect_slow-2g",
+                "2g" => "ect_2g",
+                "3g" => "ect_3g",
+                "4g" => "ect_4g",
+                _ => "ect_unknown"
+            };
         }
 
         return "ect_unknown";
@@ -146,7 +172,7 @@ public static partial class KyrolusRateLimitPartitionKeys
         if (context.Request.Headers.TryGetValue("Device-Memory", out var val) && !string.IsNullOrWhiteSpace(val))
         {
             var raw = val.ToString().Trim();
-            if (double.TryParse(raw, CultureInfo.InvariantCulture, out var gb))
+            if (double.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out var gb) && double.IsFinite(gb) && gb > 0)
             {
                 if (gb <= 1.0)
                     return "memory_constrained";

@@ -116,11 +116,10 @@ public static partial class KyrolusRateLimitPartitionKeys
             foreach (var token in tokens)
             {
                 if (token.StartsWith("u=", StringComparison.OrdinalIgnoreCase) &&
-                    token.Length >= 3 &&
-                    char.IsDigit(token[2]))
+                    token.Length == 3 &&
+                    token[2] is >= '0' and <= '7')
                 {
-                    var urgency = token[2];
-                    return $"priority_u{urgency}";
+                    return $"priority_u{token[2]}";
                 }
             }
         }
@@ -158,8 +157,9 @@ public static partial class KyrolusRateLimitPartitionKeys
             var raw = val.ToString();
             var commaIdx = raw.IndexOf(',');
             var proto = commaIdx >= 0 ? raw[..commaIdx].Trim() : raw.Trim();
-            if (!string.IsNullOrWhiteSpace(proto))
-                return $"ws_subproto_{proto.ToLowerInvariant()}";
+            var sanitized = SanitizeSegment(proto, 32);
+            if (!string.IsNullOrEmpty(sanitized))
+                return $"ws_subproto_{sanitized}";
         }
 
         return "ws_subproto_none";
@@ -305,22 +305,23 @@ public static partial class KyrolusRateLimitPartitionKeys
     /// <param name="moderateThreshold">Upper stream count threshold for low concurrency. Must be &gt; 0. Default is 10.</param>
     /// <param name="saturatedThreshold">Stream count threshold above which concurrency is saturated. Must be &gt; <paramref name="moderateThreshold"/>. Default is 50.</param>
     /// <returns>The stream concurrency bucket partition key.</returns>
-    public static string GetConcurrentStreamBucketKey(HttpContext context, int moderateThreshold = 10, int saturatedThreshold = 50)
+    public static string GetConcurrentStreamBucketKey(
+        HttpContext context,
+        int moderateThreshold = 10,
+        int saturatedThreshold = 50,
+        Func<IPAddress, bool>? isTrustedProxy = null)
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(moderateThreshold);
         ArgumentOutOfRangeException.ThrowIfLessThan(saturatedThreshold, moderateThreshold);
 
         int streams = 1;
-        if (context.Request.Headers.TryGetValue("X-Concurrent-Streams", out var hVal) &&
-            int.TryParse(hVal, out var parsedH))
+        if (IsTrustedProxy(context, isTrustedProxy) &&
+            context.Request.Headers.TryGetValue("X-Concurrent-Streams", out var hVal) &&
+            !string.IsNullOrWhiteSpace(hVal))
         {
-            streams = parsedH;
-        }
-        else if (context.Request.Query.TryGetValue("streams", out var qVal) &&
-                 int.TryParse(qVal, out var parsedQ))
-        {
-            streams = parsedQ;
+            if (!TryParseNonNegativeInt(hVal.ToString(), out streams))
+                return "stream_depth_saturated";
         }
 
         if (streams <= moderateThreshold)
@@ -332,23 +333,16 @@ public static partial class KyrolusRateLimitPartitionKeys
         return "stream_depth_saturated";
     }
 
-    /// <summary>
-    /// Resolves a compound partition key combining the multiplexed stream concurrency bucket with a client partition key.
-    /// </summary>
-    /// <param name="context">The active HTTP context.</param>
-    /// <param name="moderateThreshold">Upper stream count threshold for low concurrency. Must be &gt; 0. Default is 10.</param>
-    /// <param name="saturatedThreshold">Stream count threshold above which concurrency is saturated. Must be &gt; <paramref name="moderateThreshold"/>. Default is 50.</param>
-    /// <param name="clientKeyResolver">An optional function resolving the client's identity. If null, defaults to <see cref="GetClientIpKey(HttpContext)"/>.</param>
-    /// <returns>A compound key formatted as <c>"{streamBucketKey}:{clientKey}"</c>.</returns>
     public static string GetConcurrentStreamBucketAndClientKey(
         HttpContext context,
         int moderateThreshold = 10,
         int saturatedThreshold = 50,
-        Func<HttpContext, string>? clientKeyResolver = null)
+        Func<HttpContext, string>? clientKeyResolver = null,
+        Func<IPAddress, bool>? isTrustedProxy = null)
     {
         ArgumentNullException.ThrowIfNull(context);
 
-        var bucketKey = GetConcurrentStreamBucketKey(context, moderateThreshold, saturatedThreshold);
+        var bucketKey = GetConcurrentStreamBucketKey(context, moderateThreshold, saturatedThreshold, isTrustedProxy);
         var clientKey = clientKeyResolver?.Invoke(context) ?? GetClientIpKey(context);
         return $"{bucketKey}:{clientKey}";
     }

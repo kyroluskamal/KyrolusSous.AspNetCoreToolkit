@@ -22,20 +22,26 @@ public static partial class KyrolusRateLimitPartitionKeys
     /// <param name="context">The active HTTP context.</param>
     /// <param name="intentHeaderCandidates">Optional prioritized list of header names.</param>
     /// <returns>The database targeting intent partition key (<c>"db_primary"</c> or <c>"db_replica"</c>).</returns>
-    public static string GetDatabaseReplicaIntentKey(HttpContext context, string[]? intentHeaderCandidates = null)
+    public static string GetDatabaseReplicaIntentKey(
+        HttpContext context,
+        string[]? intentHeaderCandidates = null,
+        Func<IPAddress, bool>? isTrustedProxy = null)
     {
         ArgumentNullException.ThrowIfNull(context);
 
-        var candidates = intentHeaderCandidates is { Length: > 0 } ? intentHeaderCandidates : DefaultDbIntentHeaders;
-        foreach (var header in candidates)
+        if (IsTrustedProxy(context, isTrustedProxy))
         {
-            if (context.Request.Headers.TryGetValue(header, out var val) && !string.IsNullOrWhiteSpace(val))
+            var candidates = intentHeaderCandidates is { Length: > 0 } ? intentHeaderCandidates : DefaultDbIntentHeaders;
+            foreach (var header in candidates)
             {
-                var raw = val.ToString().Trim().ToLowerInvariant();
-                if (raw is "replica" or "secondary" or "follower" or "read" or "readonly" or "true" or "1")
-                    return "db_replica";
-                if (raw is "primary" or "master" or "leader" or "write" or "false" or "0")
-                    return "db_primary";
+                if (context.Request.Headers.TryGetValue(header, out var val) && !string.IsNullOrWhiteSpace(val))
+                {
+                    var raw = val.ToString().Trim().ToLowerInvariant();
+                    if (raw is "replica" or "secondary" or "follower" or "read" or "readonly" or "true" or "1")
+                        return "db_replica";
+                    if (raw is "primary" or "master" or "leader" or "write" or "false" or "0")
+                        return "db_primary";
+                }
             }
         }
 
@@ -45,21 +51,15 @@ public static partial class KyrolusRateLimitPartitionKeys
             : "db_primary";
     }
 
-    /// <summary>
-    /// Resolves a compound partition key combining the database replica intent with a client partition key.
-    /// </summary>
-    /// <param name="context">The active HTTP context.</param>
-    /// <param name="clientKeyResolver">An optional function resolving the client's identity. If null, defaults to <see cref="GetClientIpKey(HttpContext)"/>.</param>
-    /// <param name="intentHeaderCandidates">Optional prioritized list of header names.</param>
-    /// <returns>A compound key formatted as <c>"{intentKey}:{clientKey}"</c>.</returns>
     public static string GetDatabaseReplicaIntentAndClientKey(
         HttpContext context,
         Func<HttpContext, string>? clientKeyResolver = null,
-        string[]? intentHeaderCandidates = null)
+        string[]? intentHeaderCandidates = null,
+        Func<IPAddress, bool>? isTrustedProxy = null)
     {
         ArgumentNullException.ThrowIfNull(context);
 
-        var intentKey = GetDatabaseReplicaIntentKey(context, intentHeaderCandidates);
+        var intentKey = GetDatabaseReplicaIntentKey(context, intentHeaderCandidates, isTrustedProxy);
         var clientKey = clientKeyResolver?.Invoke(context) ?? GetClientIpKey(context);
         return $"{intentKey}:{clientKey}";
     }
@@ -79,83 +79,78 @@ public static partial class KyrolusRateLimitPartitionKeys
     /// <param name="context">The active HTTP context.</param>
     /// <param name="residencyHeaderCandidates">Optional prioritized list of header names.</param>
     /// <returns>The data residency partition key formatted as <c>"residency_{zone}"</c>, or <c>"residency_global"</c>.</returns>
-    public static string GetDataResidencyKey(HttpContext context, string[]? residencyHeaderCandidates = null)
+    public static string GetDataResidencyKey(
+        HttpContext context,
+        string[]? residencyHeaderCandidates = null,
+        Func<IPAddress, bool>? isTrustedProxy = null)
     {
         ArgumentNullException.ThrowIfNull(context);
+
+        if (!IsTrustedProxy(context, isTrustedProxy))
+            return "residency_global";
 
         var candidates = residencyHeaderCandidates is { Length: > 0 } ? residencyHeaderCandidates : DefaultResidencyHeaders;
         foreach (var header in candidates)
         {
             if (context.Request.Headers.TryGetValue(header, out var val) && !string.IsNullOrWhiteSpace(val))
             {
-                var raw = val.ToString().Trim().ToLowerInvariant();
-                if (!string.IsNullOrWhiteSpace(raw))
-                    return $"residency_{SanitizeSegment(raw)}";
+                var sanitized = SanitizeSegment(val.ToString(), 32);
+                if (!string.IsNullOrWhiteSpace(sanitized))
+                    return $"residency_{sanitized}";
             }
         }
 
         return "residency_global";
     }
 
-    /// <summary>
-    /// Resolves a compound partition key combining the data residency zone with a client partition key.
-    /// </summary>
-    /// <param name="context">The active HTTP context.</param>
-    /// <param name="clientKeyResolver">An optional function resolving the client's identity. If null, defaults to <see cref="GetClientIpKey(HttpContext)"/>.</param>
-    /// <param name="residencyHeaderCandidates">Optional prioritized list of header names.</param>
-    /// <returns>A compound key formatted as <c>"{residencyKey}:{clientKey}"</c>.</returns>
     public static string GetDataResidencyAndClientKey(
         HttpContext context,
         Func<HttpContext, string>? clientKeyResolver = null,
-        string[]? residencyHeaderCandidates = null)
+        string[]? residencyHeaderCandidates = null,
+        Func<IPAddress, bool>? isTrustedProxy = null)
     {
         ArgumentNullException.ThrowIfNull(context);
 
-        var residencyKey = GetDataResidencyKey(context, residencyHeaderCandidates);
+        var residencyKey = GetDataResidencyKey(context, residencyHeaderCandidates, isTrustedProxy);
         var clientKey = clientKeyResolver?.Invoke(context) ?? GetClientIpKey(context);
         return $"{residencyKey}:{clientKey}";
     }
 
-    /// <summary>
-    /// Resolves a partition key based on the physical database tenant shard identifier (<c>"dbshard_shard01"</c>, <c>"dbshard_shard02"</c>).
-    /// Implements physical multi-tenant database isolation at the gateway layer, shielding healthy tenant database clusters from noisy neighbor spikes.
-    /// </summary>
-    /// <param name="context">The active HTTP context.</param>
-    /// <param name="shardHeader">The header name containing the physical shard ID. Defaults to <c>"X-Tenant-Shard"</c>.</param>
-    /// <returns>The physical database shard partition key formatted as <c>"dbshard_{shard}"</c>, or <c>"dbshard_default"</c>.</returns>
-    public static string GetTenantDatabaseShardKey(HttpContext context, string shardHeader = "X-Tenant-Shard")
+    public static string GetTenantDatabaseShardKey(
+        HttpContext context,
+        string shardHeader = "X-Tenant-Shard",
+        Func<IPAddress, bool>? isTrustedProxy = null)
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentException.ThrowIfNullOrWhiteSpace(shardHeader);
 
+        if (!IsTrustedProxy(context, isTrustedProxy))
+            return "dbshard_default";
+
         if (context.Request.Headers.TryGetValue(shardHeader, out var val) && !string.IsNullOrWhiteSpace(val))
         {
-            return $"dbshard_{SanitizeSegment(val.ToString().Trim())}";
+            var sanitized = SanitizeSegment(val.ToString(), 32);
+            return string.IsNullOrEmpty(sanitized) ? "dbshard_default" : $"dbshard_{sanitized}";
         }
 
         if (context.Request.Headers.TryGetValue("X-DB-Shard", out var fallbackVal) && !string.IsNullOrWhiteSpace(fallbackVal))
         {
-            return $"dbshard_{SanitizeSegment(fallbackVal.ToString().Trim())}";
+            var sanitized = SanitizeSegment(fallbackVal.ToString(), 32);
+            return string.IsNullOrEmpty(sanitized) ? "dbshard_default" : $"dbshard_{sanitized}";
         }
 
         return "dbshard_default";
     }
 
-    /// <summary>
-    /// Resolves a compound partition key combining the physical database shard with a client partition key.
-    /// </summary>
-    /// <param name="context">The active HTTP context.</param>
-    /// <param name="clientKeyResolver">An optional function resolving the client's identity. If null, defaults to <see cref="GetClientIpKey(HttpContext)"/>.</param>
-    /// <param name="shardHeader">The header name containing the physical shard ID.</param>
-    /// <returns>A compound key formatted as <c>"{dbShardKey}:{clientKey}"</c>.</returns>
     public static string GetTenantDatabaseShardAndClientKey(
         HttpContext context,
         Func<HttpContext, string>? clientKeyResolver = null,
-        string shardHeader = "X-Tenant-Shard")
+        string shardHeader = "X-Tenant-Shard",
+        Func<IPAddress, bool>? isTrustedProxy = null)
     {
         ArgumentNullException.ThrowIfNull(context);
 
-        var shardKey = GetTenantDatabaseShardKey(context, shardHeader);
+        var shardKey = GetTenantDatabaseShardKey(context, shardHeader, isTrustedProxy);
         var clientKey = clientKeyResolver?.Invoke(context) ?? GetClientIpKey(context);
         return $"{shardKey}:{clientKey}";
     }
