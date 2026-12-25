@@ -359,7 +359,7 @@ internal sealed class ThrowingRedisCacheSerializer(bool throwOnSerialize = false
     {
         if (throwOnSerialize)
         {
-            throw new RedisServerException("Simulated serializer write failure.");
+            throw new RedisServerException(RedisErrorKind.Unknown, CommandFlags.None, "Simulated serializer write failure.");
         }
 
         return inner.Serialize(value);
@@ -369,7 +369,7 @@ internal sealed class ThrowingRedisCacheSerializer(bool throwOnSerialize = false
     {
         if (throwOnDeserialize)
         {
-            throw new RedisServerException("Simulated serializer read failure.");
+            throw new RedisServerException(RedisErrorKind.Unknown, CommandFlags.None, "Simulated serializer read failure.");
         }
 
         return inner.Deserialize<T>(payload);

@@ -106,13 +106,13 @@ public static partial class RepositoryRuntimeDiagnostics
         var redisMapper = new KyrolusRedisExceptionMapper();
         Require(redisMapper.Order == -60, "Exception abstractions runtime should preserve Redis mapper ordering.", ref checks);
         Require(
-            redisMapper.TryMap(new RedisConnectionException(ConnectionFailureType.UnableToConnect, "redis down"), context, out var timeoutMapping) &&
+            redisMapper.TryMap(new RedisConnectionException(ConnectionFailureType.UnableToConnect, CommandFlags.None, "redis down", null, CommandStatus.Unknown), context, out var timeoutMapping) &&
             timeoutMapping.StatusCode == HttpStatusCode.GatewayTimeout &&
             timeoutMapping.Error.Code == KyrolusErrorCodes.Timeout,
             "Exception abstractions runtime should map Redis connection failures to timeout envelopes.",
             ref checks);
         Require(
-            redisMapper.TryMap(new RedisServerException("redis server error"), context, out var externalMapping) &&
+            redisMapper.TryMap(new RedisServerException(RedisErrorKind.Unknown, CommandFlags.None, "redis server error"), context, out var externalMapping) &&
             externalMapping.StatusCode == HttpStatusCode.BadGateway &&
             externalMapping.Error.Code == KyrolusErrorCodes.ExternalService,
             "Exception abstractions runtime should map Redis server failures to external service envelopes.",

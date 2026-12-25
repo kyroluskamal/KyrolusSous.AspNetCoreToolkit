@@ -28,7 +28,7 @@ public class KyrolusRedisExceptionMapperTests
     [Fact(DisplayName = "TryMap with RedisTimeoutException should map to Timeout error")]
     public void TryMap_RedisTimeoutException_Should_Map_To_Timeout()
     {
-        var ex = new RedisTimeoutException("Redis command timed out", CommandStatus.Unknown);
+        var ex = new RedisTimeoutException(CommandFlags.None, "Redis command timed out", CommandStatus.Unknown);
         ex.Data["Key"] = "session:user-1";
 
         var mapped = mapper.TryMap(ex, context, out var mapping);
@@ -48,7 +48,7 @@ public class KyrolusRedisExceptionMapperTests
     [Fact(DisplayName = "TryMap with RedisConnectionException should map to Timeout error")]
     public void TryMap_RedisConnectionException_Should_Map_To_Timeout()
     {
-        var ex = new RedisConnectionException(ConnectionFailureType.UnableToConnect, "Could not connect to redis endpoint");
+        var ex = new RedisConnectionException(ConnectionFailureType.UnableToConnect, CommandFlags.None, "Could not connect to redis endpoint", null, CommandStatus.Unknown);
 
         var mapped = mapper.TryMap(ex, context, out var mapping);
 
@@ -62,7 +62,7 @@ public class KyrolusRedisExceptionMapperTests
     [Fact(DisplayName = "TryMap with RedisServerException should map to ExternalService error")]
     public void TryMap_RedisServerException_Should_Map_To_ExternalService()
     {
-        var ex = new RedisServerException("ERR OOM command not allowed when used memory > 'maxmemory'");
+        var ex = new RedisServerException(RedisErrorKind.OutOfMemory, CommandFlags.None, "ERR OOM command not allowed when used memory > 'maxmemory'");
 
         var mapped = mapper.TryMap(ex, context, out var mapping);
 

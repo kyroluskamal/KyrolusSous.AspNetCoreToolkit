@@ -397,7 +397,7 @@ public sealed class RedisCacheProviderTests
         muxer.GetDatabase().Returns(db);
 
         db.StringGetAsync(Arg.Any<RedisKey>(), Arg.Any<CommandFlags>())
-            .Returns<Task<RedisValue>>(_ => throw new RedisConnectionException(ConnectionFailureType.SocketFailure, "Redis connection dropped"));
+            .Returns<Task<RedisValue>>(_ => throw new RedisConnectionException(ConnectionFailureType.SocketFailure, CommandFlags.None, "Redis connection dropped", null, CommandStatus.Unknown));
 
         var deps = new KyrolusRedisCacheDependencies(
             new KyrolusJsonCacheSerializer(),
