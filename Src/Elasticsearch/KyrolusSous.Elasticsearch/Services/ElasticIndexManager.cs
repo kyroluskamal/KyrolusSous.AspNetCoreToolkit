@@ -14,10 +14,12 @@ namespace KyrolusSous.Elasticsearch;
 public class KyrolusElasticIndexManager(
     ElasticsearchClient client,
     IOptions<KyrolusElasticsearchOptions> options,
+    IKyrolusTenantProvider? tenantProvider = null,
     ILogger<KyrolusElasticIndexManager>? logger = null) : IKyrolusElasticIndexManager
 {
     private readonly ElasticsearchClient _client = client ?? throw new ArgumentNullException(nameof(client));
     private readonly KyrolusElasticsearchOptions _options = options?.Value ?? new KyrolusElasticsearchOptions();
+    private readonly IKyrolusTenantProvider? _tenantProvider = tenantProvider;
     private readonly ILogger<KyrolusElasticIndexManager>? _logger = logger;
 
     public async Task<bool> IndexExistsAsync(string indexName, CancellationToken cancellationToken = default)
@@ -70,7 +72,7 @@ public class KyrolusElasticIndexManager(
         }
         else
         {
-            _logger?.LogError("Failed to create Elasticsearch index '{IndexName}': {Error}", formattedName, response.DebugInformation);
+            _logger?.LogError("Failed to create Elasticsearch index '{IndexName}': {Error}", formattedName, KyrolusElasticsearchSecurityHelper.FormatSafeError(response));
         }
 
         return success;
@@ -102,7 +104,7 @@ public class KyrolusElasticIndexManager(
             return true;
         }
 
-        _logger?.LogError("Failed to create Elasticsearch index '{IndexName}': {Error}", formattedName, response.DebugInformation);
+        _logger?.LogError("Failed to create Elasticsearch index '{IndexName}': {Error}", formattedName, KyrolusElasticsearchSecurityHelper.FormatSafeError(response));
         return false;
     }
 
@@ -117,7 +119,7 @@ public class KyrolusElasticIndexManager(
             return true;
         }
 
-        _logger?.LogError("Failed to delete Elasticsearch index '{IndexName}': {Error}", formattedName, response.DebugInformation);
+        _logger?.LogError("Failed to delete Elasticsearch index '{IndexName}': {Error}", formattedName, KyrolusElasticsearchSecurityHelper.FormatSafeError(response));
         return false;
     }
 
@@ -185,16 +187,21 @@ public class KyrolusElasticIndexManager(
         foreach (var (indexName, _) in indicesResponse.Indices)
         {
             var nameString = indexName.ToString();
+            if (!nameString.StartsWith(formattedPrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
             var parts = nameString.Split('-');
             if (parts.Length >= 2 && DateTime.TryParse(string.Join("-", parts.TakeLast(2)), out var indexDate))
             {
                 if (indexDate < thresholdDate)
                 {
-                    var deleted = await DeleteIndexAsync(nameString, cancellationToken);
-                    if (deleted)
+                    var deleteResponse = await _client.Indices.DeleteAsync(nameString, cancellationToken);
+                    if (deleteResponse.IsValidResponse)
                     {
                         deletedCount++;
-                        _logger?.LogInformation("Deleted expired Elasticsearch index '{IndexName}'.", nameString);
+                        _logger?.LogInformation("Deleted expired Elasticsearch index '{IndexName}'.", KyrolusElasticsearchSecurityHelper.StripControlCharacters(nameString));
                     }
                 }
             }
@@ -218,7 +225,7 @@ public class KyrolusElasticIndexManager(
 
         if (!response.IsValidResponse)
         {
-            _logger?.LogError("Reindex failed from '{Source}' to '{Dest}': {Error}", formattedSource, formattedDest, response.DebugInformation);
+            _logger?.LogError("Reindex failed from '{Source}' to '{Dest}': {Error}", formattedSource, formattedDest, KyrolusElasticsearchSecurityHelper.FormatSafeError(response));
             return new KyrolusReindexResult(0, 0, 0, 0, 0, sw.ElapsedMilliseconds);
         }
 
@@ -241,12 +248,13 @@ public class KyrolusElasticIndexManager(
     {
         try
         {
-            var response = await _client.Indices.PutIndexTemplateAsync(policyName, cancellationToken);
+            var scopedPolicyName = FormatIndexName(policyName);
+            var response = await _client.Indices.PutIndexTemplateAsync(scopedPolicyName, cancellationToken);
             return response.IsValidResponse;
         }
         catch (Exception ex)
         {
-            _logger?.LogError(ex, "Failed to configure ILM template '{PolicyName}'", policyName);
+            _logger?.LogError(ex, "Failed to configure ILM template '{PolicyName}'", KyrolusElasticsearchSecurityHelper.StripControlCharacters(policyName));
             return false;
         }
     }
@@ -279,9 +287,17 @@ public class KyrolusElasticIndexManager(
         ArgumentException.ThrowIfNullOrWhiteSpace(templateName);
         ArgumentException.ThrowIfNullOrWhiteSpace(indexPattern);
 
-        var response = await _client.Indices.PutIndexTemplateAsync(templateName, descriptor =>
+        var scopedTemplateName = FormatIndexName(templateName);
+        var requiredPrefix = KyrolusElasticsearchSecurityHelper.ResolveTenantPrefix(_options, _tenantProvider);
+        var validatedPattern = KyrolusElasticsearchSecurityHelper.ValidateIndexPattern(
+            indexPattern,
+            requiredPrefix,
+            _options.IndexSuffix,
+            nameof(indexPattern));
+
+        var response = await _client.Indices.PutIndexTemplateAsync(scopedTemplateName, descriptor =>
         {
-            descriptor.IndexPatterns(indexPattern);
+            descriptor.IndexPatterns(validatedPattern);
             descriptor.Priority(priority);
             descriptor.Template(t => t.Settings(s =>
             {
@@ -296,14 +312,16 @@ public class KyrolusElasticIndexManager(
     public async Task<bool> DeleteIndexTemplateAsync(string templateName, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(templateName);
-        var response = await _client.Indices.DeleteIndexTemplateAsync(templateName, cancellationToken);
+        var scopedTemplateName = FormatIndexName(templateName);
+        var response = await _client.Indices.DeleteIndexTemplateAsync(scopedTemplateName, cancellationToken);
         return response.IsValidResponse;
     }
 
     public async Task<bool> IndexTemplateExistsAsync(string templateName, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(templateName);
-        var response = await _client.Indices.ExistsIndexTemplateAsync(templateName, cancellationToken);
+        var scopedTemplateName = FormatIndexName(templateName);
+        var response = await _client.Indices.ExistsIndexTemplateAsync(scopedTemplateName, cancellationToken);
         return response.Exists;
     }
 
@@ -413,9 +431,6 @@ public class KyrolusElasticIndexManager(
 
     private string FormatIndexName(string rawName)
     {
-        var prefix = _options.IndexPrefix ?? string.Empty;
-        var suffix = _options.IndexSuffix ?? string.Empty;
-        var combined = $"{prefix}{rawName}{suffix}".Trim().ToLowerInvariant();
-        return combined.Replace(" ", "_").Replace("\\", "_").Replace("/", "_").Replace("*", "_").Replace("?", "_").Replace("\"", "_").Replace("<", "_").Replace(">", "_").Replace("|", "_").Replace(",", "_").Replace("#", "_").Replace(":", "_");
+        return KyrolusElasticsearchSecurityHelper.ResolveScopedIndexName(rawName, _options, _tenantProvider);
     }
 }

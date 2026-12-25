@@ -22,13 +22,13 @@ public sealed class KyrolusElasticsearchHealthCheck(
                 return HealthCheckResult.Healthy("Elasticsearch cluster is reachable and healthy.");
             }
 
-            _logger?.LogWarning("Elasticsearch health check ping failed: {Error}", response.DebugInformation);
-            return HealthCheckResult.Unhealthy($"Elasticsearch ping failed: {response.ElasticsearchServerError?.Error.Reason ?? "Unknown error"}");
+            _logger?.LogWarning("Elasticsearch health check ping failed: {Error}", KyrolusElasticsearchSecurityHelper.FormatSafeError(response));
+            return HealthCheckResult.Unhealthy("Elasticsearch cluster ping failed.");
         }
         catch (Exception ex)
         {
             _logger?.LogError(ex, "Elasticsearch health check encountered an exception.");
-            return HealthCheckResult.Unhealthy("Elasticsearch health check failed.", ex);
+            return HealthCheckResult.Unhealthy("Elasticsearch health check failed.");
         }
     }
 }

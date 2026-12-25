@@ -12,25 +12,28 @@ namespace KyrolusSous.Elasticsearch;
 public class KyrolusElasticSyncInterceptor(
     ElasticsearchClient client,
     IOptions<KyrolusElasticsearchOptions> options,
+    IKyrolusTenantProvider? tenantProvider = null,
     ILogger<KyrolusElasticSyncInterceptor>? logger = null) : SaveChangesInterceptor
 {
     private readonly ElasticsearchClient _client = client ?? throw new ArgumentNullException(nameof(client));
     private readonly KyrolusElasticsearchOptions _options = options?.Value ?? new KyrolusElasticsearchOptions();
+    private readonly IKyrolusTenantProvider? _tenantProvider = tenantProvider;
     private readonly ILogger<KyrolusElasticSyncInterceptor>? _logger = logger;
 
-    private readonly List<(string IndexName, string Id, object Entity, bool IsDeleted)> _pendingChanges = [];
+    private readonly ConditionalWeakTable<DbContext, List<(string IndexName, string Id, object Entity, bool IsDeleted)>> _pendingChanges = new();
 
     public override ValueTask<InterceptionResult<int>> SavingChangesAsync(
         DbContextEventData eventData,
         InterceptionResult<int> result,
         CancellationToken cancellationToken = default)
     {
-        _pendingChanges.Clear();
-
         if (eventData.Context is null)
         {
             return base.SavingChangesAsync(eventData, result, cancellationToken);
         }
+
+        _pendingChanges.Remove(eventData.Context);
+        var pending = new List<(string IndexName, string Id, object Entity, bool IsDeleted)>();
 
         try
         {
@@ -46,10 +49,13 @@ public class KyrolusElasticSyncInterceptor(
 
                 if (attr is null) continue;
 
-                var indexName = attr.IndexName ?? indexAttr?.IndexName ?? entry.Entity.GetType().Name.ToLowerInvariant();
-                var prefix = _options.IndexPrefix ?? string.Empty;
-                var suffix = _options.IndexSuffix ?? string.Empty;
-                var formattedIndex = $"{prefix}{indexName}{suffix}".ToLowerInvariant();
+                var indexName = (indexAttr is { UseAlias: true } && !string.IsNullOrWhiteSpace(indexAttr.Alias))
+                    ? indexAttr.Alias
+                    : attr.IndexName ?? indexAttr?.IndexName ?? entry.Entity.GetType().Name.ToLowerInvariant();
+                var formattedIndex = KyrolusElasticsearchSecurityHelper.ResolveScopedIndexName(
+                    indexName,
+                    _options,
+                    _tenantProvider);
 
                 var idProp = entry.Entity.GetType().GetProperty(attr.IdProperty);
                 var idVal = idProp?.GetValue(entry.Entity)?.ToString();
@@ -59,10 +65,15 @@ public class KyrolusElasticSyncInterceptor(
                     continue;
                 }
 
-                _pendingChanges.Add((formattedIndex, idVal, entry.Entity, entry.State == EntityState.Deleted));
+                pending.Add((formattedIndex, idVal, entry.Entity, entry.State == EntityState.Deleted));
+            }
+
+            if (pending.Count > 0)
+            {
+                _pendingChanges.Add(eventData.Context, pending);
             }
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not InvalidOperationException && ex is not NotSupportedException && ex is not ArgumentException)
         {
             _logger?.LogError(ex, "Failed to capture EF Core entity changes for Elasticsearch synchronization.");
         }
@@ -75,13 +86,12 @@ public class KyrolusElasticSyncInterceptor(
         int result,
         CancellationToken cancellationToken = default)
     {
-        if (eventData.Context is null || _pendingChanges.Count == 0)
+        if (eventData.Context is null || !_pendingChanges.TryGetValue(eventData.Context, out var changesToSync) || changesToSync.Count == 0)
         {
             return await base.SavedChangesAsync(eventData, result, cancellationToken);
         }
 
-        var changesToSync = new List<(string IndexName, string Id, object Entity, bool IsDeleted)>(_pendingChanges);
-        _pendingChanges.Clear();
+        _pendingChanges.Remove(eventData.Context);
 
         try
         {
@@ -103,5 +113,27 @@ public class KyrolusElasticSyncInterceptor(
         }
 
         return await base.SavedChangesAsync(eventData, result, cancellationToken);
+    }
+
+    public override Task SaveChangesFailedAsync(
+        DbContextErrorEventData eventData,
+        CancellationToken cancellationToken = default)
+    {
+        if (eventData.Context is not null)
+        {
+            _pendingChanges.Remove(eventData.Context);
+        }
+
+        return base.SaveChangesFailedAsync(eventData, cancellationToken);
+    }
+
+    public override void SaveChangesFailed(DbContextErrorEventData eventData)
+    {
+        if (eventData.Context is not null)
+        {
+            _pendingChanges.Remove(eventData.Context);
+        }
+
+        base.SaveChangesFailed(eventData);
     }
 }

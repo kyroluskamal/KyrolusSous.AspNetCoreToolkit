@@ -63,7 +63,8 @@ public static class ElasticsearchServiceExtensions
         {
             var inner = sp.GetRequiredService<KyrolusElasticRepository<TDocument, TId>>();
             var cache = sp.GetService<KyrolusSous.Caching.Abstractions.IKyrolusCacheProvider>();
-            return new KyrolusCachedElasticRepository<TDocument, TId>(inner, cache, defaultTtl);
+            var tenantProvider = sp.GetService<IKyrolusTenantProvider>();
+            return new KyrolusCachedElasticRepository<TDocument, TId>(inner, cache, defaultTtl, tenantProvider);
         });
 
         return services;
@@ -79,7 +80,10 @@ public static class ElasticsearchServiceExtensions
             services.Configure(configure);
         }
 
-        services.AddSingleton<KyrolusElasticsearchBulkBuffer<TDocument, TId>>();
+        services.AddSingleton(sp => new KyrolusElasticsearchBulkBuffer<TDocument, TId>(
+            sp.GetRequiredService<IServiceScopeFactory>(),
+            sp.GetService<IOptions<KyrolusElasticBulkBufferOptions>>(),
+            sp.GetService<ILogger<KyrolusElasticsearchBulkBuffer<TDocument, TId>>>()));
         services.AddSingleton<IKyrolusElasticsearchBulkBuffer<TDocument, TId>>(sp => sp.GetRequiredService<KyrolusElasticsearchBulkBuffer<TDocument, TId>>());
         services.AddHostedService(sp => sp.GetRequiredService<KyrolusElasticsearchBulkBuffer<TDocument, TId>>());
         return services;
@@ -131,12 +135,17 @@ public static class ElasticsearchServiceExtensions
         if (options.NodeUrls.Count > 0)
         {
             var uris = options.NodeUrls.Select(u => new Uri(u)).ToList();
+            foreach (var uri in uris)
+            {
+                KyrolusElasticsearchSecurityHelper.ValidateEndpointUri(uri, options);
+            }
             var nodePool = new StaticNodePool(uris);
             settings = new ElasticsearchClientSettings(nodePool);
         }
         else
         {
             var uri = new Uri(options.Url);
+            KyrolusElasticsearchSecurityHelper.ValidateEndpointUri(uri, options);
             var nodePool = new SingleNodePool(uri);
             settings = new ElasticsearchClientSettings(nodePool);
         }

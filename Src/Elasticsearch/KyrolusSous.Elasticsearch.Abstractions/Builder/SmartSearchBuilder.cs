@@ -22,6 +22,9 @@ public sealed record KyrolusSuggesterSpec(
 /// </summary>
 public sealed class KyrolusSmartSearchBuilder<TDocument> where TDocument : class
 {
+    public const int DefaultMaxPageSize = 1000;
+    private const int MaxResultWindow = 10_000;
+
     private string? _queryText;
     private readonly List<string> _searchFields = [];
     private string _fuzziness = "AUTO";
@@ -40,7 +43,27 @@ public sealed class KyrolusSmartSearchBuilder<TDocument> where TDocument : class
     private string? _routing;
     private int? _minimumShouldMatch;
 
+    public bool HasQueryConstraints =>
+        !string.IsNullOrWhiteSpace(_queryText)
+        || _mustActions.Count > 0
+        || _filterActions.Count > 0
+        || _shouldActions.Count > 0
+        || _mustNotActions.Count > 0;
+
     public IReadOnlyDictionary<string, KyrolusSuggesterSpec> Suggesters => _suggesters;
+
+    private static string ValidateDocumentField(string fieldName, string paramName = "fields")
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(fieldName, paramName);
+        var trimmed = fieldName.Trim();
+        var exists = typeof(TDocument).GetProperties(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance)
+            .Any(p => string.Equals(p.Name, trimmed, StringComparison.OrdinalIgnoreCase));
+        if (!exists)
+        {
+            throw new ArgumentException($"Field '{trimmed}' does not exist on document type '{typeof(TDocument).Name}'.", paramName);
+        }
+        return trimmed;
+    }
 
     public KyrolusSmartSearchBuilder<TDocument> Search(string queryText, params Expression<Func<TDocument, object>>[] fields)
     {
@@ -59,7 +82,10 @@ public sealed class KyrolusSmartSearchBuilder<TDocument> where TDocument : class
     public KyrolusSmartSearchBuilder<TDocument> Search(string queryText, params string[] fields)
     {
         _queryText = queryText;
-        _searchFields.AddRange(fields.Where(f => !string.IsNullOrWhiteSpace(f)));
+        foreach (var field in fields.Where(f => !string.IsNullOrWhiteSpace(f)))
+        {
+            _searchFields.Add(ValidateDocumentField(field, nameof(fields)));
+        }
         return this;
     }
 
@@ -91,7 +117,10 @@ public sealed class KyrolusSmartSearchBuilder<TDocument> where TDocument : class
 
     public KyrolusSmartSearchBuilder<TDocument> Highlight(params string[] fields)
     {
-        _highlightFields.AddRange(fields.Where(f => !string.IsNullOrWhiteSpace(f)));
+        foreach (var field in fields.Where(f => !string.IsNullOrWhiteSpace(f)))
+        {
+            _highlightFields.Add(ValidateDocumentField(field, nameof(fields)));
+        }
         return this;
     }
 
@@ -264,7 +293,8 @@ public sealed class KyrolusSmartSearchBuilder<TDocument> where TDocument : class
     {
         if (!string.IsNullOrWhiteSpace(fieldName))
         {
-            _sortOptions.Add(SortOptions.Field(new Field(fieldName), new FieldSort
+            var validated = ValidateDocumentField(fieldName, nameof(fieldName));
+            _sortOptions.Add(SortOptions.Field(new Field(validated), new FieldSort
             {
                 Order = descending ? SortOrder.Desc : SortOrder.Asc
             }));
@@ -278,11 +308,25 @@ public sealed class KyrolusSmartSearchBuilder<TDocument> where TDocument : class
         return this;
     }
 
-    public KyrolusSmartSearchBuilder<TDocument> Paginate(int page, int pageSize = 10)
+    public KyrolusSmartSearchBuilder<TDocument> Paginate(int page, int pageSize = 10, int maxPageSize = DefaultMaxPageSize)
     {
         if (page < 1) page = 1;
         if (pageSize < 1) pageSize = 10;
-        _from = (page - 1) * pageSize;
+        var effectiveMax = maxPageSize > 0 ? maxPageSize : DefaultMaxPageSize;
+        if (pageSize > effectiveMax) pageSize = effectiveMax;
+
+        var offset = (long)(page - 1) * pageSize;
+        if (offset < 0 || offset >= MaxResultWindow)
+        {
+            offset = Math.Max(0, MaxResultWindow - pageSize);
+        }
+
+        if (offset + pageSize > MaxResultWindow)
+        {
+            pageSize = Math.Max(1, MaxResultWindow - (int)offset);
+        }
+
+        _from = (int)offset;
         _size = pageSize;
         return this;
     }
@@ -546,7 +590,9 @@ public sealed class KyrolusSmartSearchBuilder<TDocument> where TDocument : class
                 // level equivalent to Match's AUTO/edit-distance setting (only FuzzyPrefixLength/
                 // FuzzyMaxExpansions/FuzzyTranspositions, a different knob), so that behavior is dropped here
                 // rather than approximated.
-                mustQueries.Add(q => q.SimpleQueryString(sqs => sqs.Query(_queryText)));
+                mustQueries.Add(q => q.SimpleQueryString(sqs => sqs
+                    .Query(_queryText)
+                    .Flags(SimpleQueryStringFlag.Whitespace)));
             }
         }
 
@@ -579,6 +625,73 @@ public sealed class KyrolusSmartSearchBuilder<TDocument> where TDocument : class
         }));
     }
 
+    /// <summary>
+    /// Builds the configured query DSL object (used for percolation query registration).
+    /// </summary>
+    public object BuildQuery()
+    {
+        var mustQueries = new List<Action<QueryDescriptor<TDocument>>>(_mustActions);
+
+        if (!string.IsNullOrWhiteSpace(_queryText))
+        {
+            if (_searchFields.Count == 1)
+            {
+                var fieldName = _searchFields[0];
+                mustQueries.Add(q => q.Match(m => m
+                    .Field(new Field(fieldName))
+                    .Query(_queryText)
+                    .Fuzziness(new Fuzziness(_fuzziness))
+                    .PrefixLength(_fuzzyPrefixLength)));
+            }
+            else if (_searchFields.Count > 1)
+            {
+                var fieldList = _searchFields.Select(f => new Field(f)).ToArray();
+                mustQueries.Add(q => q.MultiMatch(mm => mm
+                    .Fields(fieldList)
+                    .Query(_queryText)
+                    .Fuzziness(new Fuzziness(_fuzziness))
+                    .PrefixLength(_fuzzyPrefixLength)));
+            }
+            else
+            {
+                mustQueries.Add(q => q.SimpleQueryString(sqs => sqs
+                    .Query(_queryText)
+                    .Flags(SimpleQueryStringFlag.Whitespace)));
+            }
+        }
+
+        var boolDescriptor = new BoolQueryDescriptor<TDocument>();
+        if (mustQueries.Count > 0)
+        {
+            boolDescriptor.Must(mustQueries.Select(action => (Action<QueryDescriptor<TDocument>>)(qd => action(qd))).ToArray());
+        }
+
+        if (_filterActions.Count > 0)
+        {
+            boolDescriptor.Filter(_filterActions.Select(action => (Action<QueryDescriptor<TDocument>>)(qd => action(qd))).ToArray());
+        }
+
+        if (_shouldActions.Count > 0)
+        {
+            boolDescriptor.Should(_shouldActions.Select(action => (Action<QueryDescriptor<TDocument>>)(qd => action(qd))).ToArray());
+        }
+
+        if (_mustNotActions.Count > 0)
+        {
+            boolDescriptor.MustNot(_mustNotActions.Select(action => (Action<QueryDescriptor<TDocument>>)(qd => action(qd))).ToArray());
+        }
+
+        if (_minimumShouldMatch.HasValue)
+        {
+            boolDescriptor.MinimumShouldMatch(new MinimumShouldMatch(_minimumShouldMatch.Value));
+        }
+
+        return new Dictionary<string, object>
+        {
+            ["bool"] = boolDescriptor
+        };
+    }
+
     public void Apply(DeleteByQueryRequestDescriptor<TDocument> descriptor)
     {
         if (!string.IsNullOrWhiteSpace(_routing))
@@ -605,7 +718,9 @@ public sealed class KyrolusSmartSearchBuilder<TDocument> where TDocument : class
                 // Security (query_string injection / DoS) - see the identical comment in the SearchRequestDescriptor
                 // overload above. This branch is the higher-stakes one: an injected query here changes which
                 // documents get deleted/mutated, not just which get returned.
-                mustQueries.Add(q => q.SimpleQueryString(sqs => sqs.Query(_queryText)));
+                mustQueries.Add(q => q.SimpleQueryString(sqs => sqs
+                    .Query(_queryText)
+                    .Flags(SimpleQueryStringFlag.Whitespace)));
             }
         }
 
@@ -629,6 +744,11 @@ public sealed class KyrolusSmartSearchBuilder<TDocument> where TDocument : class
             if (_mustNotActions.Count > 0)
             {
                 b.MustNot(_mustNotActions.Select(action => (Action<QueryDescriptor<TDocument>>)(qd => action(qd))).ToArray());
+            }
+
+            if (_minimumShouldMatch.HasValue)
+            {
+                b.MinimumShouldMatch(new MinimumShouldMatch(_minimumShouldMatch.Value));
             }
         }));
     }
@@ -659,7 +779,9 @@ public sealed class KyrolusSmartSearchBuilder<TDocument> where TDocument : class
                 // Security (query_string injection / DoS) - see the identical comment in the SearchRequestDescriptor
                 // overload above. This branch is the higher-stakes one: an injected query here changes which
                 // documents get deleted/mutated, not just which get returned.
-                mustQueries.Add(q => q.SimpleQueryString(sqs => sqs.Query(_queryText)));
+                mustQueries.Add(q => q.SimpleQueryString(sqs => sqs
+                    .Query(_queryText)
+                    .Flags(SimpleQueryStringFlag.Whitespace)));
             }
         }
 
@@ -683,6 +805,11 @@ public sealed class KyrolusSmartSearchBuilder<TDocument> where TDocument : class
             if (_mustNotActions.Count > 0)
             {
                 b.MustNot(_mustNotActions.Select(action => (Action<QueryDescriptor<TDocument>>)(qd => action(qd))).ToArray());
+            }
+
+            if (_minimumShouldMatch.HasValue)
+            {
+                b.MinimumShouldMatch(new MinimumShouldMatch(_minimumShouldMatch.Value));
             }
         }));
     }

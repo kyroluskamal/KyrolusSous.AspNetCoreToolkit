@@ -53,13 +53,36 @@ public interface IKyrolusElasticsearchBulkBuffer<TDocument, TId> where TDocument
 public sealed class KyrolusElasticsearchBulkBuffer<TDocument, TId> : IKyrolusElasticsearchBulkBuffer<TDocument, TId>, IHostedService, IAsyncDisposable
     where TDocument : class, new()
 {
-    private readonly IKyrolusElasticRepository<TDocument, TId> _repository;
+    private readonly IKyrolusElasticRepository<TDocument, TId>? _repository;
+    private readonly IServiceScopeFactory? _scopeFactory;
     private readonly KyrolusElasticBulkBufferOptions _options;
     private readonly ILogger<KyrolusElasticsearchBulkBuffer<TDocument, TId>>? _logger;
     private readonly Channel<(TDocument Document, TId Id)> _channel;
     private readonly CancellationTokenSource _cts = new();
     private readonly SemaphoreSlim _flushLock = new(1, 1);
     private Task? _processingTask;
+
+    /// <summary>
+    /// Initializes a singleton-safe bulk buffer that resolves scoped repositories per flush via <see cref="IServiceScopeFactory"/>.
+    /// </summary>
+    public KyrolusElasticsearchBulkBuffer(
+        IServiceScopeFactory scopeFactory,
+        IOptions<KyrolusElasticBulkBufferOptions>? options = null,
+        ILogger<KyrolusElasticsearchBulkBuffer<TDocument, TId>>? logger = null)
+    {
+        _scopeFactory = scopeFactory ?? throw new ArgumentNullException(nameof(scopeFactory));
+        _options = options?.Value ?? new KyrolusElasticBulkBufferOptions();
+        _logger = logger;
+
+        var channelOptions = new BoundedChannelOptions(_options.ChannelCapacity)
+        {
+            FullMode = BoundedChannelFullMode.Wait,
+            SingleReader = false,
+            SingleWriter = false
+        };
+
+        _channel = Channel.CreateBounded<(TDocument, TId)>(channelOptions);
+    }
 
     public KyrolusElasticsearchBulkBuffer(
         IKyrolusElasticRepository<TDocument, TId> repository,
@@ -123,14 +146,14 @@ public sealed class KyrolusElasticsearchBulkBuffer<TDocument, TId> : IKyrolusEla
                 batch.Add(item);
                 if (batch.Count >= _options.BatchSize)
                 {
-                    await _repository.BulkIndexAsync(batch, cancellationToken);
+                    await IndexBatchAsync(batch, cancellationToken);
                     batch.Clear();
                 }
             }
 
             if (batch.Count > 0)
             {
-                await _repository.BulkIndexAsync(batch, cancellationToken);
+                await IndexBatchAsync(batch, cancellationToken);
             }
         }
         finally
@@ -139,10 +162,31 @@ public sealed class KyrolusElasticsearchBulkBuffer<TDocument, TId> : IKyrolusEla
         }
     }
 
+    private async Task IndexBatchAsync(List<(TDocument Document, TId Id)> batch, CancellationToken cancellationToken)
+    {
+        KyrolusBulkResult result;
+        if (_scopeFactory is not null)
+        {
+            using var scope = _scopeFactory.CreateScope();
+            var repo = scope.ServiceProvider.GetRequiredService<IKyrolusElasticRepository<TDocument, TId>>();
+            result = await repo.BulkIndexAsync(batch, cancellationToken);
+        }
+        else
+        {
+            result = await _repository!.BulkIndexAsync(batch, cancellationToken);
+        }
+
+        if (result.HasErrors)
+        {
+            _logger?.LogWarning("Elasticsearch bulk buffer indexed {Indexed}/{Total} items with {Failures} errors.",
+                result.IndexedCount, result.TotalCount, result.FailedCount);
+        }
+    }
+
     public Task StartAsync(CancellationToken cancellationToken)
     {
         _processingTask = Task.Run(ProcessQueueAsync, CancellationToken.None);
-        _logger?.LogInformation("Started Elasticsearch bulk buffer background worker for repository index '{Index}'.", _repository.IndexName);
+        _logger?.LogInformation("Started Elasticsearch bulk buffer background worker for '{DocumentType}'.", typeof(TDocument).Name);
         return Task.CompletedTask;
     }
 
@@ -165,7 +209,7 @@ public sealed class KyrolusElasticsearchBulkBuffer<TDocument, TId> : IKyrolusEla
 
         // Drain any remaining items safely
         await FlushAsync(CancellationToken.None);
-        _logger?.LogInformation("Stopped Elasticsearch bulk buffer background worker for repository index '{Index}'.", _repository.IndexName);
+        _logger?.LogInformation("Stopped Elasticsearch bulk buffer background worker for '{DocumentType}'.", typeof(TDocument).Name);
     }
 
     private async Task ProcessQueueAsync()
@@ -207,12 +251,7 @@ public sealed class KyrolusElasticsearchBulkBuffer<TDocument, TId> : IKyrolusEla
                     await _flushLock.WaitAsync(token);
                     try
                     {
-                        var result = await _repository.BulkIndexAsync(batch, token);
-                        if (result.HasErrors)
-                        {
-                            _logger?.LogWarning("Elasticsearch bulk buffer indexed {Indexed}/{Total} items with {Failures} errors.",
-                                result.IndexedCount, result.TotalCount, result.FailedCount);
-                        }
+                        await IndexBatchAsync(batch, CancellationToken.None);
                     }
                     finally
                     {
@@ -230,6 +269,24 @@ public sealed class KyrolusElasticsearchBulkBuffer<TDocument, TId> : IKyrolusEla
             {
                 _logger?.LogError(ex, "Unexpected error occurred in Elasticsearch bulk buffer processor.");
                 await Task.Delay(500, token); // Backoff briefly
+            }
+        }
+
+        // Ensure any in-flight local batch is flushed before worker exits
+        if (batch.Count > 0)
+        {
+            await _flushLock.WaitAsync(CancellationToken.None);
+            try
+            {
+                await IndexBatchAsync(batch, CancellationToken.None);
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogError(ex, "Failed to flush remaining in-flight Elasticsearch bulk buffer batch on shutdown.");
+            }
+            finally
+            {
+                _flushLock.Release();
             }
         }
     }

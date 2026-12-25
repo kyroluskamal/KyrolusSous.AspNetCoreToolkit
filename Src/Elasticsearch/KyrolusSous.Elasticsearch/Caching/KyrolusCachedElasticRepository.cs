@@ -10,17 +10,20 @@ public class KyrolusCachedElasticRepository<TDocument, TId> : IKyrolusElasticRep
     private readonly IKyrolusElasticRepository<TDocument, TId> _inner;
     private readonly IKyrolusCacheProvider? _cacheProvider;
     private readonly TimeSpan _defaultTtl;
+    private readonly IKyrolusTenantProvider? _tenantProvider;
 
     public string IndexName => _inner.IndexName;
 
     public KyrolusCachedElasticRepository(
         IKyrolusElasticRepository<TDocument, TId> inner,
         IKyrolusCacheProvider? cacheProvider = null,
-        TimeSpan? defaultTtl = null)
+        TimeSpan? defaultTtl = null,
+        IKyrolusTenantProvider? tenantProvider = null)
     {
         _inner = inner ?? throw new ArgumentNullException(nameof(inner));
         _cacheProvider = cacheProvider;
         _defaultTtl = defaultTtl ?? TimeSpan.FromMinutes(5);
+        _tenantProvider = tenantProvider;
     }
 
     public async Task<bool> AddAsync(TDocument document, TId id, long? ifSeqNo = null, long? ifPrimaryTerm = null, CancellationToken cancellationToken = default)
@@ -35,10 +38,12 @@ public class KyrolusCachedElasticRepository<TDocument, TId> : IKyrolusElasticRep
 
     public async Task<int> AddManyAsync(IEnumerable<(TDocument Document, TId Id)> items, CancellationToken cancellationToken = default)
     {
-        var result = await _inner.AddManyAsync(items, cancellationToken);
+        ArgumentNullException.ThrowIfNull(items);
+        var itemList = items.ToList();
+        var result = await _inner.AddManyAsync(itemList, cancellationToken);
         if (_cacheProvider is not null)
         {
-            foreach (var item in items)
+            foreach (var item in itemList)
             {
                 await InvalidateDocCacheAsync(item.Id, cancellationToken);
             }
@@ -48,10 +53,12 @@ public class KyrolusCachedElasticRepository<TDocument, TId> : IKyrolusElasticRep
 
     public async Task<KyrolusBulkResult> BulkIndexAsync(IEnumerable<(TDocument Document, TId Id)> items, CancellationToken cancellationToken = default)
     {
-        var result = await _inner.BulkIndexAsync(items, cancellationToken);
+        ArgumentNullException.ThrowIfNull(items);
+        var itemList = items.ToList();
+        var result = await _inner.BulkIndexAsync(itemList, cancellationToken);
         if (_cacheProvider is not null)
         {
-            foreach (var item in items)
+            foreach (var item in itemList)
             {
                 await InvalidateDocCacheAsync(item.Id, cancellationToken);
             }
@@ -66,7 +73,7 @@ public class KyrolusCachedElasticRepository<TDocument, TId> : IKyrolusElasticRep
             return await _inner.GetByIdAsync(id, cancellationToken);
         }
 
-        var cacheKey = $"es:{IndexName}:doc:{id}";
+        var cacheKey = BuildDocCacheKey(id);
         var cached = await _cacheProvider.GetAsync<TDocument>(cacheKey, cancellationToken);
         if (cached is not null)
         {
@@ -97,7 +104,7 @@ public class KyrolusCachedElasticRepository<TDocument, TId> : IKyrolusElasticRep
 
         foreach (var id in idList)
         {
-            var cacheKey = $"es:{IndexName}:doc:{id}";
+            var cacheKey = BuildDocCacheKey(id);
             var cached = await _cacheProvider.GetAsync<TDocument>(cacheKey, cancellationToken);
             if (cached is not null)
             {
@@ -163,10 +170,12 @@ public class KyrolusCachedElasticRepository<TDocument, TId> : IKyrolusElasticRep
 
     public async Task<long> DeleteManyAsync(IEnumerable<TId> ids, CancellationToken cancellationToken = default)
     {
-        var result = await _inner.DeleteManyAsync(ids, cancellationToken);
+        ArgumentNullException.ThrowIfNull(ids);
+        var idList = ids.ToList();
+        var result = await _inner.DeleteManyAsync(idList, cancellationToken);
         if (_cacheProvider is not null)
         {
-            foreach (var id in ids)
+            foreach (var id in idList)
             {
                 await InvalidateDocCacheAsync(id, cancellationToken);
             }
@@ -176,10 +185,12 @@ public class KyrolusCachedElasticRepository<TDocument, TId> : IKyrolusElasticRep
 
     public async Task<KyrolusBulkResult> BulkDeleteAsync(IEnumerable<TId> ids, CancellationToken cancellationToken = default)
     {
-        var result = await _inner.BulkDeleteAsync(ids, cancellationToken);
+        ArgumentNullException.ThrowIfNull(ids);
+        var idList = ids.ToList();
+        var result = await _inner.BulkDeleteAsync(idList, cancellationToken);
         if (_cacheProvider is not null)
         {
-            foreach (var id in ids)
+            foreach (var id in idList)
             {
                 await InvalidateDocCacheAsync(id, cancellationToken);
             }
@@ -242,7 +253,7 @@ public class KyrolusCachedElasticRepository<TDocument, TId> : IKyrolusElasticRep
         var result = await _inner.DeleteByQueryAsync(filter, cancellationToken);
         if (_cacheProvider is not null && result.Deleted > 0)
         {
-            await _cacheProvider.RemoveKeysByPatternAsync($"es:{IndexName}:doc:*", cancellationToken);
+            await _cacheProvider.RemoveKeysByPatternAsync(BuildCachePrefixPattern(), cancellationToken);
         }
         return result;
     }
@@ -256,7 +267,7 @@ public class KyrolusCachedElasticRepository<TDocument, TId> : IKyrolusElasticRep
         var result = await _inner.UpdateByQueryAsync(filter, script, parameters, cancellationToken);
         if (_cacheProvider is not null && result.Updated > 0)
         {
-            await _cacheProvider.RemoveKeysByPatternAsync($"es:{IndexName}:doc:*", cancellationToken);
+            await _cacheProvider.RemoveKeysByPatternAsync(BuildCachePrefixPattern(), cancellationToken);
         }
         return result;
     }
@@ -285,12 +296,27 @@ public class KyrolusCachedElasticRepository<TDocument, TId> : IKyrolusElasticRep
     public IAsyncEnumerable<TDocument> StreamAllAsync(Action<KyrolusSmartSearchBuilder<TDocument>>? configure = null, int batchSize = 1000, CancellationToken cancellationToken = default) =>
         _inner.StreamAllAsync(configure, batchSize, cancellationToken);
 
+    private string BuildDocCacheKey(TId id)
+    {
+        var tenantPrefix = _tenantProvider?.CurrentTenantId is { Length: > 0 } tenantId
+            ? $"{KyrolusElasticsearchSecurityHelper.ValidateAndNormalizeTenantId(tenantId)}:"
+            : string.Empty;
+        return $"es:{tenantPrefix}{IndexName}:doc:{id}";
+    }
+
+    private string BuildCachePrefixPattern()
+    {
+        var tenantPrefix = _tenantProvider?.CurrentTenantId is { Length: > 0 } tenantId
+            ? $"{KyrolusElasticsearchSecurityHelper.ValidateAndNormalizeTenantId(tenantId)}:"
+            : string.Empty;
+        return $"es:{tenantPrefix}{IndexName}:doc:*";
+    }
+
     private async Task InvalidateDocCacheAsync(TId id, CancellationToken cancellationToken)
     {
         if (_cacheProvider is not null)
         {
-            var cacheKey = $"es:{IndexName}:doc:{id}";
-            await _cacheProvider.RemoveAsync(cacheKey, cancellationToken);
+            await _cacheProvider.RemoveAsync(BuildDocCacheKey(id), cancellationToken);
         }
     }
 }

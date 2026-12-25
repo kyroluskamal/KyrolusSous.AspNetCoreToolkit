@@ -33,10 +33,12 @@ public interface IKyrolusElasticSynonymManager
 public class KyrolusElasticSynonymManager(
     ElasticsearchClient client,
     IOptions<KyrolusElasticsearchOptions>? options = null,
+    IKyrolusTenantProvider? tenantProvider = null,
     ILogger<KyrolusElasticSynonymManager>? logger = null) : IKyrolusElasticSynonymManager
 {
     private readonly ElasticsearchClient _client = client ?? throw new ArgumentNullException(nameof(client));
     private readonly KyrolusElasticsearchOptions _options = options?.Value ?? new KyrolusElasticsearchOptions();
+    private readonly IKyrolusTenantProvider? _tenantProvider = tenantProvider;
     private readonly ILogger<KyrolusElasticSynonymManager>? _logger = logger;
 
     public async Task<IReadOnlyList<KyrolusAnalyzedToken>> AnalyzeTextAsync(
@@ -108,28 +110,28 @@ public class KyrolusElasticSynonymManager(
             // Reopen index
             await _client.Indices.OpenAsync(formattedIndex, cancellationToken);
 
+            var safeFilter = KyrolusElasticsearchSecurityHelper.StripControlCharacters(filterName);
+            var safeIndex = KyrolusElasticsearchSecurityHelper.StripControlCharacters(formattedIndex);
             if (response.IsValidResponse)
             {
-                _logger?.LogInformation("Successfully updated synonyms for filter '{Filter}' on index '{Index}'.", filterName, formattedIndex);
+                _logger?.LogInformation("Successfully updated synonyms for filter '{Filter}' on index '{Index}'.", safeFilter, safeIndex);
                 return true;
             }
 
-            _logger?.LogError("Failed to update synonyms on index '{Index}': {Error}", formattedIndex, response.DebugInformation);
+            _logger?.LogError("Failed to update synonyms on index '{Index}': {Error}", safeIndex, KyrolusElasticsearchSecurityHelper.FormatSafeError(response));
             return false;
         }
         catch (Exception ex)
         {
-            _logger?.LogError(ex, "Exception while updating synonyms on index '{Index}'.", formattedIndex);
-            // Ensure index is reopened
-            try { await _client.Indices.OpenAsync(formattedIndex, cancellationToken); } catch { /* Ignore */ }
+            _logger?.LogError(ex, "Exception while updating synonyms on index '{Index}'.", KyrolusElasticsearchSecurityHelper.StripControlCharacters(formattedIndex));
+            // Ensure index is reopened even if the caller's cancellation token was triggered
+            try { await _client.Indices.OpenAsync(formattedIndex, CancellationToken.None); } catch { /* Ignore */ }
             return false;
         }
     }
 
     private string FormatIndexName(string rawName)
     {
-        var prefix = _options.IndexPrefix ?? string.Empty;
-        var suffix = _options.IndexSuffix ?? string.Empty;
-        return $"{prefix}{rawName}{suffix}".ToLowerInvariant();
+        return KyrolusElasticsearchSecurityHelper.ResolveScopedIndexName(rawName, _options, _tenantProvider);
     }
 }

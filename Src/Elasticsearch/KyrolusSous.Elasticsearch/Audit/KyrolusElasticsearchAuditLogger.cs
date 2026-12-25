@@ -34,15 +34,18 @@ public class KyrolusElasticsearchAuditLogger : IKyrolusElasticsearchAuditLogger
 {
     private readonly ElasticsearchClient _client;
     private readonly KyrolusElasticsearchOptions _options;
+    private readonly IKyrolusTenantProvider? _tenantProvider;
     private readonly ILogger<KyrolusElasticsearchAuditLogger>? _logger;
 
     public KyrolusElasticsearchAuditLogger(
         ElasticsearchClient client,
         IOptions<KyrolusElasticsearchOptions> options,
+        IKyrolusTenantProvider? tenantProvider = null,
         ILogger<KyrolusElasticsearchAuditLogger>? logger = null)
     {
         _client = client ?? throw new ArgumentNullException(nameof(client));
         _options = options?.Value ?? new KyrolusElasticsearchOptions();
+        _tenantProvider = tenantProvider;
         _logger = logger;
     }
 
@@ -50,12 +53,16 @@ public class KyrolusElasticsearchAuditLogger : IKyrolusElasticsearchAuditLogger
     {
         ArgumentNullException.ThrowIfNull(auditEvent);
 
-        var indexName = GetIndexName(auditEvent.Timestamp);
-        var response = await _client.IndexAsync(auditEvent, d => d.Index(indexName).Id(auditEvent.Id), cancellationToken);
+        var indexName = GetIndexName(auditEvent.Timestamp, auditEvent.TenantId);
+        var sanitizedEvent = SanitizeAuditEvent(auditEvent);
+        var response = await _client.IndexAsync(sanitizedEvent, d => d.Index(indexName).Id(sanitizedEvent.Id), cancellationToken);
 
         if (!response.IsValidResponse)
         {
-            _logger?.LogError("Failed to index audit event '{Id}' to '{Index}': {Error}", auditEvent.Id, indexName, response.DebugInformation);
+            var safeId = KyrolusElasticsearchSecurityHelper.StripControlCharacters(sanitizedEvent.Id);
+            var safeError = KyrolusElasticsearchSecurityHelper.FormatSafeError(response);
+            _logger?.LogError("Failed to index audit event '{Id}' to '{Index}': {Error}", safeId, indexName, safeError);
+            throw new InvalidOperationException($"Failed to persist audit event to Elasticsearch index '{indexName}': {safeError}");
         }
     }
 
@@ -66,12 +73,12 @@ public class KyrolusElasticsearchAuditLogger : IKyrolusElasticsearchAuditLogger
         var eventList = auditEvents.ToList();
         if (eventList.Count == 0) return;
 
-        var grouped = eventList.GroupBy(e => GetIndexName(e.Timestamp));
+        var grouped = eventList.GroupBy(e => GetIndexName(e.Timestamp, e.TenantId));
 
         foreach (var group in grouped)
         {
             var indexName = group.Key;
-            var groupList = group.ToList();
+            var groupList = group.Select(SanitizeAuditEvent).ToList();
             var response = await _client.BulkAsync(b =>
             {
                 b.Index(indexName);
@@ -84,16 +91,31 @@ public class KyrolusElasticsearchAuditLogger : IKyrolusElasticsearchAuditLogger
 
             if (!response.IsValidResponse || response.Errors)
             {
-                _logger?.LogError("Bulk audit logging partially failed for index '{Index}': {Error}", indexName, response.DebugInformation);
+                var safeError = KyrolusElasticsearchSecurityHelper.FormatSafeError(response);
+                _logger?.LogError("Bulk audit logging failed for index '{Index}': {Error}", indexName, safeError);
+                throw new InvalidOperationException($"Failed to persist audit event batch to Elasticsearch index '{indexName}': {safeError}");
             }
         }
     }
 
-    private string GetIndexName(DateTimeOffset timestamp)
+    private static KyrolusElasticAuditEvent SanitizeAuditEvent(KyrolusElasticAuditEvent auditEvent)
     {
-        var prefix = _options.IndexPrefix ?? string.Empty;
-        var suffix = _options.IndexSuffix ?? string.Empty;
-        var combined = $"{prefix}audit-logs-{timestamp:yyyy-MM}{suffix}".Trim().ToLowerInvariant();
-        return combined.Replace(" ", "_").Replace("\\", "_").Replace("/", "_").Replace("*", "_").Replace("?", "_").Replace("\"", "_").Replace("<", "_").Replace(">", "_").Replace("|", "_").Replace(",", "_").Replace("#", "_").Replace(":", "_");
+        return auditEvent with
+        {
+            Details = auditEvent.Details is null ? null : KyrolusElasticsearchSecurityHelper.StripControlCharacters(auditEvent.Details),
+            Metadata = KyrolusElasticsearchSecurityHelper.RedactMetadata(auditEvent.Metadata)
+        };
+    }
+
+    private string GetIndexName(DateTimeOffset timestamp, string? eventTenantId)
+    {
+        var baseName = $"audit-logs-{timestamp:yyyy-MM}";
+        return KyrolusElasticsearchSecurityHelper.ResolveScopedIndexName(
+            baseName,
+            _options,
+            _tenantProvider,
+            allowExplicitTenantFallback: true,
+            explicitTenantId: eventTenantId,
+            paramName: nameof(eventTenantId));
     }
 }

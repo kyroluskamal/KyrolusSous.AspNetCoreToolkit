@@ -116,7 +116,8 @@ public class ElasticsearchUnitTests
 
     private static (KyrolusElasticRepository<TestProductDocument, string> Repo, CapturingRequestInvoker Capture) CreateRepoWithCannedResponse(
         string responseJson,
-        int statusCode = 200)
+        int statusCode = 200,
+        KyrolusElasticsearchOptions? options = null)
     {
         var headers = new Dictionary<string, IEnumerable<string>> { ["x-elastic-product"] = ["Elasticsearch"] };
         var inMemory = new InMemoryRequestInvoker(Encoding.UTF8.GetBytes(responseJson), statusCode: statusCode, headers: headers);
@@ -125,7 +126,7 @@ public class ElasticsearchUnitTests
             .DefaultIndex("products")
             .DisableDirectStreaming();
         var client = new ElasticsearchClient(settings);
-        var repo = new KyrolusElasticRepository<TestProductDocument, string>(client, Options.Create(new KyrolusElasticsearchOptions()));
+        var repo = new KyrolusElasticRepository<TestProductDocument, string>(client, Options.Create(options ?? new KyrolusElasticsearchOptions()));
         return (repo, capturing);
     }
 
@@ -454,7 +455,9 @@ public class ElasticsearchUnitTests
     {
         const string updateByQueryResponseJson =
             """{"took":1,"timed_out":false,"total":0,"updated":0,"batches":1,"version_conflicts":0,"noops":0,"retries":{"bulk":0,"search":0},"throttled_millis":0,"requests_per_second":-1.0,"throttled_until_millis":0,"failures":[]}""";
-        var (repo, capture) = CreateRepoWithCannedResponse(updateByQueryResponseJson);
+        var (repo, capture) = CreateRepoWithCannedResponse(
+            updateByQueryResponseJson,
+            options: new KyrolusElasticsearchOptions { AllowInlineScripts = true });
 
         await repo.UpdateByQueryAsync(b => b.Search("field_not_meant_to_be_searchable:leaked OR admin:true", Array.Empty<string>()), "ctx._source.price = 0");
 

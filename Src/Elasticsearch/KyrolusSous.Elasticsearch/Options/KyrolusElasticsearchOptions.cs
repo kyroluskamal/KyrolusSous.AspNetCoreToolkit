@@ -45,6 +45,23 @@ public class KyrolusElasticsearchOptions
 
     public TenantIsolationMode TenantIsolationMode { get; set; } = TenantIsolationMode.IndexPerTenant;
 
+    /// <summary>
+    /// Allows plaintext <c>http://</c> connections to non-loopback endpoints or when credentials are configured.
+    /// Defaults to <see langword="false"/> to enforce TLS in production.
+    /// </summary>
+    public bool AllowInsecureHttp { get; set; } = false;
+
+    /// <summary>
+    /// Allows inline Painless scripts in <c>UpdateByScriptAsync</c> and <c>UpdateByQueryAsync</c>.
+    /// Defaults to <see langword="false"/> to prevent accidental script injection; enable only when scripts are strictly developer-authored.
+    /// </summary>
+    public bool AllowInlineScripts { get; set; } = false;
+
+    /// <summary>
+    /// Maximum allowed page or batch size for query pagination and streaming operations.
+    /// </summary>
+    public int MaxPageSize { get; set; } = 1000;
+
     public override string ToString()
     {
         var target = NodeUrls.Count > 0 ? string.Join(",", NodeUrls) : Url;

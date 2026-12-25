@@ -2,6 +2,8 @@ using System.Diagnostics;
 using System.Linq.Expressions;
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
+using System.Text;
 using Elastic.Clients.Elasticsearch;
 using Elastic.Clients.Elasticsearch.Aggregations;
 using Elastic.Clients.Elasticsearch.Core.MSearch;
@@ -18,6 +20,9 @@ namespace KyrolusSous.Elasticsearch;
 public class KyrolusElasticRepository<TDocument, TId> : IKyrolusElasticRepository<TDocument, TId> where TDocument : class
 {
     private static readonly ActivitySource ActivitySource = new("KyrolusSous.Elasticsearch", "1.0.0");
+    private static readonly byte[] PitSigningKey = RandomNumberGenerator.GetBytes(32);
+    private const int MaxTopK = 1000;
+    private const int MaxAutocompleteLimit = 100;
 
     private readonly ElasticsearchClient _client;
     private readonly KyrolusElasticsearchOptions _options;
@@ -232,6 +237,7 @@ public class KyrolusElasticRepository<TDocument, TId> : IKyrolusElasticRepositor
     {
         ArgumentNullException.ThrowIfNull(id);
         ArgumentException.ThrowIfNullOrWhiteSpace(script);
+        EnsureInlineScriptsAllowed();
 
         using var activity = ActivitySource.StartActivity("Elasticsearch.UpdateByScript");
         activity?.SetTag("db.system", "elasticsearch");
@@ -259,7 +265,10 @@ public class KyrolusElasticRepository<TDocument, TId> : IKyrolusElasticRepositor
 
         if (!response.IsValidResponse)
         {
-            _logger?.LogError("Elasticsearch scripted update failed for document '{Id}' in index '{Index}': {Error}", idString, _indexName, response.DebugInformation);
+            _logger?.LogError("Elasticsearch scripted update failed for document '{Id}' in index '{Index}': {Error}",
+                KyrolusElasticsearchSecurityHelper.StripControlCharacters(idString),
+                _indexName,
+                KyrolusElasticsearchSecurityHelper.FormatSafeError(response));
         }
 
         return response.IsValidResponse;
@@ -355,7 +364,7 @@ public class KyrolusElasticRepository<TDocument, TId> : IKyrolusElasticRepositor
 
         if (!response.IsValidResponse)
         {
-            _logger?.LogError("Elasticsearch count failed on index '{Index}': {Error}", _indexName, response.DebugInformation);
+            _logger?.LogError("Elasticsearch count failed on index '{Index}': {Error}", _indexName, KyrolusElasticsearchSecurityHelper.FormatSafeError(response));
             return 0;
         }
 
@@ -411,7 +420,7 @@ public class KyrolusElasticRepository<TDocument, TId> : IKyrolusElasticRepositor
 
         if (!response.IsValidResponse)
         {
-            _logger?.LogError("Elasticsearch search failed on '{Index}': {Error}", _indexName, response.DebugInformation);
+            _logger?.LogError("Elasticsearch search failed on '{Index}': {Error}", _indexName, KyrolusElasticsearchSecurityHelper.FormatSafeError(response));
             return new KyrolusSearchResult<TDocument>
             {
                 TookMs = stopwatch.ElapsedMilliseconds
@@ -546,14 +555,17 @@ public class KyrolusElasticRepository<TDocument, TId> : IKyrolusElasticRepositor
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(vector);
+        KyrolusElasticsearchSecurityHelper.ValidateFieldName<TDocument>(vectorField, nameof(vectorField));
+        var safeTopK = ClampTopK(topK);
+        var numCandidates = ComputeNumCandidates(safeTopK);
 
         return SearchAsync(descriptor =>
         {
-            descriptor.Size(topK);
+            descriptor.Size(safeTopK);
             descriptor.Knn(k => k
                 .Field(new Field(vectorField))
                 .QueryVector(vector)
-                .NumCandidates(Math.Max(topK * 2, 50)));
+                .NumCandidates(numCandidates));
         },
         cancellationToken);
     }
@@ -567,15 +579,18 @@ public class KyrolusElasticRepository<TDocument, TId> : IKyrolusElasticRepositor
     {
         ArgumentNullException.ThrowIfNull(queryText);
         ArgumentNullException.ThrowIfNull(vector);
+        KyrolusElasticsearchSecurityHelper.ValidateFieldName<TDocument>(vectorField, nameof(vectorField));
+        var safeTopK = ClampTopK(topK);
+        var numCandidates = ComputeNumCandidates(safeTopK);
 
         return SearchAsync(descriptor =>
         {
-            descriptor.Size(topK);
+            descriptor.Size(safeTopK);
             descriptor.Query(q => q.MultiMatch(m => m.Query(queryText)));
             descriptor.Knn(k => k
                 .Field(new Field(vectorField))
                 .QueryVector(vector)
-                .NumCandidates(Math.Max(topK * 2, 50)));
+                .NumCandidates(numCandidates));
         },
         cancellationToken);
     }
@@ -591,18 +606,21 @@ public class KyrolusElasticRepository<TDocument, TId> : IKyrolusElasticRepositor
     {
         ArgumentNullException.ThrowIfNull(textQuery);
         ArgumentNullException.ThrowIfNull(vector);
+        KyrolusElasticsearchSecurityHelper.ValidateFieldName<TDocument>(vectorField, nameof(vectorField));
+        var safeTopK = ClampTopK(topK);
+        var numCandidates = ComputeNumCandidates(safeTopK);
 
         var builder = new KyrolusSmartSearchBuilder<TDocument>();
         textQuery(builder);
 
         return SearchAsync(descriptor =>
         {
-            descriptor.Size(topK);
+            descriptor.Size(safeTopK);
             builder.Apply(descriptor);
             descriptor.Knn(k => k
                 .Field(new Field(vectorField))
                 .QueryVector(vector)
-                .NumCandidates(Math.Max(topK * 2, 50)));
+                .NumCandidates(numCandidates));
         },
         cancellationToken);
     }
@@ -615,6 +633,7 @@ public class KyrolusElasticRepository<TDocument, TId> : IKyrolusElasticRepositor
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(prefix);
         ArgumentNullException.ThrowIfNull(field);
+        var safeLimit = Math.Clamp(limit, 1, MaxAutocompleteLimit);
 
         var fieldName = ExpressionHelper.GetPropertyName(field);
         if (string.IsNullOrWhiteSpace(fieldName))
@@ -624,7 +643,7 @@ public class KyrolusElasticRepository<TDocument, TId> : IKyrolusElasticRepositor
 
         var result = await SearchAsync(descriptor =>
         {
-            descriptor.Size(limit);
+            descriptor.Size(safeLimit);
             descriptor.Query(q => q.Prefix(p => p
                 .Field(new Field(fieldName))
                 .Value(prefix.ToLowerInvariant())));
@@ -636,7 +655,7 @@ public class KyrolusElasticRepository<TDocument, TId> : IKyrolusElasticRepositor
             .Select(d => propertyGetter(d)?.ToString())
             .Where(v => !string.IsNullOrWhiteSpace(v))
             .Distinct()
-            .Take(limit)
+            .Take(safeLimit)
             .ToList()!;
     }
 
@@ -709,7 +728,7 @@ public class KyrolusElasticRepository<TDocument, TId> : IKyrolusElasticRepositor
 
         if (!response.IsValidResponse)
         {
-            _logger?.LogError("Elasticsearch DeleteByQuery failed on '{Index}': {Error}", _indexName, response.DebugInformation);
+            _logger?.LogError("Elasticsearch DeleteByQuery failed on '{Index}': {Error}", _indexName, KyrolusElasticsearchSecurityHelper.FormatSafeError(response));
             return new KyrolusByQueryResult(0, 0, 0, 0, 0, 0, 0);
         }
 
@@ -732,6 +751,7 @@ public class KyrolusElasticRepository<TDocument, TId> : IKyrolusElasticRepositor
     {
         ArgumentNullException.ThrowIfNull(filter);
         ArgumentException.ThrowIfNullOrWhiteSpace(script);
+        EnsureInlineScriptsAllowed();
 
         using var activity = ActivitySource.StartActivity("Elasticsearch.UpdateByQuery");
         activity?.SetTag("db.system", "elasticsearch");
@@ -763,7 +783,7 @@ public class KyrolusElasticRepository<TDocument, TId> : IKyrolusElasticRepositor
 
         if (!response.IsValidResponse)
         {
-            _logger?.LogError("Elasticsearch UpdateByQuery failed on '{Index}': {Error}", _indexName, response.DebugInformation);
+            _logger?.LogError("Elasticsearch UpdateByQuery failed on '{Index}': {Error}", _indexName, KyrolusElasticsearchSecurityHelper.FormatSafeError(response));
             return new KyrolusByQueryResult(0, 0, 0, 0, 0, 0, 0);
         }
 
@@ -789,9 +809,16 @@ public class KyrolusElasticRepository<TDocument, TId> : IKyrolusElasticRepositor
         var builder = new KyrolusSmartSearchBuilder<TDocument>();
         query(builder);
 
+        if (!builder.HasQueryConstraints)
+        {
+            throw new InvalidOperationException(
+                "Percolate query must define at least one search, filter, must, should, or must_not constraint.");
+        }
+
+        var builtQuery = builder.BuildQuery();
         var percolateDoc = new Dictionary<string, object>
         {
-            ["query"] = new { match_all = new { } }
+            ["query"] = builtQuery
         };
 
         var response = await _client.IndexAsync(percolateDoc, _indexName, queryId, cancellationToken);
@@ -853,6 +880,13 @@ public class KyrolusElasticRepository<TDocument, TId> : IKyrolusElasticRepositor
             return null;
         }
 
+        if (_options.EnableMultiTenancy &&
+            (string.IsNullOrWhiteSpace(response.Task.Description) ||
+             !response.Task.Description.Contains(_indexName, StringComparison.OrdinalIgnoreCase)))
+        {
+            return null;
+        }
+
         return new KyrolusTaskStatus(
             TaskId: taskId,
             Completed: response.Completed,
@@ -867,16 +901,17 @@ public class KyrolusElasticRepository<TDocument, TId> : IKyrolusElasticRepositor
 
         if (!response.IsValidResponse || string.IsNullOrWhiteSpace(response.Id))
         {
-            throw new InvalidOperationException($"Failed to open Point-in-Time for index '{_indexName}': {response.DebugInformation}");
+            throw new InvalidOperationException($"Failed to open Point-in-Time for index '{_indexName}': {KyrolusElasticsearchSecurityHelper.FormatSafeError(response)}");
         }
 
-        return new KyrolusPointInTime(response.Id, keepAlive);
+        return new KyrolusPointInTime(ProtectPitId(response.Id), keepAlive);
     }
 
     public async Task<bool> ClosePointInTimeAsync(string pitId, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(pitId);
-        var response = await _client.ClosePointInTimeAsync(d => d.Id(pitId), cancellationToken);
+        var rawPitId = UnprotectPitId(pitId);
+        var response = await _client.ClosePointInTimeAsync(d => d.Id(rawPitId), cancellationToken);
         return response.IsValidResponse;
     }
 
@@ -888,18 +923,20 @@ public class KyrolusElasticRepository<TDocument, TId> : IKyrolusElasticRepositor
     {
         ArgumentNullException.ThrowIfNull(build);
 
+        var rawPitId = string.IsNullOrWhiteSpace(pitId) ? null : UnprotectPitId(pitId);
+
         var builder = new KyrolusSmartSearchBuilder<TDocument>();
         build(builder);
 
         var response = await _client.SearchAsync<TDocument>(s =>
         {
-            if (string.IsNullOrWhiteSpace(pitId))
+            if (string.IsNullOrWhiteSpace(rawPitId))
             {
                 s.Index(_indexName);
             }
             else
             {
-                s.Pit(p => p.Id(pitId));
+                s.Pit(p => p.Id(rawPitId));
             }
 
             builder.Apply(s);
@@ -932,7 +969,7 @@ public class KyrolusElasticRepository<TDocument, TId> : IKyrolusElasticRepositor
             Total = response.Total,
             TookMs = response.Took,
             MaxScore = response.MaxScore,
-            PitId = response.PitId ?? pitId,
+            PitId = string.IsNullOrWhiteSpace(response.PitId) ? pitId : ProtectPitId(response.PitId),
             SearchAfterSortValues = lastSort
         };
     }
@@ -942,6 +979,8 @@ public class KyrolusElasticRepository<TDocument, TId> : IKyrolusElasticRepositor
         int batchSize = 1000,
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
+        var maxBatch = _options.MaxPageSize > 0 ? _options.MaxPageSize : KyrolusSmartSearchBuilder<TDocument>.DefaultMaxPageSize;
+        var safeBatchSize = Math.Clamp(batchSize, 1, maxBatch);
         string? pitId = null;
         IReadOnlyList<object>? lastSort = null;
 
@@ -964,7 +1003,7 @@ public class KyrolusElasticRepository<TDocument, TId> : IKyrolusElasticRepositor
                     var result = await SearchAfterAsync(s =>
                     {
                         configure?.Invoke(s);
-                        s.Paginate(1, batchSize);
+                        s.Paginate(1, safeBatchSize, maxBatch);
                     }, lastSort, pitId, cancellationToken);
 
                     if (result.Documents.Count == 0) yield break;
@@ -974,7 +1013,7 @@ public class KyrolusElasticRepository<TDocument, TId> : IKyrolusElasticRepositor
                         yield return doc;
                     }
 
-                    if (result.Documents.Count < batchSize || result.SearchAfterSortValues is null || result.SearchAfterSortValues.Count == 0)
+                    if (result.Documents.Count < safeBatchSize || result.SearchAfterSortValues is null || result.SearchAfterSortValues.Count == 0)
                     {
                         yield break;
                     }
@@ -990,7 +1029,7 @@ public class KyrolusElasticRepository<TDocument, TId> : IKyrolusElasticRepositor
                     var result = await SmartSearchAsync(s =>
                     {
                         configure?.Invoke(s);
-                        s.Paginate(page, batchSize);
+                        s.Paginate(page, safeBatchSize, maxBatch);
                     }, cancellationToken);
 
                     if (result.Documents.Count == 0) yield break;
@@ -1000,7 +1039,7 @@ public class KyrolusElasticRepository<TDocument, TId> : IKyrolusElasticRepositor
                         yield return doc;
                     }
 
-                    if (result.Documents.Count < batchSize) yield break;
+                    if (result.Documents.Count < safeBatchSize) yield break;
 
                     page++;
                 }
@@ -1015,26 +1054,80 @@ public class KyrolusElasticRepository<TDocument, TId> : IKyrolusElasticRepositor
         }
     }
 
-    /// <summary>
-    /// Logs a failed write, distinguishing an optimistic-concurrency version conflict (expected outcome of a
-    /// caller-supplied <c>ifSeqNo</c>/<c>ifPrimaryTerm</c> losing a race - logged at Debug, not an error) from
-    /// every other failure (logged at Error, as before). Elasticsearch reports a version conflict as HTTP 409;
-    /// the client surfaces that as <see cref="Elastic.Transport.Products.Elasticsearch.ElasticsearchResponse.ElasticsearchServerError"/>
-    /// with <c>Status == 409</c>.
-    /// </summary>
     private void LogWriteFailure(string operation, string idString, Elastic.Transport.Products.Elasticsearch.ElasticsearchResponse response)
     {
+        var safeId = KyrolusElasticsearchSecurityHelper.StripControlCharacters(idString);
         if (response.ElasticsearchServerError?.Status == 409)
         {
             _logger?.LogDebug(
                 "Elasticsearch {Operation} for document '{Id}' in index '{Index}' lost an optimistic concurrency race - the document's seq_no/primary_term no longer matched.",
-                operation, idString, _indexName);
+                operation, safeId, _indexName);
         }
         else
         {
             _logger?.LogError(
                 "Elasticsearch {Operation} failed for document '{Id}' in index '{Index}': {Error}",
-                operation, idString, _indexName, response.DebugInformation);
+                operation, safeId, _indexName, KyrolusElasticsearchSecurityHelper.FormatSafeError(response));
+        }
+    }
+
+    private void EnsureInlineScriptsAllowed()
+    {
+        if (!_options.AllowInlineScripts)
+        {
+            throw new InvalidOperationException(
+                "Inline Painless scripts are disabled by default. Set KyrolusElasticsearchOptions.AllowInlineScripts = true only for strictly developer-authored scripts.");
+        }
+    }
+
+    private static int ClampTopK(int topK) => Math.Clamp(topK, 1, MaxTopK);
+
+    private static int ComputeNumCandidates(int topK) =>
+        (int)Math.Min(Math.Max((long)topK * 2L, 50L), 10_000L);
+
+    private string ProtectPitId(string rawPitId)
+    {
+        var encodedPit = Convert.ToBase64String(Encoding.UTF8.GetBytes(rawPitId));
+        var payload = $"{_indexName}|{encodedPit}";
+        var mac = Convert.ToBase64String(HMACSHA256.HashData(PitSigningKey, Encoding.UTF8.GetBytes(payload)));
+        return $"{mac}.{encodedPit}";
+    }
+
+    private string UnprotectPitId(string token)
+    {
+        var separator = token.IndexOf('.');
+        if (separator <= 0 || separator >= token.Length - 1)
+        {
+            throw new UnauthorizedAccessException("Invalid or unauthenticated Point-in-Time token.");
+        }
+
+        var providedMacBase64 = token[..separator];
+        var encodedPit = token[(separator + 1)..];
+        var payload = $"{_indexName}|{encodedPit}";
+        var expectedMac = HMACSHA256.HashData(PitSigningKey, Encoding.UTF8.GetBytes(payload));
+
+        byte[] providedMac;
+        try
+        {
+            providedMac = Convert.FromBase64String(providedMacBase64);
+        }
+        catch (FormatException)
+        {
+            throw new UnauthorizedAccessException("Invalid Point-in-Time token signature.");
+        }
+
+        if (!CryptographicOperations.FixedTimeEquals(expectedMac, providedMac))
+        {
+            throw new UnauthorizedAccessException("Point-in-Time token does not belong to this index or tenant.");
+        }
+
+        try
+        {
+            return Encoding.UTF8.GetString(Convert.FromBase64String(encodedPit));
+        }
+        catch (FormatException)
+        {
+            throw new UnauthorizedAccessException("Invalid Point-in-Time token payload.");
         }
     }
 
@@ -1046,21 +1139,9 @@ public class KyrolusElasticRepository<TDocument, TId> : IKyrolusElasticRepositor
             ? attr.Alias
             : attr?.IndexName ?? typeof(TDocument).Name.ToLowerInvariant();
 
-        if (_options.EnableMultiTenancy &&
-            _options.TenantIsolationMode == TenantIsolationMode.IndexPerTenant &&
-            !string.IsNullOrWhiteSpace(_tenantProvider?.CurrentTenantId))
-        {
-            baseName = $"{_tenantProvider.CurrentTenantId}_{baseName}";
-        }
-
-        return FormatIndexName(baseName);
-    }
-
-    private string FormatIndexName(string rawName)
-    {
-        var prefix = _options.IndexPrefix ?? string.Empty;
-        var suffix = _options.IndexSuffix ?? string.Empty;
-        var combined = $"{prefix}{rawName}{suffix}".Trim().ToLowerInvariant();
-        return combined.Replace(" ", "_").Replace("\\", "_").Replace("/", "_").Replace("*", "_").Replace("?", "_").Replace("\"", "_").Replace("<", "_").Replace(">", "_").Replace("|", "_").Replace(",", "_").Replace("#", "_").Replace(":", "_");
+        return KyrolusElasticsearchSecurityHelper.ResolveScopedIndexName(
+            baseName,
+            _options,
+            _tenantProvider);
     }
 }
