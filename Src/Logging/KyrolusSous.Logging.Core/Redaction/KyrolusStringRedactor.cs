@@ -22,8 +22,9 @@ public sealed partial class KyrolusStringRedactor : IKyrolusStringRedactor
         // 1. Redact JWT tokens
         result = JwtRegex().Replace(result, Mask);
 
-        // 2. Redact Bearer Authorization tokens
+        // 2. Redact Bearer and Basic Authorization tokens
         result = BearerRegex().Replace(result, "$1" + Mask);
+        result = BasicAuthRegex().Replace(result, "$1" + Mask);
 
         // 3. Redact Sensitive JSON / Key-Value fields
         result = JsonSensitiveFieldRegex().Replace(result, "$1" + Mask + "$2");
@@ -84,10 +85,13 @@ public sealed partial class KyrolusStringRedactor : IKyrolusStringRedactor
     [GeneratedRegex(@"(Bearer\s+)[A-Za-z0-9\-._~+/]+=*", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 500)]
     private static partial Regex BearerRegex();
 
-    [GeneratedRegex(@"(?i)(""?(?:password|pwd|secret|token|apiKey|api_key|client_secret|cvv|ssn)""?\s*:\s*"")[^""]*(""""?)", RegexOptions.None, matchTimeoutMilliseconds: 500)]
+    [GeneratedRegex(@"(Basic\s+)[A-Za-z0-9+/=]{8,}", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 500)]
+    private static partial Regex BasicAuthRegex();
+
+    [GeneratedRegex(@"(?i)(""?(?:password|pwd|secret|token|access_token|refresh_token|apiKey|api_key|client_secret|privateKey|private_key|authorization|credit_card|card_number|cardNumber|cvv|cvc|ssn)""?\s*:\s*"")(?:\\.|[^""\\])*("")", RegexOptions.None, matchTimeoutMilliseconds: 500)]
     private static partial Regex JsonSensitiveFieldRegex();
 
-    [GeneratedRegex(@"(?i)([?&;]|^|\s)((?:token|access_token|secret|password|pwd|api_key|apikey|key|client_secret)\s*=\s*)([^&#\s;]+)", RegexOptions.None, matchTimeoutMilliseconds: 500)]
+    [GeneratedRegex(@"(?i)([?&;]|^|\s)((?:token|access_token|refresh_token|secret|password|pwd|api_key|apikey|key|client_secret|clientsecret|private_key|authorization|sig|signature)\s*=\s*)([^&#\s;]+)", RegexOptions.None, matchTimeoutMilliseconds: 500)]
     private static partial Regex UrlSensitiveParamRegex();
 
     [GeneratedRegex(@"\b(?:\d[ -]?){13,19}\b", RegexOptions.None, matchTimeoutMilliseconds: 500)]

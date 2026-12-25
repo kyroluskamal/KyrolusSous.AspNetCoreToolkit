@@ -65,18 +65,27 @@ public sealed class KyrolusLogRateLimiter
             return new RateLimitDecision { ShouldLog = true, SuppressedCount = 0 };
         }
 
-        if (_trackers.Count > MaxTrackedKeys)
-        {
-            _trackers.Clear();
-        }
-
         var nowTimestamp = Stopwatch.GetTimestamp();
-        var tracker = _trackers.GetOrAdd(messageKey, _ => new RateTracker
+        if (!_trackers.TryGetValue(messageKey, out var tracker))
         {
-            Count = 0,
-            Suppressed = 0,
-            WindowStartTimestamp = nowTimestamp
-        });
+            if (_trackers.Count >= MaxTrackedKeys)
+            {
+                EvictExpired(nowTimestamp);
+            }
+
+            if (_trackers.Count >= MaxTrackedKeys)
+            {
+                // Avoid wiping active rate-limit counters during a high-cardinality key flood.
+                return new RateLimitDecision { ShouldLog = false, SuppressedCount = 0 };
+            }
+
+            tracker = _trackers.GetOrAdd(messageKey, _ => new RateTracker
+            {
+                Count = 0,
+                Suppressed = 0,
+                WindowStartTimestamp = nowTimestamp
+            });
+        }
 
         lock (tracker)
         {
@@ -120,5 +129,16 @@ public sealed class KyrolusLogRateLimiter
     public void Reset()
     {
         _trackers.Clear();
+    }
+
+    private void EvictExpired(long nowTimestamp)
+    {
+        foreach (var (key, tracker) in _trackers)
+        {
+            if (Stopwatch.GetElapsedTime(Volatile.Read(ref tracker.WindowStartTimestamp), nowTimestamp) > _windowDuration)
+            {
+                _trackers.TryRemove(key, out _);
+            }
+        }
     }
 }

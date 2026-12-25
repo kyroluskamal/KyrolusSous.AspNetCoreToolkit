@@ -51,7 +51,7 @@ public class ExceptionSanitizerTests
         var result = _sanitizer.SanitizeData(data);
 
         result.ShouldNotBeNull();
-        result["ApiKey"]?.ToString()!.ShouldContain("token=***");
+        result["ApiKey"]?.ToString().ShouldBe("***MASKED***");
         result["DbInfo"]?.ToString()!.ShouldContain("Password=***");
     }
 }

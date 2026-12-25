@@ -92,14 +92,22 @@ public sealed partial class KyrolusExceptionSanitizer
         foreach (DictionaryEntry entry in data)
         {
             var keyStr = entry.Key?.ToString() ?? "Unknown";
-            var valStr = entry.Value?.ToString();
+            if (SensitiveKeyRegex().IsMatch(keyStr))
+            {
+                sanitized[keyStr] = "***MASKED***";
+                continue;
+            }
 
+            var valStr = entry.Value?.ToString();
             sanitized[keyStr] = SanitizeMessage(valStr);
         }
 
         return sanitized;
     }
 
-    [GeneratedRegex(@"(?i)((?:password|pwd|user id|uid|secret|token|api[_-]?key)\s*=\s*)([^;]+)(;?)", RegexOptions.None, matchTimeoutMilliseconds: 500)]
+    [GeneratedRegex(@"(?i)((?:password|pwd|user id|uid|secret|token|access[_-]?token|refresh[_-]?token|client[_-]?secret|api[_-]?key|private[_-]?key)\s*=\s*)([^;\r\n]+)(;?)", RegexOptions.None, matchTimeoutMilliseconds: 500)]
     private static partial Regex ConnectionStringPasswordRegex();
+
+    [GeneratedRegex(@"(?i)(?:password|pwd|secret|token|api[_-]?key|apikey|client[_-]?secret|private[_-]?key|authorization|bearer|credit[_-]?card|card[_-]?number|cvv|cvc|ssn)", RegexOptions.None, matchTimeoutMilliseconds: 500)]
+    private static partial Regex SensitiveKeyRegex();
 }

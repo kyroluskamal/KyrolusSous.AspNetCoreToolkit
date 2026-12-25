@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 using KyrolusSous.Logging.Core.Exceptions;
+using KyrolusSous.Logging.Core.Masking;
 using Serilog.Events;
 using Serilog.Formatting;
 
@@ -14,14 +15,17 @@ public sealed class KyrolusEcsJsonFormatter : ITextFormatter
 {
     private static readonly JsonWriterOptions WriterOptions = new() { Indented = false };
     private readonly KyrolusExceptionSanitizer _exceptionSanitizer;
+    private readonly IKyrolusDataMasker _dataMasker;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="KyrolusEcsJsonFormatter"/> class.
     /// </summary>
     /// <param name="exceptionSanitizer">Optional exception sanitizer instance.</param>
-    public KyrolusEcsJsonFormatter(KyrolusExceptionSanitizer? exceptionSanitizer = null)
+    /// <param name="dataMasker">Optional data masker instance for sanitizing log event labels.</param>
+    public KyrolusEcsJsonFormatter(KyrolusExceptionSanitizer? exceptionSanitizer = null, IKyrolusDataMasker? dataMasker = null)
     {
         _exceptionSanitizer = exceptionSanitizer ?? new KyrolusExceptionSanitizer();
+        _dataMasker = dataMasker ?? new KyrolusSensitiveDataMasker();
     }
 
     /// <inheritdoc/>
@@ -83,7 +87,7 @@ public sealed class KyrolusEcsJsonFormatter : ITextFormatter
                 writer.WriteString("message", _exceptionSanitizer.SanitizeMessage(logEvent.Exception.Message));
                 if (logEvent.Exception.StackTrace is not null)
                 {
-                    writer.WriteString("stack_trace", logEvent.Exception.StackTrace);
+                    writer.WriteString("stack_trace", _exceptionSanitizer.SanitizeMessage(logEvent.Exception.StackTrace));
                 }
                 writer.WriteEndObject();
             }
@@ -97,7 +101,14 @@ public sealed class KyrolusEcsJsonFormatter : ITextFormatter
                     continue;
                 }
 
-                writer.WriteString(key, val.ToString().Trim('"'));
+                if (_dataMasker.IsSensitivePropertyName(key))
+                {
+                    writer.WriteString(key, "***MASKED***");
+                }
+                else
+                {
+                    writer.WriteString(key, _exceptionSanitizer.SanitizeMessage(val.ToString().Trim('"')));
+                }
             }
             writer.WriteEndObject();
 

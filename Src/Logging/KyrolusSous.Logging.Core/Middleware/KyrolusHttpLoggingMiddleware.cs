@@ -49,10 +49,11 @@ public sealed class KyrolusHttpLoggingMiddleware
 
         var correlationId = ResolveOrGenerateCorrelationId(context);
         var tenantId = ResolveTenantId(context);
+        var userName = SanitizeHeaderValue(context.User.Identity?.Name, maxLength: 128);
 
         context.Response.Headers.TryAdd(_options.CorrelationHeaderName, correlationId);
 
-        using (KyrolusCorrelationContext.BeginScope(correlationId, tenantId, context.User.Identity?.Name))
+        using (KyrolusCorrelationContext.BeginScope(correlationId, tenantId, userName))
         {
             var startTimestamp = Stopwatch.GetTimestamp();
             string? requestBody = null;
@@ -117,20 +118,35 @@ public sealed class KyrolusHttpLoggingMiddleware
             return false;
         }
 
-        return _options.ExcludedPaths.Any(excluded => pathValue.StartsWith(excluded, StringComparison.OrdinalIgnoreCase));
+        return _options.ExcludedPaths.Any(excluded =>
+        {
+            if (string.IsNullOrEmpty(excluded))
+            {
+                return false;
+            }
+
+            var normalized = excluded.Length > 1 ? excluded.TrimEnd('/') : excluded;
+            if (string.Equals(normalized, "/", StringComparison.Ordinal))
+            {
+                return pathValue.StartsWith('/');
+            }
+
+            return pathValue.StartsWith(normalized, StringComparison.OrdinalIgnoreCase) &&
+                   (pathValue.Length == normalized.Length || pathValue[normalized.Length] == '/');
+        });
     }
 
     private string ResolveOrGenerateCorrelationId(HttpContext context)
     {
         if (context.Items.TryGetValue("Kyrolus_CorrelationId", out var itemVal) && itemVal is string s && !string.IsNullOrWhiteSpace(s))
         {
-            return s;
+            return SanitizeHeaderValue(s, maxLength: 128) ?? Guid.NewGuid().ToString("N");
         }
 
         if (context.Request.Headers.TryGetValue(_options.CorrelationHeaderName, out var headerVal) &&
             !string.IsNullOrWhiteSpace(headerVal))
         {
-            return headerVal.ToString();
+            return SanitizeHeaderValue(headerVal.ToString(), maxLength: 128) ?? Guid.NewGuid().ToString("N");
         }
 
         return Activity.Current?.TraceId.ToString() ?? Guid.NewGuid().ToString("N");
@@ -141,26 +157,45 @@ public sealed class KyrolusHttpLoggingMiddleware
         if (context.Request.Headers.TryGetValue(_options.TenantHeaderName, out var headerVal) &&
             !string.IsNullOrWhiteSpace(headerVal))
         {
-            return headerVal.ToString();
+            return SanitizeHeaderValue(headerVal.ToString(), maxLength: 128);
         }
 
         return null;
     }
 
+    private static string? SanitizeHeaderValue(string? value, int maxLength)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return null;
+        }
+
+        var builder = new StringBuilder(Math.Min(value.Length, maxLength));
+        foreach (var ch in value)
+        {
+            if (ch < 0x20 || ch == 0x7F)
+            {
+                continue;
+            }
+
+            builder.Append(ch);
+            if (builder.Length >= maxLength)
+            {
+                break;
+            }
+        }
+
+        return builder.Length == 0 ? null : builder.ToString();
+    }
+
     private async Task<string?> ReadRequestBodyAsync(HttpRequest request)
     {
         request.EnableBuffering();
-        using var reader = new StreamReader(request.Body, Encoding.UTF8, leaveOpen: true);
-        var body = await reader.ReadToEndAsync().ConfigureAwait(false);
+        var body = await ReadBoundedAsync(request.Body, _options.MaxBodyLength).ConfigureAwait(false);
 
         if (request.Body.CanSeek)
         {
             request.Body.Position = 0;
-        }
-
-        if (body.Length > _options.MaxBodyLength)
-        {
-            body = body.Substring(0, _options.MaxBodyLength) + "... [Truncated]";
         }
 
         return _options.MaskSensitiveData ? SanitizeBody(body) : body;
@@ -169,18 +204,52 @@ public sealed class KyrolusHttpLoggingMiddleware
     private async Task<string?> ReadResponseBodyAsync(MemoryStream responseMemoryStream, Stream originalResponseBodyStream)
     {
         responseMemoryStream.Position = 0;
-        using var reader = new StreamReader(responseMemoryStream, Encoding.UTF8, leaveOpen: true);
-        var body = await reader.ReadToEndAsync().ConfigureAwait(false);
+        var body = await ReadBoundedAsync(responseMemoryStream, _options.MaxBodyLength).ConfigureAwait(false);
 
         responseMemoryStream.Position = 0;
         await responseMemoryStream.CopyToAsync(originalResponseBodyStream).ConfigureAwait(false);
 
-        if (body.Length > _options.MaxBodyLength)
+        return _options.MaskSensitiveData ? SanitizeBody(body) : body;
+    }
+
+    private static async Task<string> ReadBoundedAsync(Stream stream, int maxChars)
+    {
+        if (maxChars <= 0)
         {
-            body = body.Substring(0, _options.MaxBodyLength) + "... [Truncated]";
+            return string.Empty;
         }
 
-        return _options.MaskSensitiveData ? SanitizeBody(body) : body;
+        using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true, bufferSize: 4096, leaveOpen: true);
+        var buffer = new char[Math.Min(maxChars + 1, 4096)];
+        var builder = new StringBuilder(Math.Min(maxChars, 4096));
+        var truncated = false;
+
+        while (builder.Length < maxChars)
+        {
+            var toRead = Math.Min(buffer.Length, maxChars - builder.Length + 1);
+            var read = await reader.ReadAsync(buffer.AsMemory(0, toRead)).ConfigureAwait(false);
+            if (read == 0)
+            {
+                break;
+            }
+
+            var remaining = maxChars - builder.Length;
+            if (read > remaining)
+            {
+                builder.Append(buffer, 0, remaining);
+                truncated = true;
+                break;
+            }
+
+            builder.Append(buffer, 0, read);
+        }
+
+        if (truncated)
+        {
+            builder.Append("... [Truncated]");
+        }
+
+        return builder.ToString();
     }
 
     private string SanitizeBody(string content)
