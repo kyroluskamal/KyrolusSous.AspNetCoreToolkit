@@ -20,16 +20,23 @@ public sealed class KyrolusHttpEndpointContext(
         var context = accessor.HttpContext;
         if (context is null) return null;
 
-        if (!string.IsNullOrWhiteSpace(headerName)
-            && context.Request.Headers.TryGetValue(headerName, out var header))
+        // Always prefer authenticated user claims over client-supplied request headers.
+        if (!string.IsNullOrWhiteSpace(claimType) && context.User.Identity?.IsAuthenticated == true)
         {
-            var value = header.ToString();
-            if (!string.IsNullOrWhiteSpace(value)) return value;
+            var claimValue = context.User.FindFirstValue(claimType);
+            if (!string.IsNullOrWhiteSpace(claimValue))
+            {
+                return claimValue;
+            }
         }
 
-        if (!string.IsNullOrWhiteSpace(claimType))
+        if (!string.IsNullOrWhiteSpace(headerName)
+            && context.User.Identity?.IsAuthenticated != true
+            && context.Request.Headers.TryGetValue(headerName, out var header)
+            && header.Count == 1)
         {
-            return context.User.FindFirstValue(claimType);
+            var value = header[0]?.Trim();
+            if (!string.IsNullOrWhiteSpace(value)) return value;
         }
 
         return null;

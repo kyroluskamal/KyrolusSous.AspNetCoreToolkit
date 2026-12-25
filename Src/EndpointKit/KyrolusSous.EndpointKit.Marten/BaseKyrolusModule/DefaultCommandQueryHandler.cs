@@ -207,8 +207,8 @@ public sealed class DefaultCommandQueryHandler<TResponse, TModel, TKey>(
 
         var validationResult = await ValidateModelAsync(model, CancellationToken.None).ConfigureAwait(false);
         if (validationResult is not null) return validationResult;
+        if (!TryRequireTenant(out var errorResult)) return errorResult!;
         var entity = (TResponse)mapper.MapModelToEntity<TModel, TResponse>(model);
-        IResult? errorResult;
         if (!TrySetEntityId(entity, id, out errorResult)) return errorResult!;
         if (!TryApplyContextValues(entity, out errorResult)) return errorResult!;
         if (!TryApplyIfMatch(entity, out errorResult)) return errorResult!;
@@ -218,6 +218,7 @@ public sealed class DefaultCommandQueryHandler<TResponse, TModel, TKey>(
         var command = config.UpdateCommand;
         ApplyCacheable(command, cacheable);
         TrySetProperty(command, "Entity", entity);
+        TrySetProperty(command, "TenantId", endpointContext?.TenantId);
 
         TResponse? result;
         try
@@ -251,12 +252,25 @@ public sealed class DefaultCommandQueryHandler<TResponse, TModel, TKey>(
 
         var validationResult = await ValidateModelRangeAsync(model, CancellationToken.None).ConfigureAwait(false);
         if (validationResult is not null) return validationResult;
-        var entities = (IEnumerable<TResponse>)mapper.MapModelToEntity<TModel, TResponse>(model);
-        IResult? errorResult;
+        if (!TryRequireTenant(out var errorResult)) return errorResult!;
+        var entities = ((IEnumerable<TResponse>)mapper.MapModelToEntity<TModel, TResponse>(model)).ToList();
+        foreach (var entity in entities)
+        {
+            var existingId = TryGetEntityId(entity);
+            if (existingId is null)
+            {
+                return BuildBadRequest("Entity ID is required for range update.");
+            }
+
+            var access = await TryEnsureAccessAsync(existingId, includeDeleted: false, cacheable, authResult).ConfigureAwait(false);
+            if (!access.Success) return access.Error!;
+        }
+
         if (!TryApplyContextValues(entities, out errorResult)) return errorResult!;
         var command = config.UpdateRangeCommand;
         ApplyCacheable(command, cacheable);
         TrySetProperty(command, "Entities", entities);
+        TrySetProperty(command, "TenantId", endpointContext?.TenantId);
 
         IEnumerable<TResponse> result;
         try
@@ -281,6 +295,7 @@ public sealed class DefaultCommandQueryHandler<TResponse, TModel, TKey>(
             keyValues: null,
             CancellationToken.None).ConfigureAwait(false);
         if (!authResult.IsAuthorized) return BuildAuthorizationError(authResult);
+        if (!TryRequireTenant(out var errorResult)) return errorResult!;
 
         var keyValues = BuildKeyValues(id);
         IKyrolusCommandBase command = config.RemoveCommand;
@@ -291,6 +306,7 @@ public sealed class DefaultCommandQueryHandler<TResponse, TModel, TKey>(
 
         ApplyCacheable(command, cacheable);
         TrySetProperty(command, KeyValuesPropertyName, keyValues);
+        TrySetProperty(command, "TenantId", endpointContext?.TenantId);
         var accessResult = await TryEnsureAccessAsync(id, includeDeleted: false, cacheable, authResult).ConfigureAwait(false);
         if (!accessResult.Success) return accessResult.Error!;
 
@@ -316,11 +332,37 @@ public sealed class DefaultCommandQueryHandler<TResponse, TModel, TKey>(
             keyValues: null,
             CancellationToken.None).ConfigureAwait(false);
         if (!authResult.IsAuthorized) return BuildAuthorizationError(authResult);
+        if (!TryRequireTenant(out var errorResult)) return errorResult!;
 
-        var entities = (IEnumerable<TResponse>)mapper.MapModelToEntity<TModel, TResponse>(model);
+        var entities = ((IEnumerable<TResponse>)mapper.MapModelToEntity<TModel, TResponse>(model)).ToList();
+        foreach (var entity in entities)
+        {
+            var existingId = TryGetEntityId(entity);
+            if (existingId is null)
+            {
+                return BuildBadRequest("Entity ID is required for range delete.");
+            }
+
+            var access = await TryEnsureAccessAsync(existingId, includeDeleted: false, cacheable, authResult).ConfigureAwait(false);
+            if (!access.Success) return access.Error!;
+        }
+
+        if (ShouldUseSoftDeleteForDelete())
+        {
+            foreach (var entity in entities)
+            {
+                var existingId = TryGetEntityId(entity)!;
+                var softDeleteCmd = new SoftDeleteByIdCommand<TResponse, TKey>(BuildKeyValues(existingId), cacheable ?? false);
+                TrySetProperty(softDeleteCmd, "TenantId", endpointContext?.TenantId);
+                await SendCommandAsync(softDeleteCmd, CancellationToken.None);
+            }
+            return BuildSuccess(true, EndpointNames.DeleteRange, StatusCodes.Status200OK);
+        }
+
         var command = config.RemoveRangeCommand;
         ApplyCacheable(command, cacheable);
         TrySetProperty(command, "Entities", entities);
+        TrySetProperty(command, "TenantId", endpointContext?.TenantId);
 
         await mediator.SendAsync(command, CancellationToken.None);
         return BuildSuccess(true, EndpointNames.DeleteRange, StatusCodes.Status200OK);
@@ -346,16 +388,17 @@ public sealed class DefaultCommandQueryHandler<TResponse, TModel, TKey>(
         {
             return BuildBadRequest("No patch fields are allowed.");
         }
-        var ifMatchResult = await TryEnsureIfMatchAsync(id, cacheable).ConfigureAwait(false);
-        if (!ifMatchResult.Success) return ifMatchResult.Error!;
         var accessResult = await TryEnsureAccessAsync(id, includeDeleted: false, cacheable, authResult).ConfigureAwait(false);
         if (!accessResult.Success) return accessResult.Error!;
+        var ifMatchResult = await TryEnsureIfMatchAsync(id, cacheable).ConfigureAwait(false);
+        if (!ifMatchResult.Success) return ifMatchResult.Error!;
         var keyValues = BuildKeyValues(id);
         var command = config.PatchCommand;
         ApplyCacheable(command, cacheable);
         TrySetProperty(command, KeyValuesPropertyName, keyValues);
         TrySetProperty(command, "Id", id);
         TrySetProperty(command, "Updates", filteredUpdates);
+        TrySetProperty(command, "TenantId", endpointContext?.TenantId);
 
         TResponse? result;
         try
@@ -395,10 +438,7 @@ public sealed class DefaultCommandQueryHandler<TResponse, TModel, TKey>(
 
         ApplyCacheable(query, cacheable);
         ApplyGetByKeyValuesQueryOptions(query, keyValues, useStringIncludes ? includes : null, includeExpressions, includeGraphValue, asNoTracking: null, useSplitQuery: null, tenantId: endpointContext?.TenantId);
-        if (includeDeleted == true)
-        {
-            TrySetProperty(query, IncludeDeletedPropertyName, true);
-        }
+        TrySetProperty(query, IncludeDeletedPropertyName, includeDeleted ?? false);
 
         var result = await mediator.SendAsync(query, CancellationToken.None);
         if (result is null) return BuildNotFound();
@@ -467,6 +507,7 @@ public sealed class DefaultCommandQueryHandler<TResponse, TModel, TKey>(
             keyValues: keyValues,
             CancellationToken.None).ConfigureAwait(false);
         if (!authResult.IsAuthorized) return BuildAuthorizationError(authResult);
+        if (!TryRequireTenant(out errorResult)) return errorResult!;
 
         IKyrolusCommandBase command = config.RemoveCommand;
         if (ShouldUseSoftDeleteForDelete())
@@ -476,6 +517,7 @@ public sealed class DefaultCommandQueryHandler<TResponse, TModel, TKey>(
 
         ApplyCacheable(command, cacheable);
         TrySetProperty(command, KeyValuesPropertyName, keyValues);
+        TrySetProperty(command, "TenantId", endpointContext?.TenantId);
         var accessResult = await TryEnsureAccessAsync(keyValues, includeDeleted: false, cacheable, authResult).ConfigureAwait(false);
         if (!accessResult.Success) return accessResult.Error!;
 
@@ -511,10 +553,10 @@ public sealed class DefaultCommandQueryHandler<TResponse, TModel, TKey>(
         {
             return BuildBadRequest("No patch fields are allowed.");
         }
-        var ifMatchResult = await TryEnsureIfMatchAsync(keyValues, cacheable).ConfigureAwait(false);
-        if (!ifMatchResult.Success) return ifMatchResult.Error!;
         var accessResult = await TryEnsureAccessAsync(keyValues, includeDeleted: false, cacheable, authResult).ConfigureAwait(false);
         if (!accessResult.Success) return accessResult.Error!;
+        var ifMatchResult = await TryEnsureIfMatchAsync(keyValues, cacheable).ConfigureAwait(false);
+        if (!ifMatchResult.Success) return ifMatchResult.Error!;
 
         var command = config.PatchCommand;
         ApplyCacheable(command, cacheable);
@@ -524,6 +566,7 @@ public sealed class DefaultCommandQueryHandler<TResponse, TModel, TKey>(
             TrySetProperty(command, "Id", keyValues[0]);
         }
         TrySetProperty(command, "Updates", filteredUpdates);
+        TrySetProperty(command, "TenantId", endpointContext?.TenantId);
 
         TResponse? result;
         try
@@ -1018,7 +1061,9 @@ public sealed class DefaultCommandQueryHandler<TResponse, TModel, TKey>(
             cancellationToken).ConfigureAwait(false);
         if (!authResult.IsAuthorized) return BuildAuthorizationError(authResult);
 
-        if (!TryApplyPatchPermissions(request.Updates, authResult.AllowedPatchProperties, out var filteredUpdates, out var errorResult)) return errorResult!;
+        if (!TryRequireTenant(out var errorResult)) return errorResult!;
+        if (!TryRejectContextUpdates(request.Updates, out errorResult)) return errorResult!;
+        if (!TryApplyPatchPermissions(request.Updates, authResult.AllowedPatchProperties, out var filteredUpdates, out errorResult)) return errorResult!;
         if (filteredUpdates.Count == 0)
         {
             return BuildBadRequest("No update fields are allowed.");
@@ -1042,6 +1087,7 @@ public sealed class DefaultCommandQueryHandler<TResponse, TModel, TKey>(
         TrySetProperty(command, "Filter", filterExpr);
         TrySetProperty(command, "Updates", filteredUpdates);
         TrySetProperty(command, UseSplitQueryPropertyName, queryRequest.UseSplitQuery);
+        TrySetProperty(command, "TenantId", endpointContext?.TenantId);
 
         var result = await mediator.SendAsync(command, cancellationToken);
         return BuildSuccess(result, EndpointNames.BulkUpdate, StatusCodes.Status200OK);
@@ -1059,9 +1105,14 @@ public sealed class DefaultCommandQueryHandler<TResponse, TModel, TKey>(
             keyValues: null,
             cancellationToken).ConfigureAwait(false);
         if (!authResult.IsAuthorized) return BuildAuthorizationError(authResult);
+        if (!TryRequireTenant(out var errorResult)) return errorResult!;
+        if (ShouldUseSoftDeleteForDelete())
+        {
+            return BuildBadRequest("Bulk delete is not allowed when soft delete is enabled.");
+        }
 
         QueryRequest queryRequest = request.Request ?? new QueryRequest();
-        if (!TryBuildFilter(queryRequest.Filters, out var filterExpr, out var errorResult)) return errorResult!;
+        if (!TryBuildFilter(queryRequest.Filters, out var filterExpr, out errorResult)) return errorResult!;
         if (!TryBuildContextFilter(out var contextFilter, out errorResult)) return errorResult!;
 
         filterExpr = CombineFilters(filterExpr, contextFilter);
@@ -1075,6 +1126,7 @@ public sealed class DefaultCommandQueryHandler<TResponse, TModel, TKey>(
         ApplyCacheable(command, request.Cacheable);
         TrySetProperty(command, "Filter", filterExpr);
         TrySetProperty(command, UseSplitQueryPropertyName, queryRequest.UseSplitQuery);
+        TrySetProperty(command, "TenantId", endpointContext?.TenantId);
 
         var result = await mediator.SendAsync(command, cancellationToken);
         return BuildSuccess(result, EndpointNames.BulkDelete, StatusCodes.Status200OK);
@@ -1092,18 +1144,37 @@ public sealed class DefaultCommandQueryHandler<TResponse, TModel, TKey>(
             cancellationToken).ConfigureAwait(false);
         if (!authResult.IsAuthorized) return BuildAuthorizationError(authResult);
 
-        if (!TryResolveSeekProperties(out var keyProperties, out var errorResult)) return errorResult!;
+        if (!TryRequireTenant(out var errorResult)) return errorResult!;
+        if (!TryResolveSeekProperties(out var keyProperties, out errorResult)) return errorResult!;
         var chunkSize = ResolveBulkChunkSize();
         var results = new List<TResponse>();
 
         await foreach (var chunk in ChunkAsync(models, chunkSize, cancellationToken))
         {
             if (chunk.Count == 0) continue;
-            var entities = (IEnumerable<TResponse>)mapper.MapModelToEntity<TModel, TResponse>(chunk);
+            var validationResult = await ValidateModelRangeAsync(chunk, cancellationToken).ConfigureAwait(false);
+            if (validationResult is not null) return validationResult;
+
+            var entities = ((IEnumerable<TResponse>)mapper.MapModelToEntity<TModel, TResponse>(chunk)).ToList();
+            foreach (var entity in entities)
+            {
+                var existingId = TryGetEntityId(entity);
+                if (existingId is not null && !EqualityComparer<TKey>.Default.Equals(existingId, default!))
+                {
+                    var existing = await LoadByIdAsync(existingId, includeDeleted: false, cacheable).ConfigureAwait(false);
+                    if (existing is not null)
+                    {
+                        if (!TryEnsureTenantMatch(existing, out errorResult)) return errorResult!;
+                        if (!TryEnsureRowAuthorization(existing, authResult, out errorResult)) return errorResult!;
+                    }
+                }
+            }
+
             if (!TryApplyContextValues(entities, out errorResult)) return errorResult!;
 
-            var command = new BulkUpsertCommand<TResponse, TKey>(entities.ToList(), keyProperties, cacheable ?? false);
+            var command = new BulkUpsertCommand<TResponse, TKey>(entities, keyProperties, cacheable ?? false);
             ApplyCacheable(command, cacheable);
+            TrySetProperty(command, "TenantId", endpointContext?.TenantId);
 
             var chunkResult = await mediator.SendAsync(command, cancellationToken);
             if (chunkResult is not null) results.AddRange(chunkResult);
@@ -1134,8 +1205,15 @@ public sealed class DefaultCommandQueryHandler<TResponse, TModel, TKey>(
             if (!TryParseBulkPatchChunk(chunk, authResult, out var parsed, out errorResult)) return errorResult!;
             if (parsed.Count == 0) continue;
 
+            foreach (var parsedItem in parsed)
+            {
+                var access = await TryEnsureAccessAsync(parsedItem.KeyValues, includeDeleted: false, cacheable, authResult).ConfigureAwait(false);
+                if (!access.Success) return access.Error!;
+            }
+
             var command = new BulkPatchCommand<TResponse, TKey>(parsed, cacheable ?? false);
             ApplyCacheable(command, cacheable);
+            TrySetProperty(command, "TenantId", endpointContext?.TenantId);
 
             total += await mediator.SendAsync(command, cancellationToken);
         }
@@ -1265,7 +1343,7 @@ public sealed class DefaultCommandQueryHandler<TResponse, TModel, TKey>(
                 "CONCURRENCY_CONFLICT",
                 "Concurrency conflict.");
         }
-        catch (Exception ex)
+        catch (Exception)
         {
             return KyrolusBatchOperationResult<TResponse, TKey>.Failed(
                 operation.OperationId,
@@ -1273,7 +1351,7 @@ public sealed class DefaultCommandQueryHandler<TResponse, TModel, TKey>(
                 operation.Id,
                 StatusCodes.Status500InternalServerError,
                 "INTERNAL_ERROR",
-                ex.Message);
+                "An unexpected error occurred while executing the batch operation.");
         }
     }
 
@@ -1299,6 +1377,30 @@ public sealed class DefaultCommandQueryHandler<TResponse, TModel, TKey>(
             return validationResult;
         }
 
+        if (!TryRequireTenant(out _))
+        {
+            return KyrolusBatchOperationResult<TResponse, TKey>.Failed(
+                operation.OperationId,
+                operation.Operation,
+                operation.Id,
+                StatusCodes.Status400BadRequest,
+                "TENANT_REQUIRED",
+                "Tenant context is required.");
+        }
+
+        var batchAuth = await ResolveAuthorizationAsync(
+            EndpointNames.Add, null, null, null, null, null, cancellationToken).ConfigureAwait(false);
+        if (!batchAuth.IsAuthorized)
+        {
+            return KyrolusBatchOperationResult<TResponse, TKey>.Failed(
+                operation.OperationId,
+                operation.Operation,
+                operation.Id,
+                StatusCodes.Status403Forbidden,
+                "FORBIDDEN",
+                "Create operation is not authorized.");
+        }
+
         var entity = (TResponse)mapper.MapModelToEntity<TModel, TResponse>(operation.Data);
         if (!TryApplyContextValues(entity, out _))
         {
@@ -1313,6 +1415,7 @@ public sealed class DefaultCommandQueryHandler<TResponse, TModel, TKey>(
 
         var command = config.AddCommand;
         TrySetProperty(command, "Entity", entity);
+        TrySetProperty(command, "TenantId", endpointContext?.TenantId);
         var result = await mediator.SendAsync(command, cancellationToken);
         var resultId = TryGetEntityId(result);
 
@@ -1357,6 +1460,42 @@ public sealed class DefaultCommandQueryHandler<TResponse, TModel, TKey>(
             return validationResult;
         }
 
+        if (!TryRequireTenant(out _))
+        {
+            return KyrolusBatchOperationResult<TResponse, TKey>.Failed(
+                operation.OperationId,
+                operation.Operation,
+                operation.Id,
+                StatusCodes.Status400BadRequest,
+                "TENANT_REQUIRED",
+                "Tenant context is required.");
+        }
+
+        var batchAuth = await ResolveAuthorizationAsync(
+            EndpointNames.Update, null, null, null, operation.Id, null, cancellationToken).ConfigureAwait(false);
+        if (!batchAuth.IsAuthorized)
+        {
+            return KyrolusBatchOperationResult<TResponse, TKey>.Failed(
+                operation.OperationId,
+                operation.Operation,
+                operation.Id,
+                StatusCodes.Status403Forbidden,
+                "FORBIDDEN",
+                "Update operation is not authorized.");
+        }
+
+        var access = await TryEnsureAccessAsync(operation.Id!, includeDeleted: false, cacheable: false, batchAuth).ConfigureAwait(false);
+        if (!access.Success)
+        {
+            return KyrolusBatchOperationResult<TResponse, TKey>.Failed(
+                operation.OperationId,
+                operation.Operation,
+                operation.Id,
+                StatusCodes.Status403Forbidden,
+                "FORBIDDEN",
+                "Target entity is not accessible.");
+        }
+
         var entity = (TResponse)mapper.MapModelToEntity<TModel, TResponse>(operation.Data);
         if (!TrySetEntityId(entity, operation.Id!, out _))
         {
@@ -1382,6 +1521,7 @@ public sealed class DefaultCommandQueryHandler<TResponse, TModel, TKey>(
 
         var command = config.UpdateCommand;
         TrySetProperty(command, "Entity", entity);
+        TrySetProperty(command, "TenantId", endpointContext?.TenantId);
         var result = await mediator.SendAsync(command, cancellationToken);
 
         return KyrolusBatchOperationResult<TResponse, TKey>.Succeeded(
@@ -1432,6 +1572,75 @@ public sealed class DefaultCommandQueryHandler<TResponse, TModel, TKey>(
                 "No update fields provided.");
         }
 
+        if (!TryRequireTenant(out _))
+        {
+            return KyrolusBatchOperationResult<TResponse, TKey>.Failed(
+                operation.OperationId,
+                operation.Operation,
+                operation.Id,
+                StatusCodes.Status400BadRequest,
+                "TENANT_REQUIRED",
+                "Tenant context is required.");
+        }
+
+        var batchAuth = await ResolveAuthorizationAsync(
+            EndpointNames.Patch, null, null, updates.Keys.ToArray(), operation.Id, null, cancellationToken).ConfigureAwait(false);
+        if (!batchAuth.IsAuthorized)
+        {
+            return KyrolusBatchOperationResult<TResponse, TKey>.Failed(
+                operation.OperationId,
+                operation.Operation,
+                operation.Id,
+                StatusCodes.Status403Forbidden,
+                "FORBIDDEN",
+                "Patch operation is not authorized.");
+        }
+
+        if (!TryRejectContextUpdates(updates, out _))
+        {
+            return KyrolusBatchOperationResult<TResponse, TKey>.Failed(
+                operation.OperationId,
+                operation.Operation,
+                operation.Id,
+                StatusCodes.Status400BadRequest,
+                "CONTEXT_ERROR",
+                "Context fields cannot be updated.");
+        }
+
+        if (!TryApplyPatchPermissions(updates, batchAuth.AllowedPatchProperties, out var filteredUpdates, out _))
+        {
+            return KyrolusBatchOperationResult<TResponse, TKey>.Failed(
+                operation.OperationId,
+                operation.Operation,
+                operation.Id,
+                StatusCodes.Status400BadRequest,
+                "PATCH_NOT_ALLOWED",
+                "One or more patch fields are not allowed.");
+        }
+
+        if (filteredUpdates.Count == 0)
+        {
+            return KyrolusBatchOperationResult<TResponse, TKey>.Failed(
+                operation.OperationId,
+                operation.Operation,
+                operation.Id,
+                StatusCodes.Status400BadRequest,
+                "NO_UPDATES",
+                "No patch fields are allowed.");
+        }
+
+        var access = await TryEnsureAccessAsync(operation.Id!, includeDeleted: false, cacheable: false, batchAuth).ConfigureAwait(false);
+        if (!access.Success)
+        {
+            return KyrolusBatchOperationResult<TResponse, TKey>.Failed(
+                operation.OperationId,
+                operation.Operation,
+                operation.Id,
+                StatusCodes.Status403Forbidden,
+                "FORBIDDEN",
+                "Target entity is not accessible.");
+        }
+
         var keyValues = BuildKeyValues(operation.Id!);
         var command = config.PatchCommand;
         TrySetProperty(command, KeyValuesPropertyName, keyValues);
@@ -1439,7 +1648,8 @@ public sealed class DefaultCommandQueryHandler<TResponse, TModel, TKey>(
         {
             TrySetProperty(command, "Id", keyValues[0]);
         }
-        TrySetProperty(command, "Updates", updates);
+        TrySetProperty(command, "Updates", filteredUpdates);
+        TrySetProperty(command, "TenantId", endpointContext?.TenantId);
 
         var result = await mediator.SendAsync(command, cancellationToken);
 
@@ -1466,6 +1676,42 @@ public sealed class DefaultCommandQueryHandler<TResponse, TModel, TKey>(
                 "ID is required for delete operation.");
         }
 
+        if (!TryRequireTenant(out _))
+        {
+            return KyrolusBatchOperationResult<TResponse, TKey>.Failed(
+                operation.OperationId,
+                operation.Operation,
+                operation.Id,
+                StatusCodes.Status400BadRequest,
+                "TENANT_REQUIRED",
+                "Tenant context is required.");
+        }
+
+        var batchAuth = await ResolveAuthorizationAsync(
+            EndpointNames.Delete, null, null, null, operation.Id, null, cancellationToken).ConfigureAwait(false);
+        if (!batchAuth.IsAuthorized)
+        {
+            return KyrolusBatchOperationResult<TResponse, TKey>.Failed(
+                operation.OperationId,
+                operation.Operation,
+                operation.Id,
+                StatusCodes.Status403Forbidden,
+                "FORBIDDEN",
+                "Delete operation is not authorized.");
+        }
+
+        var access = await TryEnsureAccessAsync(operation.Id!, includeDeleted: false, cacheable: false, batchAuth).ConfigureAwait(false);
+        if (!access.Success)
+        {
+            return KyrolusBatchOperationResult<TResponse, TKey>.Failed(
+                operation.OperationId,
+                operation.Operation,
+                operation.Id,
+                StatusCodes.Status403Forbidden,
+                "FORBIDDEN",
+                "Target entity is not accessible.");
+        }
+
         var keyValues = BuildKeyValues(operation.Id!);
         IKyrolusCommandBase command = config.RemoveCommand;
         if (ShouldUseSoftDeleteForDelete())
@@ -1474,6 +1720,7 @@ public sealed class DefaultCommandQueryHandler<TResponse, TModel, TKey>(
         }
 
         TrySetProperty(command, KeyValuesPropertyName, keyValues);
+        TrySetProperty(command, "TenantId", endpointContext?.TenantId);
         await SendCommandAsync(command, cancellationToken);
 
         return KyrolusBatchOperationResult<TResponse, TKey>.Succeeded(
@@ -1503,6 +1750,17 @@ public sealed class DefaultCommandQueryHandler<TResponse, TModel, TKey>(
         if (validationResult is not null)
         {
             return validationResult;
+        }
+
+        if (!TryRequireTenant(out _))
+        {
+            return KyrolusBatchOperationResult<TResponse, TKey>.Failed(
+                operation.OperationId,
+                operation.Operation,
+                operation.Id,
+                StatusCodes.Status400BadRequest,
+                "TENANT_REQUIRED",
+                "Tenant context is required.");
         }
 
         var entity = (TResponse)mapper.MapModelToEntity<TModel, TResponse>(operation.Data);
@@ -1536,26 +1794,79 @@ public sealed class DefaultCommandQueryHandler<TResponse, TModel, TKey>(
 
             if (existing is not null)
             {
+                var batchAuth = await ResolveAuthorizationAsync(
+                    EndpointNames.Update, null, null, null, existingId, null, cancellationToken).ConfigureAwait(false);
+                if (!batchAuth.IsAuthorized)
+                {
+                    return KyrolusBatchOperationResult<TResponse, TKey>.Failed(
+                        operation.OperationId,
+                        operation.Operation,
+                        operation.Id,
+                        StatusCodes.Status403Forbidden,
+                        "FORBIDDEN",
+                        "Update operation is not authorized.");
+                }
+
+                if (!TryEnsureTenantMatch(existing, out _) || !TryEnsureRowAuthorization(existing, batchAuth, out _))
+                {
+                    return KyrolusBatchOperationResult<TResponse, TKey>.Failed(
+                        operation.OperationId,
+                        operation.Operation,
+                        operation.Id,
+                        StatusCodes.Status403Forbidden,
+                        "FORBIDDEN",
+                        "Target entity is not accessible.");
+                }
+
                 // Update
                 var updateCommand = config.UpdateCommand;
                 TrySetProperty(updateCommand, "Entity", entity);
+                TrySetProperty(updateCommand, "TenantId", endpointContext?.TenantId);
                 result = await mediator.SendAsync(updateCommand, cancellationToken);
                 statusCode = StatusCodes.Status200OK;
             }
             else
             {
+                var batchAuth = await ResolveAuthorizationAsync(
+                    EndpointNames.Add, null, null, null, null, null, cancellationToken).ConfigureAwait(false);
+                if (!batchAuth.IsAuthorized)
+                {
+                    return KyrolusBatchOperationResult<TResponse, TKey>.Failed(
+                        operation.OperationId,
+                        operation.Operation,
+                        operation.Id,
+                        StatusCodes.Status403Forbidden,
+                        "FORBIDDEN",
+                        "Create operation is not authorized.");
+                }
+
                 // Create
                 var addCommand = config.AddCommand;
                 TrySetProperty(addCommand, "Entity", entity);
+                TrySetProperty(addCommand, "TenantId", endpointContext?.TenantId);
                 result = await mediator.SendAsync(addCommand, cancellationToken);
                 statusCode = StatusCodes.Status201Created;
             }
         }
         else
         {
+            var batchAuth = await ResolveAuthorizationAsync(
+                EndpointNames.Add, null, null, null, null, null, cancellationToken).ConfigureAwait(false);
+            if (!batchAuth.IsAuthorized)
+            {
+                return KyrolusBatchOperationResult<TResponse, TKey>.Failed(
+                    operation.OperationId,
+                    operation.Operation,
+                    operation.Id,
+                    StatusCodes.Status403Forbidden,
+                    "FORBIDDEN",
+                    "Create operation is not authorized.");
+            }
+
             // Create new
             var addCommand = config.AddCommand;
             TrySetProperty(addCommand, "Entity", entity);
+            TrySetProperty(addCommand, "TenantId", endpointContext?.TenantId);
             result = await mediator.SendAsync(addCommand, cancellationToken);
             statusCode = StatusCodes.Status201Created;
         }
@@ -2500,13 +2811,13 @@ public sealed class DefaultCommandQueryHandler<TResponse, TModel, TKey>(
         out IResult? errorResult)
     {
         errorResult = null;
+        var allowlist = BuildAllowlist(MergeAllowlist(martenConfig?.AllowedSelectProperties, allowedFields));
         if (requested is null)
         {
-            fields = null;
+            fields = allowlist is null || allowlist.Count == 0 ? null : allowlist.ToList();
             return true;
         }
 
-        var allowlist = BuildAllowlist(MergeAllowlist(martenConfig?.AllowedSelectProperties, allowedFields));
         var strict = martenConfig?.StrictSelectValidation ?? false;
         var viewModelType = ResolveViewModelType(endpoint);
         var normalized = new List<string>();
@@ -2537,6 +2848,13 @@ public sealed class DefaultCommandQueryHandler<TResponse, TModel, TKey>(
             }
 
             normalized.Add(trimmed);
+        }
+
+        if (normalized.Count == 0 && allowlist is not null && allowlist.Count > 0)
+        {
+            errorResult = BuildBadRequest("No requested fields are allowed.");
+            fields = null;
+            return false;
         }
 
         fields = normalized.Count == 0 ? null : normalized;

@@ -95,8 +95,10 @@ public sealed class KyrolusCorrelationMiddleware
 
     private static string? ResolveTenantId(HttpContext context)
     {
-        // 1. Authoritative ambient context item if already populated
-        if (context.Items.TryGetValue("KyrolusTenantId", out var itemVal) && itemVal is string itemTenant && !string.IsNullOrWhiteSpace(itemTenant))
+        // 1. Authoritative ambient context item if already populated by server-side middleware/filter
+        if (context.Items.TryGetValue("KyrolusTenantId", out var itemVal) &&
+            itemVal is string itemTenant &&
+            IsValidTenantIdentifier(itemTenant))
         {
             return itemTenant;
         }
@@ -113,23 +115,21 @@ public sealed class KyrolusCorrelationMiddleware
             }
         }
 
-        // 3. Client header with strict format validation (CWE-639 tenant spoofing defense)
-        if (context.Request.Headers.TryGetValue("X-Tenant-ID", out var tenantVal) &&
-            !string.IsNullOrWhiteSpace(tenantVal))
-        {
-            var raw = tenantVal.ToString();
-            if (IsValidTenantIdentifier(raw))
-            {
-                return raw;
-            }
-        }
-
+        // Do not populate ambient KyrolusCorrelationContext.TenantId from unauthenticated client headers.
         return null;
     }
 
     private static bool IsValidTenantIdentifier(string? value)
     {
         if (string.IsNullOrWhiteSpace(value) || value.Length > 64)
+        {
+            return false;
+        }
+
+        if (value is "." or ".." ||
+            value.StartsWith('.') ||
+            value.EndsWith('.') ||
+            value.Contains("..", StringComparison.Ordinal))
         {
             return false;
         }

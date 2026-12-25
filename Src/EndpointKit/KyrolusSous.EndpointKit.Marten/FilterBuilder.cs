@@ -242,12 +242,21 @@ public static class FilterBuilder
             return left;
         }
 
+        private const int MaxNestingDepth = 24;
+        private int depth;
+
         private Expression? ParseFactor()
         {
             SkipWhitespace();
             if (TryConsume('('))
             {
+                if (++depth > MaxNestingDepth)
+                {
+                    Error = $"Filter expression exceeds maximum nesting depth of {MaxNestingDepth}.";
+                    return null;
+                }
                 var inner = ParseOr();
+                depth--;
                 SkipWhitespace();
                 if (!TryConsume(')'))
                 {
@@ -693,6 +702,9 @@ public static class FilterBuilder
         return true;
     }
 
+    [ThreadStatic]
+    private static int _nestedFilterDepth;
+
     private static bool TryBuildAnyAll(
         Expression member,
         Type memberType,
@@ -716,34 +728,48 @@ public static class FilterBuilder
         Expression? predicateBody = null;
         if (!string.IsNullOrWhiteSpace(rawContent) && LooksLikeFilter(rawContent))
         {
-            // Invoke the generic TryBuildFilterExpression<TEntity>(...) at runtime for the elementType
-            var tryBuildMethod = typeof(FilterBuilder).GetMethods(BindingFlags.Public | BindingFlags.Static)
-                .Where(m => m.Name == nameof(TryBuildFilterExpression) && m.IsGenericMethodDefinition)
-                .Where(m =>
+            if (_nestedFilterDepth >= 8)
+            {
+                error = "Nested collection filter exceeds maximum depth of 8.";
+                return false;
+            }
+
+            _nestedFilterDepth++;
+            try
+            {
+                // Invoke the generic TryBuildFilterExpression<TEntity>(...) at runtime for the elementType
+                var tryBuildMethod = typeof(FilterBuilder).GetMethods(BindingFlags.Public | BindingFlags.Static)
+                    .Where(m => m.Name == nameof(TryBuildFilterExpression) && m.IsGenericMethodDefinition)
+                    .Where(m =>
+                    {
+                        var parameters = m.GetParameters();
+                        return parameters.Length == 6
+                               && parameters[0].ParameterType == typeof(string)
+                               && parameters[1].ParameterType == typeof(ISet<string>);
+                    })
+                    .Single();
+                var generic = tryBuildMethod.MakeGenericMethod(elementType);
+                object?[] invokeArgs = new object?[] { rawContent, null, true, caseInsensitive, null, null };
+                var ok = (bool)generic.Invoke(null, invokeArgs)!;
+                if (!ok)
                 {
-                    var parameters = m.GetParameters();
-                    return parameters.Length == 6
-                           && parameters[0].ParameterType == typeof(string)
-                           && parameters[1].ParameterType == typeof(ISet<string>);
-                })
-                .Single();
-            var generic = tryBuildMethod.MakeGenericMethod(elementType);
-            object?[] invokeArgs = new object?[] { rawContent, null, false, caseInsensitive, null, null };
-            var ok = (bool)generic.Invoke(null, invokeArgs)!;
-            if (!ok)
-            {
-                error = (string?)invokeArgs[5];
-                return false;
-            }
+                    error = (string?)invokeArgs[5];
+                    return false;
+                }
 
-            var nested = invokeArgs[4] as LambdaExpression;
-            if (nested is null)
-            {
-                error = "Invalid nested filter.";
-                return false;
-            }
+                var nested = invokeArgs[4] as LambdaExpression;
+                if (nested is null)
+                {
+                    error = "Invalid nested filter.";
+                    return false;
+                }
 
-            predicateBody = new ReplaceParameterVisitor(nested.Parameters[0], parameter).Visit(nested.Body);
+                predicateBody = new ReplaceParameterVisitor(nested.Parameters[0], parameter).Visit(nested.Body);
+            }
+            finally
+            {
+                _nestedFilterDepth--;
+            }
         }
         else
         {

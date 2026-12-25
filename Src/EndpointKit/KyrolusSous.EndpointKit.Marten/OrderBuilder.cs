@@ -6,6 +6,9 @@ namespace KyrolusSous.EndpointKit.Marten;
 
 public static class OrderBuilder
 {
+    private const int MaxOrderClauses = 10;
+    private const int MaxNavigationDepth = 4;
+
     public static Func<IQueryable<TEntity>, IOrderedQueryable<TEntity>>? BuildOrderBy<TEntity>(
         string? orderBy,
         ISet<string>? allowedProperties,
@@ -36,6 +39,12 @@ public static class OrderBuilder
         error = null;
         if (clauses is null || clauses.Count == 0)
         {
+            return null;
+        }
+
+        if (clauses.Count > MaxOrderClauses)
+        {
+            error = $"Too many order clauses. Maximum allowed is {MaxOrderClauses}.";
             return null;
         }
 
@@ -87,6 +96,7 @@ public static class OrderBuilder
     {
         if (string.IsNullOrWhiteSpace(raw)) return null;
         var parts = raw.Split(':', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (parts.Length == 0) return null;
         var property = parts[0];
         var desc = parts.Length > 1 && parts[1].Equals("desc", StringComparison.OrdinalIgnoreCase);
         return new OrderClause(property, desc);
@@ -109,6 +119,10 @@ public static class OrderBuilder
     {
         var entityType = typeof(TEntity);
         var segments = propertyPath.Split('.', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (segments.Length > MaxNavigationDepth)
+        {
+            throw new ArgumentException($"Ordering property path '{propertyPath}' exceeds maximum navigation depth of {MaxNavigationDepth}.");
+        }
         PropertyInfo? property = null;
         Type current = entityType;
 

@@ -39,9 +39,12 @@ public static class KyrolusEndpointPolicies
 
             builder.AddEndpointFilterFactory((context, next) =>
             {
-                var store = context.ApplicationServices.GetRequiredService<IKyrolusIdempotencyStore>();
-                var filter = new KyrolusIdempotencyEndpointFilter(store, options);
-                return invocation => filter.InvokeAsync(invocation, next);
+                return invocation =>
+                {
+                    var store = invocation.HttpContext.RequestServices.GetRequiredService<IKyrolusIdempotencyStore>();
+                    var filter = new KyrolusIdempotencyEndpointFilter(store, options);
+                    return filter.InvokeAsync(invocation, next);
+                };
             });
         }
 
@@ -59,6 +62,7 @@ internal sealed class KyrolusIdempotencyEndpointFilter : IEndpointFilter
 {
     private readonly IKyrolusIdempotencyStore store;
     private readonly KyrolusIdempotencyOptions options;
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, SemaphoreSlim> InFlightLocks = new();
 
     public KyrolusIdempotencyEndpointFilter(IKyrolusIdempotencyStore store, KyrolusIdempotencyOptions options)
     {
@@ -79,43 +83,61 @@ internal sealed class KyrolusIdempotencyEndpointFilter : IEndpointFilter
             return await next(context).ConfigureAwait(false);
         }
 
-        if (!request.Headers.TryGetValue(options.HeaderName, out var headerValues))
+        if (!request.Headers.TryGetValue(options.HeaderName, out var headerValues) || headerValues.Count != 1)
         {
             return await next(context).ConfigureAwait(false);
         }
 
-        var headerValue = headerValues.ToString();
+        var headerValue = headerValues[0];
         if (string.IsNullOrWhiteSpace(headerValue))
         {
             return await next(context).ConfigureAwait(false);
         }
 
         var cacheKey = BuildCacheKey(context.HttpContext, headerValue);
-        var cached = await store.GetAsync(cacheKey, context.HttpContext.RequestAborted).ConfigureAwait(false);
-        if (cached is not null)
+        if (cacheKey is null)
         {
-            return Results.Json(
-                cached.Value,
-                statusCode: cached.StatusCode,
-                contentType: string.IsNullOrWhiteSpace(cached.ContentType) ? "application/json" : cached.ContentType);
+            return await next(context).ConfigureAwait(false);
         }
 
-        var result = await next(context).ConfigureAwait(false);
-        if (result is IValueHttpResult valueResult)
+        var gate = InFlightLocks.GetOrAdd(cacheKey, _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(context.HttpContext.RequestAborted).ConfigureAwait(false);
+        try
         {
-            var statusCode = (result as IStatusCodeHttpResult)?.StatusCode ?? StatusCodes.Status200OK;
-            if (statusCode is >= 200 and < 300)
+            var cached = await store.GetAsync(cacheKey, context.HttpContext.RequestAborted).ConfigureAwait(false);
+            if (cached is not null)
             {
-                var contentType = (result as IContentTypeHttpResult)?.ContentType;
-                var entry = new KyrolusIdempotencyEntry(valueResult.Value, statusCode, contentType);
-                await store.SetAsync(cacheKey, entry, options.Ttl, context.HttpContext.RequestAborted).ConfigureAwait(false);
+                return Results.Json(
+                    cached.Value,
+                    statusCode: cached.StatusCode,
+                    contentType: string.IsNullOrWhiteSpace(cached.ContentType) ? "application/json" : cached.ContentType);
+            }
+
+            var result = await next(context).ConfigureAwait(false);
+            if (result is IValueHttpResult valueResult)
+            {
+                var statusCode = (result as IStatusCodeHttpResult)?.StatusCode ?? StatusCodes.Status200OK;
+                if (statusCode is >= 200 and < 300)
+                {
+                    var contentType = (result as IContentTypeHttpResult)?.ContentType;
+                    var entry = new KyrolusIdempotencyEntry(valueResult.Value, statusCode, contentType);
+                    await store.SetAsync(cacheKey, entry, options.Ttl, context.HttpContext.RequestAborted).ConfigureAwait(false);
+                }
+            }
+
+            return result;
+        }
+        finally
+        {
+            gate.Release();
+            if (gate.CurrentCount == 1)
+            {
+                InFlightLocks.TryRemove(cacheKey, out _);
             }
         }
-
-        return result;
     }
 
-    internal static string BuildCacheKey(HttpContext httpContext, string headerValue)
+    internal static string? BuildCacheKey(HttpContext httpContext, string headerValue)
     {
         var request = httpContext.Request;
         var user = httpContext.User;
@@ -128,13 +150,20 @@ internal sealed class KyrolusIdempotencyEndpointFilter : IEndpointFilter
                 ?? string.Empty;
             var userId = user.FindFirst(ClaimTypes.NameIdentifier)?.Value
                 ?? user.FindFirst("sub")?.Value
-                ?? user.Identity.Name
-                ?? "authenticated";
+                ?? user.Identity.Name;
+            if (string.IsNullOrWhiteSpace(userId))
+            {
+                return null;
+            }
             principalScope = $"auth|{tenantId.Length}:{tenantId}|{userId.Length}:{userId}";
         }
         else
         {
-            var remoteIp = httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+            var remoteIp = httpContext.Connection.RemoteIpAddress?.ToString();
+            if (string.IsNullOrWhiteSpace(remoteIp))
+            {
+                return null;
+            }
             principalScope = $"anon|{remoteIp.Length}:{remoteIp}";
         }
 

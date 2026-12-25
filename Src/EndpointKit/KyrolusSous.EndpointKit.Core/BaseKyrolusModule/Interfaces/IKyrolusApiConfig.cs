@@ -8,7 +8,7 @@ public interface IKyrolusEndpointConfig
     public EndpointNames Name { get; set; }
     public string[] IncludeProps { get; set; }
     public Type? ViewModelType { get; set; }
-    public bool Authorize { get; set; }
+    public bool? Authorize { get; set; }
     public dynamic? AuthorizationPolicy { get; set; }
     public string? RateLimitPolicy { get; set; }
     public string? Summary { get; set; }

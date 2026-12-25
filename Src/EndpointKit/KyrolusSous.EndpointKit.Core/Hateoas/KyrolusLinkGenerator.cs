@@ -55,19 +55,21 @@ public class KyrolusDefaultLinkGenerator : IKyrolusLinkGenerator
         var links = new List<KyrolusLink>();
         var baseUrl = GetBaseUrl(context, config);
 
+        var escapedId = Uri.EscapeDataString(id?.ToString() ?? string.Empty);
+
         // Self link
-        links.Add(KyrolusLink.Self($"{baseUrl}/{id}"));
+        links.Add(KyrolusLink.Self($"{baseUrl}/{escapedId}"));
 
         // Edit link (if update endpoint is enabled)
         if (IsEndpointEnabled(config, EndpointNames.Update))
         {
-            links.Add(KyrolusLink.Edit($"{baseUrl}/{id}"));
+            links.Add(KyrolusLink.Edit($"{baseUrl}/{escapedId}"));
         }
 
         // Delete link (if delete endpoint is enabled)
         if (IsEndpointEnabled(config, EndpointNames.Delete))
         {
-            links.Add(KyrolusLink.Delete($"{baseUrl}/{id}"));
+            links.Add(KyrolusLink.Delete($"{baseUrl}/{escapedId}"));
         }
 
         // Collection link
@@ -150,11 +152,14 @@ public class KyrolusDefaultLinkGenerator : IKyrolusLinkGenerator
         return links;
     }
 
+    private static readonly HashSet<string> AllowedPreservedQueryParams = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "filter", "orderBy", "fields", "includedProps", "includeGraph", "sort"
+    };
+
     private static string GetBaseUrl<TResponse>(HttpContext context, IKyrolusApiConfig<TResponse> config)
         where TResponse : class
     {
-        var scheme = context.Request.Scheme;
-        var host = context.Request.Host;
         var pathBase = context.Request.PathBase;
 
         var prefix = config.Prefix;
@@ -169,7 +174,7 @@ public class KyrolusDefaultLinkGenerator : IKyrolusLinkGenerator
         if (!string.IsNullOrWhiteSpace(config.Route)) segments.Add(config.Route.Trim('/'));
         var relativePath = string.Join('/', segments);
 
-        return $"{scheme}://{host}/{relativePath}";
+        return $"/{relativePath}";
     }
 
     private static string BuildCollectionUrl(string baseUrl, int? pageNumber, int? pageSize, string? existingQuery)
@@ -182,13 +187,17 @@ public class KyrolusDefaultLinkGenerator : IKyrolusLinkGenerator
         if (pageSize.HasValue)
             queryParams.Add($"pageSize={pageSize.Value}");
 
-        // Preserve other query parameters
+        // Preserve only explicitly allowlisted query parameters
         if (!string.IsNullOrEmpty(existingQuery))
         {
             var existing = existingQuery.TrimStart('?')
                 .Split('&', StringSplitOptions.RemoveEmptyEntries)
-                .Where(p => !p.StartsWith("pageNumber=", StringComparison.OrdinalIgnoreCase) &&
-                           !p.StartsWith("pageSize=", StringComparison.OrdinalIgnoreCase));
+                .Where(p =>
+                {
+                    var eq = p.IndexOf('=');
+                    var key = eq >= 0 ? p[..eq] : p;
+                    return AllowedPreservedQueryParams.Contains(key);
+                });
             queryParams.AddRange(existing);
         }
 

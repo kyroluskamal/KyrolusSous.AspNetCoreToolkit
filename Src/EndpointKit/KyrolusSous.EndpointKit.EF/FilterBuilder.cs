@@ -227,7 +227,9 @@ public static class FilterBuilder
         private readonly ISet<string>? allowed;
         private readonly bool strict;
         private readonly bool caseInsensitive;
+        private const int MaxNestingDepth = 24;
         private int index;
+        private int depth;
 
         public FilterParser(string text, ISet<string>? allowed, bool strict, bool caseInsensitive)
         {
@@ -285,7 +287,13 @@ public static class FilterBuilder
             SkipWhitespace();
             if (TryConsume('('))
             {
+                if (++depth > MaxNestingDepth)
+                {
+                    Error = $"Filter expression exceeds maximum nesting depth of {MaxNestingDepth}.";
+                    return null;
+                }
                 var inner = ParseOr();
+                depth--;
                 SkipWhitespace();
                 if (!TryConsume(')'))
                 {
@@ -716,6 +724,9 @@ public static class FilterBuilder
         return true;
     }
 
+    [ThreadStatic]
+    private static int _nestedFilterDepth;
+
     private static bool TryBuildAnyAll(
         Expression member,
         Type memberType,
@@ -739,19 +750,33 @@ public static class FilterBuilder
         Expression? predicateBody = null;
         if (!string.IsNullOrWhiteSpace(rawContent) && LooksLikeFilter(rawContent))
         {
-            if (!TryBuildFilterExpression(elementType, rawContent, null, false, caseInsensitive, out var nested, out var nestedError))
+            if (_nestedFilterDepth >= 8)
             {
-                error = nestedError;
+                error = "Nested collection filter exceeds maximum depth of 8.";
                 return false;
             }
 
-            if (nested is null)
+            _nestedFilterDepth++;
+            try
             {
-                error = "Invalid nested filter.";
-                return false;
-            }
+                if (!TryBuildFilterExpression(elementType, rawContent, null, true, caseInsensitive, out var nested, out var nestedError))
+                {
+                    error = nestedError;
+                    return false;
+                }
 
-            predicateBody = new ReplaceParameterVisitor(nested.Parameters[0], parameter).Visit(nested.Body);
+                if (nested is null)
+                {
+                    error = "Invalid nested filter.";
+                    return false;
+                }
+
+                predicateBody = new ReplaceParameterVisitor(nested.Parameters[0], parameter).Visit(nested.Body);
+            }
+            finally
+            {
+                _nestedFilterDepth--;
+            }
         }
         else
         {

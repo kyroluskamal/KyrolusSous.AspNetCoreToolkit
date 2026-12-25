@@ -1,3 +1,6 @@
+using System.Security.Claims;
+using System.Security.Cryptography;
+using System.Text;
 using KyrolusSous.Caching.Abstractions;
 using KyrolusSous.EndpointKit.Core.BaseKyrolusModule.Interfaces;
 using Microsoft.Extensions.Logging;
@@ -30,16 +33,21 @@ internal sealed class KyrolusOutputCacheEndpointFilter<TResponse>(
         }
 
         var policy = await ResolvePolicyAsync(context).ConfigureAwait(false);
-        ApplyCacheControl(context.HttpContext.Response, policy);
         if (!IsCacheEnabled(policy))
         {
+            ApplyCacheControl(context.HttpContext.Response, policy);
             return await next(context).ConfigureAwait(false);
         }
 
-        var cacheKey = BuildCacheKey(context, policy.KeySuffix);
+        // Do not serve or populate shared output cache for credentialed requests unless explicitly safe.
+        var hasCredentials = request.Headers.ContainsKey("Authorization")
+            || request.Headers.ContainsKey("Cookie")
+            || context.HttpContext.User?.Identity is { IsAuthenticated: true };
+        var cacheKey = BuildCacheKey(context, policy.KeySuffix, includePrincipal: hasCredentials);
         var cached = await cache.GetAsync<KyrolusOutputCacheEntry>(cacheKey, context.HttpContext.RequestAborted).ConfigureAwait(false);
         if (cached is not null)
         {
+            ApplyCacheControl(context.HttpContext.Response, policy);
             logger?.LogInformation("Output cache hit {Path}", request.Path);
             return Results.Json(
                 cached.Value,
@@ -49,6 +57,12 @@ internal sealed class KyrolusOutputCacheEndpointFilter<TResponse>(
 
         logger?.LogInformation("Output cache miss {Path}", request.Path);
         var result = await next(context).ConfigureAwait(false);
+        if (ResponsePreventsCaching(context.HttpContext.Response))
+        {
+            return result;
+        }
+
+        ApplyCacheControl(context.HttpContext.Response, policy);
         if (result is IValueHttpResult valueResult)
         {
             var statusCode = (result as IStatusCodeHttpResult)?.StatusCode ?? StatusCodes.Status200OK;
@@ -103,7 +117,30 @@ internal sealed class KyrolusOutputCacheEndpointFilter<TResponse>(
     }
 
     private static bool IsCacheEnabled(KyrolusCachePolicy policy)
-        => policy.Enabled.GetValueOrDefault();
+    {
+        if (!policy.Enabled.GetValueOrDefault()) return false;
+        var ttl = policy.AbsoluteExpirationRelativeToNow ?? policy.SlidingExpiration;
+        return ttl is not null && ttl.Value > TimeSpan.Zero;
+    }
+
+    private static bool ResponsePreventsCaching(HttpResponse response)
+    {
+        if (response.Headers.ContainsKey("Set-Cookie"))
+        {
+            return true;
+        }
+
+        var cc = response.Headers.CacheControl.ToString();
+        if (!string.IsNullOrWhiteSpace(cc) &&
+            (cc.Contains("no-store", StringComparison.OrdinalIgnoreCase) ||
+             cc.Contains("no-cache", StringComparison.OrdinalIgnoreCase) ||
+             cc.Contains("private", StringComparison.OrdinalIgnoreCase)))
+        {
+            return true;
+        }
+
+        return false;
+    }
 
     private static KyrolusCachePolicy MergePolicy(KyrolusCachePolicy basePolicy, KyrolusCachePolicy? overridePolicy)
     {
@@ -146,16 +183,59 @@ internal sealed class KyrolusOutputCacheEndpointFilter<TResponse>(
         response.Headers.CacheControl = $"private,max-age={seconds}";
     }
 
-    private string BuildCacheKey(EndpointFilterInvocationContext context, string? suffix)
+    private static string BuildCacheKey(EndpointFilterInvocationContext context, string? suffix, bool includePrincipal)
     {
         var request = context.HttpContext.Request;
         var keyContext = context.HttpContext.RequestServices.GetService<IKyrolusCacheKeyContext>();
-        var accept = request.Headers.Accept.ToString();
-        var key = $"out:{request.Method}:{request.Path}{request.QueryString}";
-        if (!string.IsNullOrWhiteSpace(accept)) key += $":accept={Uri.EscapeDataString(accept)}";
-        if (!string.IsNullOrWhiteSpace(keyContext?.ScopeKey)) key += $":scope={Uri.EscapeDataString(keyContext.ScopeKey)}";
-        if (!string.IsNullOrWhiteSpace(keyContext?.TenantId)) key += $":tenant={Uri.EscapeDataString(keyContext.TenantId)}";
-        if (!string.IsNullOrWhiteSpace(suffix)) key += $":policy={Uri.EscapeDataString(suffix)}";
-        return key;
+
+        const int maxSegmentLength = 1024;
+        static string Clamp(string? value)
+        {
+            if (string.IsNullOrEmpty(value)) return string.Empty;
+            return value.Length > maxSegmentLength ? value[..maxSegmentLength] : value;
+        }
+
+        var method = Clamp(request.Method);
+        var host = Clamp(request.Host.Value);
+        var path = Clamp(request.Path.Value);
+        var query = Clamp(request.QueryString.Value);
+        var accept = Clamp(request.Headers.Accept.ToString());
+        var scope = Clamp(keyContext?.ScopeKey);
+        var tenant = Clamp(keyContext?.TenantId);
+        var policySuffix = Clamp(suffix);
+
+        var principal = string.Empty;
+        if (includePrincipal)
+        {
+            var user = context.HttpContext.User;
+            if (user?.Identity is { IsAuthenticated: true })
+            {
+                var userId = user.FindFirst(ClaimTypes.NameIdentifier)?.Value
+                    ?? user.FindFirst("sub")?.Value
+                    ?? user.Identity.Name
+                    ?? string.Empty;
+                principal = $"user:{Clamp(userId)}";
+            }
+            else
+            {
+                var rawCred = request.Headers.Authorization.ToString() + "|" + request.Headers.Cookie.ToString();
+                var credHash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(rawCred)));
+                principal = $"cred:{credHash}";
+            }
+        }
+
+        var canonical =
+            $"{method.Length}:{method}|" +
+            $"{host.Length}:{host}|" +
+            $"{path.Length}:{path}|" +
+            $"{query.Length}:{query}|" +
+            $"{accept.Length}:{accept}|" +
+            $"{scope.Length}:{scope}|" +
+            $"{tenant.Length}:{tenant}|" +
+            $"{policySuffix.Length}:{policySuffix}|" +
+            $"{principal.Length}:{principal}";
+
+        var digest = SHA256.HashData(Encoding.UTF8.GetBytes(canonical));
+        return $"out:{Convert.ToHexStringLower(digest)}";
     }
 }

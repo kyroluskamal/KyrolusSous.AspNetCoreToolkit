@@ -17,7 +17,11 @@ public sealed class KyrolusTelemetryEndpointFilter(string entityName, string act
         {
             activity.SetTag("endpointkit.entity", entityName);
             activity.SetTag("endpointkit.action", actionName);
-            activity.SetTag("endpointkit.route", context.HttpContext.Request.Path.Value);
+            var routePattern = (context.HttpContext.GetEndpoint() as Microsoft.AspNetCore.Routing.RouteEndpoint)?.RoutePattern.RawText;
+            if (!string.IsNullOrWhiteSpace(routePattern))
+            {
+                activity.SetTag("endpointkit.route", routePattern);
+            }
         }
 
         try
@@ -33,8 +37,8 @@ public sealed class KyrolusTelemetryEndpointFilter(string entityName, string act
         {
             if (activity is not null)
             {
-                activity.SetStatus(ActivityStatusCode.Error, ex.Message);
-                activity.SetTag("exception.message", ex.Message);
+                activity.SetStatus(ActivityStatusCode.Error, ex.GetType().Name);
+                activity.SetTag("exception.type", ex.GetType().FullName);
             }
             throw;
         }

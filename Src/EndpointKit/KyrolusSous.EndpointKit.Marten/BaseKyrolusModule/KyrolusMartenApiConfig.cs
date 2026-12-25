@@ -18,7 +18,7 @@ public sealed class KyrolusMartenApiConfig<TResponse> : ApiKyrolusApiConfig<TRes
     public bool FilterCaseInsensitive { get; set; } = true;
     public bool StrictIncludeValidation { get; set; }
     public bool StrictSelectValidation { get; set; }
-    public bool StrictPatchValidation { get; set; }
+    public bool StrictPatchValidation { get; set; } = true;
     public int MaxIncludeGraphDepth { get; set; } = 3;
     public int DefaultPageSize { get; set; } = 50;
     public int MaxPageSize { get; set; } = 200;
@@ -36,7 +36,7 @@ public sealed class KyrolusMartenApiConfig<TResponse> : ApiKyrolusApiConfig<TRes
     public bool UseSoftDeleteForDelete { get; set; } = true;
     public string? TenantPropertyName { get; set; } = "TenantId";
     public string? ScopePropertyName { get; set; } = "ScopeKey";
-    public bool RequireTenant { get; set; } = false;
+    public bool RequireTenant { get; set; } = true;
     public string? RowVersionPropertyName { get; set; } = "RowVersion";
     public bool EnableEtags { get; set; } = true;
     public IReadOnlyList<Type>? CompositeKeyTypes { get; set; }

@@ -102,8 +102,13 @@ public sealed class KyrolusRequestHardeningMiddleware
         // 4. Content-Type Whitelist Validation (HTTP 415 / CWE-436 / RFC 7231)
         if (_options.AllowedContentTypes is { Count: > 0 })
         {
+            var isBodyBearingMethod = HttpMethods.IsPost(context.Request.Method) ||
+                                      HttpMethods.IsPut(context.Request.Method) ||
+                                      HttpMethods.IsPatch(context.Request.Method);
             var hasContent = (context.Request.ContentLength is > 0) ||
-                             context.Request.Headers.ContainsKey("Transfer-Encoding");
+                             context.Request.Headers.ContainsKey("Transfer-Encoding") ||
+                             !string.IsNullOrWhiteSpace(context.Request.ContentType) ||
+                             isBodyBearingMethod;
 
             if (hasContent)
             {
@@ -191,70 +196,87 @@ public sealed class KyrolusRequestHardeningMiddleware
     {
         if (string.IsNullOrEmpty(path)) return false;
 
-        // 1. Defend against Null-Byte Injection (%00, \0)
-        if (path.Contains('\0') || path.Contains("%00", StringComparison.OrdinalIgnoreCase))
+        var current = path;
+        for (var pass = 0; pass < 3; pass++)
+        {
+            if (HasTraversalOrControlChar(current))
+            {
+                return true;
+            }
+
+            string decoded;
+            try
+            {
+                decoded = Uri.UnescapeDataString(current);
+            }
+            catch (Exception)
+            {
+                return true;
+            }
+
+            if (string.Equals(decoded, current, StringComparison.Ordinal))
+            {
+                break;
+            }
+
+            current = decoded;
+        }
+
+        return HasTraversalOrControlChar(current);
+    }
+
+    private static bool HasTraversalOrControlChar(string value)
+    {
+        // 1. Defend against Null-Byte and ASCII Control-Character Injection
+        for (var i = 0; i < value.Length; i++)
+        {
+            if (char.IsControl(value[i]))
+            {
+                return true;
+            }
+        }
+
+        if (value.Contains("%00", StringComparison.OrdinalIgnoreCase))
         {
             return true;
         }
 
-        // 2. Defend against raw unnormalized dot-segment traversals
-        if (path.Contains("/../", StringComparison.Ordinal) ||
-            path.EndsWith("/..", StringComparison.Ordinal) ||
-            path.StartsWith("../", StringComparison.Ordinal) ||
-            string.Equals(path, "..", StringComparison.Ordinal))
+        // 2. Defend against raw unnormalized dot-segment traversals (including query '=..')
+        if (value.Contains("/../", StringComparison.Ordinal) ||
+            value.EndsWith("/..", StringComparison.Ordinal) ||
+            value.StartsWith("../", StringComparison.Ordinal) ||
+            value.Contains("=..", StringComparison.Ordinal) ||
+            string.Equals(value, "..", StringComparison.Ordinal))
         {
             return true;
         }
 
         // 3. Defend against encoded dot segments and mixed slash encodings (..%2f, %2e%2e, ..%5c)
-        if (path.Contains("..%2f", StringComparison.OrdinalIgnoreCase) ||
-            path.Contains("..%5c", StringComparison.OrdinalIgnoreCase) ||
-            path.Contains("%2f..", StringComparison.OrdinalIgnoreCase) ||
-            path.Contains("%5c..", StringComparison.OrdinalIgnoreCase) ||
-            path.Contains("%2e%2e", StringComparison.OrdinalIgnoreCase) ||
-            path.Contains("%2e.", StringComparison.OrdinalIgnoreCase) ||
-            path.Contains(".%2e", StringComparison.OrdinalIgnoreCase))
+        if (value.Contains("..%2f", StringComparison.OrdinalIgnoreCase) ||
+            value.Contains("..%5c", StringComparison.OrdinalIgnoreCase) ||
+            value.Contains("%2f..", StringComparison.OrdinalIgnoreCase) ||
+            value.Contains("%5c..", StringComparison.OrdinalIgnoreCase) ||
+            value.Contains("%2e%2e", StringComparison.OrdinalIgnoreCase) ||
+            value.Contains("%2e.", StringComparison.OrdinalIgnoreCase) ||
+            value.Contains(".%2e", StringComparison.OrdinalIgnoreCase))
         {
             return true;
         }
 
         // 4. Defend against Windows/IIS backslash traversal bypasses
-        if (path.Contains(@"\..\") || path.EndsWith(@"\..") || path.Contains(@"\"))
+        if (value.Contains(@"\"))
         {
             return true;
         }
 
         // 5. Defend against Semicolon / Matrix Parameter Traversal bypasses (CVE-2020-5410 / CVE-2018-1271)
-        if (path.Contains("..;", StringComparison.OrdinalIgnoreCase) ||
-            path.Contains(";..", StringComparison.OrdinalIgnoreCase) ||
-            path.Contains("/..;/", StringComparison.OrdinalIgnoreCase) ||
-            path.Contains("/;../", StringComparison.OrdinalIgnoreCase) ||
-            path.Contains("/.;/", StringComparison.OrdinalIgnoreCase) ||
-            path.Contains("..%3b", StringComparison.OrdinalIgnoreCase) ||
-            path.Contains("%3b..", StringComparison.OrdinalIgnoreCase))
-        {
-            return true;
-        }
-
-        // 6. Deep inspection on unescaped content to catch double-encoded or alternate bypasses
-        try
-        {
-            var unescaped = Uri.UnescapeDataString(path);
-            if (unescaped.Contains('\0') ||
-                unescaped.Contains("/../", StringComparison.Ordinal) ||
-                unescaped.EndsWith("/..", StringComparison.Ordinal) ||
-                unescaped.StartsWith("../", StringComparison.Ordinal) ||
-                unescaped.Contains("..;", StringComparison.Ordinal) ||
-                unescaped.Contains(";..", StringComparison.Ordinal) ||
-                unescaped.Contains("/..;/", StringComparison.Ordinal) ||
-                unescaped.Contains("/;../", StringComparison.Ordinal) ||
-                unescaped.Contains("/.;/", StringComparison.Ordinal) ||
-                unescaped.Contains(@"\"))
-            {
-                return true;
-            }
-        }
-        catch (Exception)
+        if (value.Contains("..;", StringComparison.OrdinalIgnoreCase) ||
+            value.Contains(";..", StringComparison.OrdinalIgnoreCase) ||
+            value.Contains("/..;/", StringComparison.OrdinalIgnoreCase) ||
+            value.Contains("/;../", StringComparison.OrdinalIgnoreCase) ||
+            value.Contains("/.;/", StringComparison.OrdinalIgnoreCase) ||
+            value.Contains("..%3b", StringComparison.OrdinalIgnoreCase) ||
+            value.Contains("%3b..", StringComparison.OrdinalIgnoreCase))
         {
             return true;
         }
@@ -347,8 +369,15 @@ public sealed class KyrolusRequestHardeningMiddleware
         {
             if (headers.TryGetValue(MethodOverrideHeaderNames[i], out var values) && values.Count > 0)
             {
-                overrideMethod = values[0];
-                return true;
+                for (var j = 0; j < values.Count; j++)
+                {
+                    var val = values[j];
+                    if (!string.IsNullOrWhiteSpace(val))
+                    {
+                        overrideMethod = val.Trim();
+                        return true;
+                    }
+                }
             }
         }
 

@@ -59,6 +59,7 @@ public sealed class KyrolusEndpointKitHandlerTests
         var config = new KyrolusEfApiConfig<TestItemDto>
         {
             Route = "items",
+            RequireTenant = false,
             QueryById = new GetByIdQuery<TestItemDto, int>(42)
         };
 

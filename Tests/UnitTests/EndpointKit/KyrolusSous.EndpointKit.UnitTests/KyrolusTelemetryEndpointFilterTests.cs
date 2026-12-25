@@ -24,6 +24,12 @@ public sealed class KyrolusTelemetryEndpointFilterTests
 
         var httpContext = new DefaultHttpContext();
         httpContext.Request.Path = "/api/products";
+        httpContext.SetEndpoint(new Microsoft.AspNetCore.Routing.RouteEndpoint(
+            _ => Task.CompletedTask,
+            Microsoft.AspNetCore.Routing.Patterns.RoutePatternFactory.Parse("/api/products"),
+            0,
+            EndpointMetadataCollection.Empty,
+            "Products"));
 
         var filterContext = Substitute.For<EndpointFilterInvocationContext>();
         filterContext.HttpContext.Returns(httpContext);

@@ -64,9 +64,15 @@ public sealed class KyrolusMartenRouteMapper<TResponse, TModel, TKey> : IRouteMa
     private static bool RequireAuthorzation(IKyrolusApiConfig<TResponse> config, EndpointNames endpoint)
     {
         var endpointConfig = config.EndpointConfig.FirstOrDefault(e => e.Name == endpoint);
-
         if (endpointConfig is not null)
-            return endpointConfig.Authorize;
+            return endpointConfig.Authorize ?? config.AuthorizeAllEndpoints;
+
+        if (endpoint == EndpointNames.Head)
+        {
+            var getByIdConfig = config.EndpointConfig.FirstOrDefault(e => e.Name == EndpointNames.GetById);
+            if (getByIdConfig is not null)
+                return getByIdConfig.Authorize ?? config.AuthorizeAllEndpoints;
+        }
 
         return config.AuthorizeAllEndpoints;
     }
@@ -74,9 +80,15 @@ public sealed class KyrolusMartenRouteMapper<TResponse, TModel, TKey> : IRouteMa
     private static string? GetPolicy(IKyrolusApiConfig<TResponse> config, EndpointNames endpoint)
     {
         var endpointConfig = config.EndpointConfig.FirstOrDefault(e => e.Name == endpoint);
-
         if (endpointConfig is not null)
-            return endpointConfig.AuthorizationPolicy;
+            return endpointConfig.AuthorizationPolicy ?? config.GeneralAuthorizationPolicy;
+
+        if (endpoint == EndpointNames.Head)
+        {
+            var getByIdConfig = config.EndpointConfig.FirstOrDefault(e => e.Name == EndpointNames.GetById);
+            if (getByIdConfig is not null)
+                return getByIdConfig.AuthorizationPolicy ?? config.GeneralAuthorizationPolicy;
+        }
 
         return config.GeneralAuthorizationPolicy;
     }

@@ -180,12 +180,12 @@ public sealed class KyrolusCorrelationMiddlewareTests
         await middleware.InvokeAsync(claimContext);
         capturedTenantId.ShouldBe("claim-tenant-200");
 
-        // 3. Valid Header is used when ambient and claim are absent
+        // 3. Unauthenticated X-Tenant-ID header is NOT trusted for ambient TenantId
         var headerContext = new DefaultHttpContext();
         headerContext.Request.Headers["X-Tenant-ID"] = "header-tenant-300";
 
         await middleware.InvokeAsync(headerContext);
-        capturedTenantId.ShouldBe("header-tenant-300");
+        capturedTenantId.ShouldBeNull();
 
         // 4. Malicious Header (SQL injection / path traversal) is rejected
         var maliciousHeaderContext = new DefaultHttpContext();

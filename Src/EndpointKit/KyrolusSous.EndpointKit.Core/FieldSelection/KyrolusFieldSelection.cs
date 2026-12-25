@@ -146,11 +146,20 @@ public static class KyrolusFieldSelectionParser
 
     private sealed class FieldParser
     {
+        private const int MaxInputLength = 4096;
+        private const int MaxDepth = 8;
+        private const int MaxFieldCount = 128;
+
         private readonly string _text;
         private int _pos;
+        private int _fieldCount;
 
         public FieldParser(string text)
         {
+            if (text.Length > MaxInputLength)
+            {
+                throw new FormatException($"Field selection exceeds maximum length of {MaxInputLength} characters.");
+            }
             _text = text;
             _pos = 0;
         }
@@ -158,12 +167,17 @@ public static class KyrolusFieldSelectionParser
         public KyrolusFieldSelection Parse()
         {
             var selection = new KyrolusFieldSelection();
-            ParseFields(selection);
+            ParseFields(selection, 0);
             return selection;
         }
 
-        private void ParseFields(KyrolusFieldSelection selection)
+        private void ParseFields(KyrolusFieldSelection selection, int depth)
         {
+            if (depth > MaxDepth)
+            {
+                throw new FormatException($"Field selection exceeds maximum nesting depth of {MaxDepth}.");
+            }
+
             while (_pos < _text.Length)
             {
                 SkipWhitespace();
@@ -171,6 +185,11 @@ public static class KyrolusFieldSelectionParser
 
                 var name = ReadIdentifier();
                 if (string.IsNullOrEmpty(name)) break;
+
+                if (++_fieldCount > MaxFieldCount)
+                {
+                    throw new FormatException($"Field selection exceeds maximum field count of {MaxFieldCount}.");
+                }
 
                 SkipWhitespace();
 
@@ -181,7 +200,7 @@ public static class KyrolusFieldSelectionParser
                 {
                     _pos++; // skip '['
                     nested = new KyrolusFieldSelection();
-                    ParseFields(nested);
+                    ParseFields(nested, depth + 1);
                     SkipWhitespace();
                     if (_pos < _text.Length && _text[_pos] == ']')
                     {
@@ -248,27 +267,44 @@ public static class KyrolusFieldSelectionParser
 /// </summary>
 public static class KyrolusFieldProjector
 {
+    private const int MaxProjectionDepth = 8;
+
     /// <summary>
     /// Projects an object to a dictionary containing only selected fields.
     /// </summary>
     public static object? Project(object? data, KyrolusFieldSelection selection)
+        => ProjectCore(data, selection, 0);
+
+    private static object? ProjectCore(object? data, KyrolusFieldSelection selection, int depth)
     {
         if (data is null) return null;
         if (selection.SelectAll) return data;
+        if (depth > MaxProjectionDepth)
+        {
+            throw new InvalidOperationException($"Field projection exceeded maximum depth of {MaxProjectionDepth}.");
+        }
 
         if (data is IEnumerable enumerable && data is not string && data is not IDictionary)
         {
-            return ProjectCollection(enumerable, selection);
+            return ProjectCollectionCore(enumerable, selection, depth);
         }
 
-        return ProjectSingle(data, selection);
+        return ProjectSingleCore(data, selection, depth);
     }
 
     /// <summary>
     /// Projects a single object.
     /// </summary>
     public static Dictionary<string, object?> ProjectSingle(object data, KyrolusFieldSelection selection)
+        => ProjectSingleCore(data, selection, 0);
+
+    private static Dictionary<string, object?> ProjectSingleCore(object data, KyrolusFieldSelection selection, int depth)
     {
+        if (depth > MaxProjectionDepth)
+        {
+            throw new InvalidOperationException($"Field projection exceeded maximum depth of {MaxProjectionDepth}.");
+        }
+
         var result = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
 
         if (data is IDictionary<string, object?> dict)
@@ -278,7 +314,7 @@ public static class KyrolusFieldProjector
                 if (!dict.TryGetValue(fieldName, out var value)) continue;
                 if (nestedSelection is not null && value is not null)
                 {
-                    value = Project(value, nestedSelection);
+                    value = ProjectCore(value, nestedSelection, depth + 1);
                 }
                 result[fieldName] = value;
             }
@@ -297,7 +333,7 @@ public static class KyrolusFieldProjector
             if (nestedSelection is not null && value is not null)
             {
                 // Project nested object(s)
-                value = Project(value, nestedSelection);
+                value = ProjectCore(value, nestedSelection, depth + 1);
             }
 
             result[property.Name] = value;
@@ -310,13 +346,16 @@ public static class KyrolusFieldProjector
     /// Projects a collection of objects.
     /// </summary>
     public static IReadOnlyList<Dictionary<string, object?>> ProjectCollection(IEnumerable data, KyrolusFieldSelection selection)
+        => ProjectCollectionCore(data, selection, 0);
+
+    private static IReadOnlyList<Dictionary<string, object?>> ProjectCollectionCore(IEnumerable data, KyrolusFieldSelection selection, int depth)
     {
         var results = new List<Dictionary<string, object?>>();
 
         foreach (var item in data)
         {
             if (item is null) continue;
-            results.Add(ProjectSingle(item, selection));
+            results.Add(ProjectSingleCore(item, selection, depth));
         }
 
         return results;
@@ -379,12 +418,14 @@ public class KyrolusProjectedPagedResult
 /// </summary>
 public static class KyrolusFieldValidator
 {
+    private const int MaxValidationDepth = 8;
+
     /// <summary>
     /// Validates that all selected fields exist on the type.
     /// </summary>
     public static bool Validate<T>(KyrolusFieldSelection selection, out IReadOnlyList<string> invalidFields)
     {
-        return Validate(typeof(T), selection, "", out invalidFields);
+        return ValidateCore(typeof(T), selection, "", 0, out invalidFields);
     }
 
     /// <summary>
@@ -392,12 +433,24 @@ public static class KyrolusFieldValidator
     /// </summary>
     public static bool Validate(Type type, KyrolusFieldSelection selection, string prefix, out IReadOnlyList<string> invalidFields)
     {
+        return ValidateCore(type, selection, prefix, 0, out invalidFields);
+    }
+
+    private static bool ValidateCore(Type type, KyrolusFieldSelection selection, string prefix, int depth, out IReadOnlyList<string> invalidFields)
+    {
         var invalid = new List<string>();
 
         if (selection.SelectAll)
         {
             invalidFields = invalid;
             return true;
+        }
+
+        if (depth > MaxValidationDepth)
+        {
+            invalid.Add(string.IsNullOrEmpty(prefix) ? "<max_depth>" : $"{prefix}.<max_depth>");
+            invalidFields = invalid;
+            return false;
         }
 
         foreach (var (fieldName, nestedSelection) in selection.Fields)
@@ -414,7 +467,7 @@ public static class KyrolusFieldValidator
             if (nestedSelection is not null && !nestedSelection.SelectAll)
             {
                 var nestedType = GetElementType(property.PropertyType);
-                Validate(nestedType, nestedSelection, fullPath, out var nestedInvalid);
+                ValidateCore(nestedType, nestedSelection, fullPath, depth + 1, out var nestedInvalid);
                 invalid.AddRange(nestedInvalid);
             }
         }

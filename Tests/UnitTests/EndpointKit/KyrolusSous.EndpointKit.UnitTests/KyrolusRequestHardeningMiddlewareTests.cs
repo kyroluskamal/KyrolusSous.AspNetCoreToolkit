@@ -474,11 +474,22 @@ public sealed class KyrolusRequestHardeningMiddlewareTests
         var body = await new StreamReader(rejectedContext.Response.Body).ReadToEndAsync();
         body.ShouldContain("https://httpstatuses.com/415");
 
-        // 3. Request without body passes through without checking ContentType
+        // 3. Request with Content-Type header is rejected even when ContentLength is 0
+        invoked = false;
+        var noBodyWithXmlContext = new DefaultHttpContext();
+        noBodyWithXmlContext.Response.Body = new MemoryStream();
+        noBodyWithXmlContext.Request.ContentLength = 0;
+        noBodyWithXmlContext.Request.ContentType = "application/xml";
+
+        await middleware.InvokeAsync(noBodyWithXmlContext);
+        invoked.ShouldBeFalse();
+        noBodyWithXmlContext.Response.StatusCode.ShouldBe(StatusCodes.Status415UnsupportedMediaType);
+
+        // 4. GET request without body or Content-Type passes through
         invoked = false;
         var noBodyContext = new DefaultHttpContext();
+        noBodyContext.Request.Method = HttpMethods.Get;
         noBodyContext.Request.ContentLength = 0;
-        noBodyContext.Request.ContentType = "application/xml";
 
         await middleware.InvokeAsync(noBodyContext);
         invoked.ShouldBeTrue();

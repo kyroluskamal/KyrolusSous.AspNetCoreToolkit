@@ -19,6 +19,10 @@ public sealed class KyrolusEndpointKitExtendedFeaturesTests
     public async Task TenantFilter_Should_Resolve_Tenant_From_Header()
     {
         var httpContext = new DefaultHttpContext();
+        httpContext.User = new System.Security.Claims.ClaimsPrincipal(
+            new System.Security.Claims.ClaimsIdentity(
+                [new System.Security.Claims.Claim("tenant_id", "tenant-abc-123")],
+                "TestAuth"));
         httpContext.Request.Headers["X-Tenant-ID"] = "tenant-abc-123";
 
         var filterContext = Substitute.For<EndpointFilterInvocationContext>();

@@ -45,7 +45,7 @@ public class ApiKyrolusApiConfig<TResponse> : IKyrolusApiConfig<TResponse>
     public bool UseEnrichedCustomResponse { get; set; } = true;
     public IEnumerable<IEndpointConfig> EndpointConfig { get; set; } = [];
     public IReadOnlyCollection<KyrolusOpenApiResponse>? DefaultResponses { get; set; } = [];
-    public bool AuthorizeAllEndpoints { get; set; } = false;
+    public bool AuthorizeAllEndpoints { get; set; } = true;
     public dynamic? GeneralAuthorizationPolicy { get; set; }
     public IKyrolusCommand<TResponse> PatchCommand { get; set; } = default!;
 }

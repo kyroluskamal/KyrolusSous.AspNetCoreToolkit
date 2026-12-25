@@ -13,7 +13,15 @@ public interface IKyrolusIdempotencyStore
 
 public sealed class KyrolusInMemoryIdempotencyStore : IKyrolusIdempotencyStore
 {
+    private const int DefaultMaxEntries = 10_000;
+    private readonly int maxEntries;
     private readonly ConcurrentDictionary<string, (KyrolusIdempotencyEntry Entry, DateTimeOffset ExpiresAt)> store = new();
+    private readonly object trimLock = new();
+
+    public KyrolusInMemoryIdempotencyStore(int maxEntries = DefaultMaxEntries)
+    {
+        this.maxEntries = maxEntries > 0 ? maxEntries : DefaultMaxEntries;
+    }
 
     public Task<KyrolusIdempotencyEntry?> GetAsync(string key, CancellationToken cancellationToken = default)
     {
@@ -33,7 +41,34 @@ public sealed class KyrolusInMemoryIdempotencyStore : IKyrolusIdempotencyStore
 
     public Task SetAsync(string key, KyrolusIdempotencyEntry entry, TimeSpan ttl, CancellationToken cancellationToken = default)
     {
-        var expiresAt = DateTimeOffset.UtcNow.Add(ttl);
+        var now = DateTimeOffset.UtcNow;
+        if (store.Count >= maxEntries)
+        {
+            lock (trimLock)
+            {
+                if (store.Count >= maxEntries)
+                {
+                    foreach (var (k, v) in store)
+                    {
+                        if (v.ExpiresAt <= now)
+                        {
+                            store.TryRemove(k, out _);
+                        }
+                    }
+
+                    if (store.Count >= maxEntries)
+                    {
+                        var toRemove = store.OrderBy(kv => kv.Value.ExpiresAt).Take(Math.Max(1, store.Count - maxEntries + 1)).Select(kv => kv.Key).ToList();
+                        foreach (var k in toRemove)
+                        {
+                            store.TryRemove(k, out _);
+                        }
+                    }
+                }
+            }
+        }
+
+        var expiresAt = now.Add(ttl);
         store[key] = (entry, expiresAt);
         return Task.CompletedTask;
     }
@@ -42,14 +77,16 @@ public sealed class KyrolusInMemoryIdempotencyStore : IKyrolusIdempotencyStore
 public sealed class KyrolusCacheIdempotencyStore : IKyrolusIdempotencyStore
 {
     private const string KeyPrefix = "idempotency";
+    private static readonly KyrolusInMemoryIdempotencyStore SharedFallback = new();
     private readonly IKyrolusCacheProvider cache;
     private readonly IKyrolusCacheKeyContext? cacheKeyContext;
-    private readonly KyrolusInMemoryIdempotencyStore fallback = new();
+    private readonly KyrolusInMemoryIdempotencyStore fallback;
 
-    public KyrolusCacheIdempotencyStore(IKyrolusCacheProvider cache, IKyrolusCacheKeyContext? cacheKeyContext = null)
+    public KyrolusCacheIdempotencyStore(IKyrolusCacheProvider cache, IKyrolusCacheKeyContext? cacheKeyContext = null, KyrolusInMemoryIdempotencyStore? fallback = null)
     {
         this.cache = cache ?? throw new ArgumentNullException(nameof(cache));
         this.cacheKeyContext = cacheKeyContext;
+        this.fallback = fallback ?? SharedFallback;
     }
 
     public Task<KyrolusIdempotencyEntry?> GetAsync(string key, CancellationToken cancellationToken = default)
@@ -82,15 +119,11 @@ public sealed class KyrolusCacheIdempotencyStore : IKyrolusIdempotencyStore
 
     private string BuildKey(string key)
     {
-        var scope = cacheKeyContext?.ScopeKey;
-        if (!string.IsNullOrWhiteSpace(scope))
+        var tenant = cacheKeyContext?.TenantId ?? string.Empty;
+        var scope = cacheKeyContext?.ScopeKey ?? string.Empty;
+        if (!string.IsNullOrWhiteSpace(scope) || !string.IsNullOrWhiteSpace(tenant))
         {
-            return $"{KeyPrefix}:scope={Uri.EscapeDataString(scope)}:{key}";
-        }
-
-        if (!string.IsNullOrWhiteSpace(cacheKeyContext?.TenantId))
-        {
-            return $"{KeyPrefix}:tenant={Uri.EscapeDataString(cacheKeyContext.TenantId)}:{key}";
+            return $"{KeyPrefix}:t={Uri.EscapeDataString(tenant)}:s={Uri.EscapeDataString(scope)}:{key}";
         }
 
         return $"{KeyPrefix}:{key}";

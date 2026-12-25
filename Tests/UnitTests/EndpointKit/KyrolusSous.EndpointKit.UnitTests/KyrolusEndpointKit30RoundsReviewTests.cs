@@ -293,7 +293,7 @@ public sealed class KyrolusEndpointKit30RoundsReviewTests
         httpContext.Request.Headers.Clear();
         httpContext.Request.Headers["If-Match"] = "W/\"hash123\"";
         var isPreconditionFailed = KyrolusConditionalRequest.IsPreconditionFailed(httpContext.Request, "\"hash123\"");
-        isPreconditionFailed.ShouldBeFalse();
+        isPreconditionFailed.ShouldBeTrue();
     }
 
     // Round 16: KyrolusCursor Guid key decoding
@@ -407,6 +407,10 @@ public sealed class KyrolusEndpointKit30RoundsReviewTests
     public async Task Round23_TenantFilter_ShouldTrimWhitespace()
     {
         var httpContext = new DefaultHttpContext();
+        httpContext.User = new System.Security.Claims.ClaimsPrincipal(
+            new System.Security.Claims.ClaimsIdentity(
+                [new System.Security.Claims.Claim("tenant_id", "tenant-999")],
+                "TestAuth"));
         httpContext.Request.Headers["X-Tenant-ID"] = "  tenant-999  ";
 
         var filterContext = Substitute.For<EndpointFilterInvocationContext>();

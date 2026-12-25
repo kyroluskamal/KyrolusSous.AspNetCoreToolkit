@@ -63,6 +63,13 @@ public static class KyrolusCsvExporter
     private static string EscapeCsv(string field)
     {
         if (string.IsNullOrEmpty(field)) return string.Empty;
+
+        // Neutralize spreadsheet formula injection (CWE-1236)
+        if (field[0] is '=' or '+' or '-' or '@' or '\t' or '\r')
+        {
+            field = "'" + field;
+        }
+
         var mustQuote = field.Contains(',') || field.Contains('"') || field.Contains('\n') || field.Contains('\r');
         if (!mustQuote) return field;
 

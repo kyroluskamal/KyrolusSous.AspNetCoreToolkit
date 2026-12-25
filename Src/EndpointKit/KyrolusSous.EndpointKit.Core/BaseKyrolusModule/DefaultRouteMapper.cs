@@ -54,10 +54,14 @@ public class DefaultRouteMapper<TResponse, TModel, TKey> : IRouteMapper<TRespons
                 .ApplyEndpointPolicies(config, EndpointNames.GetById);
         }
 
-        if (ShouldMap(EndpointNames.Add) || ShouldMap(EndpointNames.AddRange))
+        var canMapAdd = ShouldMap(EndpointNames.Add);
+        var canMapAddRange = ShouldMap(EndpointNames.AddRange);
+        if (canMapAdd || canMapAddRange)
         {
-            group.MapPost($"{resource}",
-                async ([FromServices] ICommandQueryHandler<TResponse, TModel, TKey> handler,
+            var postEndpoint = canMapAdd ? EndpointNames.Add : EndpointNames.AddRange;
+            var postRoute = group.MapPost($"{resource}",
+                async (HttpContext httpContext,
+                    [FromServices] ICommandQueryHandler<TResponse, TModel, TKey> handler,
                     [FromServices] IOptions<Microsoft.AspNetCore.Http.Json.JsonOptions> jsonOptions,
                     [FromBody] JsonElement body,
                     [FromQuery] bool? cacheable) =>
@@ -65,18 +69,51 @@ public class DefaultRouteMapper<TResponse, TModel, TKey> : IRouteMapper<TRespons
                     var options = jsonOptions.Value.SerializerOptions;
                     if (body.ValueKind == JsonValueKind.Array)
                     {
+                        if (!canMapAddRange)
+                        {
+                            return Results.StatusCode(StatusCodes.Status405MethodNotAllowed);
+                        }
+
+                        var rangeAuth = Authorize(config, EndpointNames.AddRange);
+                        if (rangeAuth.requireAuthorization)
+                        {
+                            if (httpContext.User?.Identity?.IsAuthenticated != true)
+                            {
+                                return Results.Unauthorized();
+                            }
+
+                            if (!string.IsNullOrWhiteSpace(rangeAuth.policy))
+                            {
+                                var authService = httpContext.RequestServices.GetService<Microsoft.AspNetCore.Authorization.IAuthorizationService>();
+                                if (authService is not null)
+                                {
+                                    var authResult = await authService.AuthorizeAsync(httpContext.User, resource: null, policyName: rangeAuth.policy);
+                                    if (!authResult.Succeeded)
+                                    {
+                                        return Results.Forbid();
+                                    }
+                                }
+                            }
+                        }
+
                         var models = body.Deserialize<IEnumerable<TModel>>(options);
                         if (models is null) return Results.BadRequest("Invalid payload.");
                         return await handler.HandleCreateRangeAsync(models, cacheable);
                     }
 
+                    if (!canMapAdd)
+                    {
+                        return Results.StatusCode(StatusCodes.Status405MethodNotAllowed);
+                    }
+
                     var model = body.Deserialize<TModel>(options);
                     if (model is null) return Results.BadRequest("Invalid payload.");
                     return await handler.HandleCreateAsync(model, cacheable);
-                })
-                .Authorize(Authorize(config, EndpointNames.Add))
-                .ApplyOpenApi(config, EndpointNames.Add)
-                .ApplyEndpointPolicies(config, EndpointNames.Add);
+                });
+            postRoute
+                .Authorize(Authorize(config, postEndpoint))
+                .ApplyOpenApi(config, postEndpoint)
+                .ApplyEndpointPolicies(config, postEndpoint);
         }
 
         if (ShouldMap(EndpointNames.Update))
@@ -207,7 +244,7 @@ public class DefaultRouteMapper<TResponse, TModel, TKey> : IRouteMapper<TRespons
         var endpointConfig = config.EndpointConfig.FirstOrDefault(e => e.Name == endpoint);
 
         if (endpointConfig is not null)
-            return endpointConfig.Authorize;
+            return endpointConfig.Authorize ?? config.AuthorizeAllEndpoints;
 
         else return config.AuthorizeAllEndpoints;
     }
@@ -219,7 +256,7 @@ public class DefaultRouteMapper<TResponse, TModel, TKey> : IRouteMapper<TRespons
         var endpointConfig = config.EndpointConfig.FirstOrDefault(e => e.Name == endpoint);
 
         if (endpointConfig is not null)
-            return endpointConfig.AuthorizationPolicy;
+            return endpointConfig.AuthorizationPolicy ?? config.GeneralAuthorizationPolicy;
 
         else return config.GeneralAuthorizationPolicy;
     }
