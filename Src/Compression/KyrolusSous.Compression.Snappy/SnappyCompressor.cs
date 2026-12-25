@@ -42,6 +42,14 @@ public sealed class SnappyCompressor(int maxDecompressedBytes = KyrolusCompressi
             return [];
         }
 
+        // Snappy raw format cannot encode more than 64 output bytes per copy operation byte;
+        // reject implausible varint headers before allocating on the LOH.
+        var minPossiblePayloadLength = Math.Max(2, uncompressedLength / 64);
+        if (compressedData.Length < minPossiblePayloadLength)
+        {
+            throw new InvalidDataException("Snappy decompression failed: payload is too small for declared length.");
+        }
+
         var output = new byte[uncompressedLength];
         var decoded = Snappy.Decompress(compressedData, output);
         return decoded == output.Length ? output : output.AsSpan(0, decoded).ToArray();
@@ -87,6 +95,8 @@ public sealed class SnappyCompressor(int maxDecompressedBytes = KyrolusCompressi
         bool leaveOpen = false)
     {
         ArgumentNullException.ThrowIfNull(inputStream);
-        return new SnappyStream(inputStream, CompressionMode.Decompress, leaveOpen: leaveOpen);
+        return KyrolusCompressionLimits.WrapBoundedReadStream(
+            new SnappyStream(inputStream, CompressionMode.Decompress, leaveOpen: leaveOpen),
+            _maxDecompressedBytes);
     }
 }

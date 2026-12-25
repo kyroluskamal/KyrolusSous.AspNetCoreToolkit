@@ -90,6 +90,8 @@ public sealed class DeflateCompressor(int maxDecompressedBytes = KyrolusCompress
         bool leaveOpen = false)
     {
         ArgumentNullException.ThrowIfNull(inputStream);
-        return new DeflateStream(inputStream, CompressionMode.Decompress, leaveOpen);
+        return KyrolusCompressionLimits.WrapBoundedReadStream(
+            new DeflateStream(inputStream, CompressionMode.Decompress, leaveOpen),
+            _maxDecompressedBytes);
     }
 }

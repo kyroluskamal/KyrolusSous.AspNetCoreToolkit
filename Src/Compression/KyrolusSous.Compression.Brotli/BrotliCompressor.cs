@@ -79,6 +79,8 @@ public sealed class BrotliCompressor(int maxDecompressedBytes = KyrolusCompressi
         bool leaveOpen = false)
     {
         ArgumentNullException.ThrowIfNull(inputStream);
-        return new BrotliStream(inputStream, CompressionMode.Decompress, leaveOpen);
+        return KyrolusCompressionLimits.WrapBoundedReadStream(
+            new BrotliStream(inputStream, CompressionMode.Decompress, leaveOpen),
+            _maxDecompressedBytes);
     }
 }

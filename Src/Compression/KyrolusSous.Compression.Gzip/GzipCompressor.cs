@@ -90,6 +90,8 @@ public sealed class GzipCompressor(int maxDecompressedBytes = KyrolusCompression
         bool leaveOpen = false)
     {
         ArgumentNullException.ThrowIfNull(inputStream);
-        return new GZipStream(inputStream, CompressionMode.Decompress, leaveOpen);
+        return KyrolusCompressionLimits.WrapBoundedReadStream(
+            new GZipStream(inputStream, CompressionMode.Decompress, leaveOpen),
+            _maxDecompressedBytes);
     }
 }

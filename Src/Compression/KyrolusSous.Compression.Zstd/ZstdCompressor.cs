@@ -145,21 +145,26 @@ public sealed class ZstdCompressor : IKyrolusCompressor
                 return [];
             }
 
-            var rented = ArrayPool<byte>.Shared.Rent((int)maxLength);
-            try
+            if (maxLength <= 1024 * 1024)
             {
-                var decompressed = _dictionary is not null
-                    ? ZstandardDecoder.TryDecompress(compressedData, rented, out var bytesWritten, _dictionary)
-                    : ZstandardDecoder.TryDecompress(compressedData, rented, out bytesWritten);
-
-                if (decompressed)
+                var rented = ArrayPool<byte>.Shared.Rent((int)maxLength);
+                try
                 {
+                    var decompressed = _dictionary is not null
+                        ? ZstandardDecoder.TryDecompress(compressedData, rented, out var bytesWritten, _dictionary)
+                        : ZstandardDecoder.TryDecompress(compressedData, rented, out bytesWritten);
+
+                    if (!decompressed)
+                    {
+                        throw new InvalidDataException("Zstd decompression failed for frame with embedded content size.");
+                    }
+
                     return rented.AsSpan(0, bytesWritten).ToArray();
                 }
-            }
-            finally
-            {
-                ArrayPool<byte>.Shared.Return(rented, clearArray: true);
+                finally
+                {
+                    ArrayPool<byte>.Shared.Return(rented, clearArray: true);
+                }
             }
         }
 
@@ -218,7 +223,9 @@ public sealed class ZstdCompressor : IKyrolusCompressor
         bool leaveOpen = false)
     {
         ArgumentNullException.ThrowIfNull(inputStream);
-        return CreateDecompressionStreamCore(inputStream, leaveOpen);
+        return KyrolusCompressionLimits.WrapBoundedReadStream(
+            CreateDecompressionStreamCore(inputStream, leaveOpen),
+            _maxDecompressedBytes);
     }
 
     private ZstandardStream CreateDecompressionStreamCore(Stream inputStream, bool leaveOpen) =>

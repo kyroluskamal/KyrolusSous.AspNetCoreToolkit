@@ -65,6 +65,15 @@ public sealed class Lz4Compressor(int maxDecompressedBytes = KyrolusCompressionL
             return [];
         }
 
+        // LZ4 block format cannot encode more than ~255 output bytes per encoded byte;
+        // reject truncated/implausible headers before allocating on the LOH.
+        var payloadLength = compressedData.Length - 4;
+        var minPossiblePayloadLength = (originalLength + 254) / 255;
+        if (payloadLength < minPossiblePayloadLength)
+        {
+            throw new InvalidOperationException("LZ4 decompression failed: payload is too small for declared length.");
+        }
+
         var output = new byte[originalLength];
 
         var decodedBytes = LZ4Codec.Decode(
@@ -121,7 +130,9 @@ public sealed class Lz4Compressor(int maxDecompressedBytes = KyrolusCompressionL
         bool leaveOpen = false)
     {
         ArgumentNullException.ThrowIfNull(inputStream);
-        return LZ4Stream.Decode(inputStream, leaveOpen: leaveOpen);
+        return KyrolusCompressionLimits.WrapBoundedReadStream(
+            LZ4Stream.Decode(inputStream, leaveOpen: leaveOpen),
+            _maxDecompressedBytes);
     }
 
     private static LZ4Level MapLevel(CompressionLevel level) => level switch
