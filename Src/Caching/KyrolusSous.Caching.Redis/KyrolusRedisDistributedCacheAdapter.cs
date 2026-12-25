@@ -13,7 +13,7 @@ namespace KyrolusSous.Caching.Redis;
 /// </remarks>
 public sealed class KyrolusRedisDistributedCacheAdapter : IBufferDistributedCache
 {
-    private const string SlidingSuffix = ":sliding";
+    private const string SlidingMetaPrefix = "__kyrolus_meta:sliding:";
     private readonly IConnectionMultiplexer multiplexer;
     private readonly IDatabase database;
     private readonly IKyrolusCacheKeyFactory keyFactory;
@@ -33,17 +33,37 @@ public sealed class KyrolusRedisDistributedCacheAdapter : IBufferDistributedCach
         this.multiplexer = multiplexer ?? throw new ArgumentNullException(nameof(multiplexer));
         this.database = multiplexer.GetDatabase();
         this.options = options ?? new KyrolusRedisCacheOptions();
+        if (this.options.EnableEncryption)
+        {
+            throw new InvalidOperationException(
+                "KyrolusRedisDistributedCacheAdapter does not support EnableEncryption. Disable encryption on this adapter or use IKyrolusCacheProvider.");
+        }
+
+        if (this.options.RequireRegion && string.IsNullOrWhiteSpace(this.options.DefaultRegion))
+        {
+            throw new InvalidOperationException("DefaultRegion is required when RequireRegion is enabled for KyrolusRedisDistributedCacheAdapter.");
+        }
+
+        if (this.options.RequireTenantId && string.IsNullOrWhiteSpace(this.options.DefaultTenantId))
+        {
+            throw new InvalidOperationException("DefaultTenantId is required when RequireTenantId is enabled for KyrolusRedisDistributedCacheAdapter.");
+        }
+
         this.keyFactory = keyFactory ?? new KyrolusCacheKeyFactory(this.options.KeyPrefix);
     }
+
+    private RedisKey ResolveKey(string key) => keyFactory.BuildKey(key, options.DefaultRegion, options.DefaultTenantId);
+    private RedisKey ResolveSlidingKey(string key) => keyFactory.BuildKey($"{SlidingMetaPrefix}{key}", options.DefaultRegion, options.DefaultTenantId);
 
     /// <inheritdoc />
     public byte[]? Get(string key)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(key);
-        var resolvedKey = keyFactory.BuildKey(key);
+        var resolvedKey = ResolveKey(key);
+        var slidingKey = ResolveSlidingKey(key);
         var value = database.StringGet(resolvedKey, options.ReadCommandFlags);
         if (value.IsNull) return null;
-        RefreshSliding(resolvedKey);
+        RefreshSliding(resolvedKey, slidingKey);
         return (byte[]?)value;
     }
 
@@ -52,10 +72,11 @@ public sealed class KyrolusRedisDistributedCacheAdapter : IBufferDistributedCach
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(key);
         token.ThrowIfCancellationRequested();
-        var resolvedKey = keyFactory.BuildKey(key);
+        var resolvedKey = ResolveKey(key);
+        var slidingKey = ResolveSlidingKey(key);
         var value = await database.StringGetAsync(resolvedKey, options.ReadCommandFlags).ConfigureAwait(false);
         if (value.IsNull) return null;
-        await RefreshSlidingAsync(resolvedKey, token).ConfigureAwait(false);
+        await RefreshSlidingAsync(resolvedKey, slidingKey, token).ConfigureAwait(false);
         return (byte[]?)value;
     }
 
@@ -66,15 +87,20 @@ public sealed class KyrolusRedisDistributedCacheAdapter : IBufferDistributedCach
         ArgumentNullException.ThrowIfNull(value);
         ArgumentNullException.ThrowIfNull(entryOptions);
 
-        var resolvedKey = keyFactory.BuildKey(key);
-        var ttl = GetExpiration(entryOptions);
+        var resolvedKey = ResolveKey(key);
+        var slidingKey = ResolveSlidingKey(key);
+        var (ttl, absoluteDeadline) = GetExpirationInfo(entryOptions);
 
         database.StringSet(resolvedKey, value, ttl, flags: options.WriteCommandFlags);
 
         if (entryOptions.SlidingExpiration is { } sliding)
         {
-            var slidingKey = keyFactory.BuildKey($"{key}{SlidingSuffix}");
-            database.StringSet(slidingKey, sliding.Ticks, ttl, flags: options.WriteCommandFlags);
+            var meta = SerializeSlidingMeta(sliding, absoluteDeadline);
+            database.StringSet(slidingKey, meta, ttl, flags: options.WriteCommandFlags);
+        }
+        else
+        {
+            database.KeyDelete(slidingKey, options.WriteCommandFlags);
         }
     }
 
@@ -86,15 +112,20 @@ public sealed class KyrolusRedisDistributedCacheAdapter : IBufferDistributedCach
         ArgumentNullException.ThrowIfNull(entryOptions);
         token.ThrowIfCancellationRequested();
 
-        var resolvedKey = keyFactory.BuildKey(key);
-        var ttl = GetExpiration(entryOptions);
+        var resolvedKey = ResolveKey(key);
+        var slidingKey = ResolveSlidingKey(key);
+        var (ttl, absoluteDeadline) = GetExpirationInfo(entryOptions);
 
         await database.StringSetAsync(resolvedKey, value, ttl, flags: options.WriteCommandFlags).ConfigureAwait(false);
 
         if (entryOptions.SlidingExpiration is { } sliding)
         {
-            var slidingKey = keyFactory.BuildKey($"{key}{SlidingSuffix}");
-            await database.StringSetAsync(slidingKey, sliding.Ticks, ttl, flags: options.WriteCommandFlags).ConfigureAwait(false);
+            var meta = SerializeSlidingMeta(sliding, absoluteDeadline);
+            await database.StringSetAsync(slidingKey, meta, ttl, flags: options.WriteCommandFlags).ConfigureAwait(false);
+        }
+        else
+        {
+            await database.KeyDeleteAsync(slidingKey, options.WriteCommandFlags).ConfigureAwait(false);
         }
     }
 
@@ -102,8 +133,7 @@ public sealed class KyrolusRedisDistributedCacheAdapter : IBufferDistributedCach
     public void Refresh(string key)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(key);
-        var resolvedKey = keyFactory.BuildKey(key);
-        RefreshSliding(resolvedKey);
+        RefreshSliding(ResolveKey(key), ResolveSlidingKey(key));
     }
 
     /// <inheritdoc />
@@ -111,17 +141,14 @@ public sealed class KyrolusRedisDistributedCacheAdapter : IBufferDistributedCach
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(key);
         token.ThrowIfCancellationRequested();
-        var resolvedKey = keyFactory.BuildKey(key);
-        await RefreshSlidingAsync(resolvedKey, token).ConfigureAwait(false);
+        await RefreshSlidingAsync(ResolveKey(key), ResolveSlidingKey(key), token).ConfigureAwait(false);
     }
 
     /// <inheritdoc />
     public void Remove(string key)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(key);
-        var resolvedKey = keyFactory.BuildKey(key);
-        var slidingKey = keyFactory.BuildKey($"{key}{SlidingSuffix}");
-        database.KeyDelete([resolvedKey, slidingKey], options.WriteCommandFlags);
+        database.KeyDelete([ResolveKey(key), ResolveSlidingKey(key)], options.WriteCommandFlags);
     }
 
     /// <inheritdoc />
@@ -129,9 +156,7 @@ public sealed class KyrolusRedisDistributedCacheAdapter : IBufferDistributedCach
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(key);
         token.ThrowIfCancellationRequested();
-        var resolvedKey = keyFactory.BuildKey(key);
-        var slidingKey = keyFactory.BuildKey($"{key}{SlidingSuffix}");
-        await database.KeyDeleteAsync([resolvedKey, slidingKey], options.WriteCommandFlags).ConfigureAwait(false);
+        await database.KeyDeleteAsync([ResolveKey(key), ResolveSlidingKey(key)], options.WriteCommandFlags).ConfigureAwait(false);
     }
 
     /// <inheritdoc />
@@ -140,12 +165,13 @@ public sealed class KyrolusRedisDistributedCacheAdapter : IBufferDistributedCach
         ArgumentException.ThrowIfNullOrWhiteSpace(key);
         ArgumentNullException.ThrowIfNull(destination);
 
-        var resolvedKey = keyFactory.BuildKey(key);
+        var resolvedKey = ResolveKey(key);
+        var slidingKey = ResolveSlidingKey(key);
         var value = database.StringGet(resolvedKey, options.ReadCommandFlags);
         if (value.IsNull) return false;
 
         WriteRedisValue(value, destination);
-        RefreshSliding(resolvedKey);
+        RefreshSliding(resolvedKey, slidingKey);
         return true;
     }
 
@@ -156,12 +182,13 @@ public sealed class KyrolusRedisDistributedCacheAdapter : IBufferDistributedCach
         ArgumentNullException.ThrowIfNull(destination);
         token.ThrowIfCancellationRequested();
 
-        var resolvedKey = keyFactory.BuildKey(key);
+        var resolvedKey = ResolveKey(key);
+        var slidingKey = ResolveSlidingKey(key);
         var value = await database.StringGetAsync(resolvedKey, options.ReadCommandFlags).ConfigureAwait(false);
         if (value.IsNull) return false;
 
         WriteRedisValue(value, destination);
-        await RefreshSlidingAsync(resolvedKey, token).ConfigureAwait(false);
+        await RefreshSlidingAsync(resolvedKey, slidingKey, token).ConfigureAwait(false);
         return true;
     }
 
@@ -171,8 +198,9 @@ public sealed class KyrolusRedisDistributedCacheAdapter : IBufferDistributedCach
         ArgumentException.ThrowIfNullOrWhiteSpace(key);
         ArgumentNullException.ThrowIfNull(entryOptions);
 
-        var resolvedKey = keyFactory.BuildKey(key);
-        var ttl = GetExpiration(entryOptions);
+        var resolvedKey = ResolveKey(key);
+        var slidingKey = ResolveSlidingKey(key);
+        var (ttl, absoluteDeadline) = GetExpirationInfo(entryOptions);
 
         if (value.IsSingleSegment)
         {
@@ -189,14 +217,17 @@ public sealed class KyrolusRedisDistributedCacheAdapter : IBufferDistributedCach
             }
             finally
             {
-                ArrayPool<byte>.Shared.Return(rented);
+                ArrayPool<byte>.Shared.Return(rented, clearArray: true);
             }
         }
 
         if (entryOptions.SlidingExpiration is { } sliding)
         {
-            var slidingKey = keyFactory.BuildKey($"{key}{SlidingSuffix}");
-            database.StringSet(slidingKey, sliding.Ticks, ttl, flags: options.WriteCommandFlags);
+            database.StringSet(slidingKey, SerializeSlidingMeta(sliding, absoluteDeadline), ttl, flags: options.WriteCommandFlags);
+        }
+        else
+        {
+            database.KeyDelete(slidingKey, options.WriteCommandFlags);
         }
     }
 
@@ -207,8 +238,9 @@ public sealed class KyrolusRedisDistributedCacheAdapter : IBufferDistributedCach
         ArgumentNullException.ThrowIfNull(entryOptions);
         token.ThrowIfCancellationRequested();
 
-        var resolvedKey = keyFactory.BuildKey(key);
-        var ttl = GetExpiration(entryOptions);
+        var resolvedKey = ResolveKey(key);
+        var slidingKey = ResolveSlidingKey(key);
+        var (ttl, absoluteDeadline) = GetExpirationInfo(entryOptions);
 
         if (value.IsSingleSegment)
         {
@@ -225,14 +257,17 @@ public sealed class KyrolusRedisDistributedCacheAdapter : IBufferDistributedCach
             }
             finally
             {
-                ArrayPool<byte>.Shared.Return(rented);
+                ArrayPool<byte>.Shared.Return(rented, clearArray: true);
             }
         }
 
         if (entryOptions.SlidingExpiration is { } sliding)
         {
-            var slidingKey = keyFactory.BuildKey($"{key}{SlidingSuffix}");
-            await database.StringSetAsync(slidingKey, sliding.Ticks, ttl, flags: options.WriteCommandFlags).ConfigureAwait(false);
+            await database.StringSetAsync(slidingKey, SerializeSlidingMeta(sliding, absoluteDeadline), ttl, flags: options.WriteCommandFlags).ConfigureAwait(false);
+        }
+        else
+        {
+            await database.KeyDeleteAsync(slidingKey, options.WriteCommandFlags).ConfigureAwait(false);
         }
     }
 
@@ -246,44 +281,100 @@ public sealed class KyrolusRedisDistributedCacheAdapter : IBufferDistributedCach
         destination.Advance(memory.Length);
     }
 
-    private TimeSpan GetExpiration(DistributedCacheEntryOptions entryOptions)
+    private (TimeSpan Ttl, DateTimeOffset? AbsoluteDeadline) GetExpirationInfo(DistributedCacheEntryOptions entryOptions)
     {
-        if (entryOptions.AbsoluteExpirationRelativeToNow.HasValue)
-            return entryOptions.AbsoluteExpirationRelativeToNow.Value;
+        var now = DateTimeOffset.UtcNow;
+        DateTimeOffset? absDeadline = entryOptions.AbsoluteExpirationRelativeToNow.HasValue
+            ? now.Add(entryOptions.AbsoluteExpirationRelativeToNow.Value)
+            : entryOptions.AbsoluteExpiration;
 
-        if (entryOptions.AbsoluteExpiration.HasValue)
-            return entryOptions.AbsoluteExpiration.Value - DateTimeOffset.UtcNow;
+        if (absDeadline.HasValue)
+        {
+            var remaining = absDeadline.Value - now;
+            if (remaining <= TimeSpan.Zero) remaining = TimeSpan.FromMilliseconds(1);
+            if (entryOptions.SlidingExpiration is { } s && s > TimeSpan.Zero && s < remaining)
+            {
+                return (s, absDeadline);
+            }
+
+            return (remaining, absDeadline);
+        }
 
         if (entryOptions.SlidingExpiration.HasValue)
-            return entryOptions.SlidingExpiration.Value;
-
-        return options.DefaultTtl ?? KyrolusCacheDefaults.DefaultTtl;
-    }
-
-    private void RefreshSliding(RedisKey resolvedKey)
-    {
-        var slidingKey = (RedisKey)$"{resolvedKey}{SlidingSuffix}";
-        var slidingVal = database.StringGet(slidingKey, options.ReadCommandFlags);
-        if (slidingVal.IsNullOrEmpty) return;
-        if (long.TryParse(slidingVal.ToString(), out var ticks))
         {
-            var sliding = TimeSpan.FromTicks(ticks);
-            database.KeyExpire(resolvedKey, sliding, options.WriteCommandFlags);
-            database.KeyExpire(slidingKey, sliding, options.WriteCommandFlags);
+            return (entryOptions.SlidingExpiration.Value, null);
         }
+
+        return (options.DefaultTtl ?? KyrolusCacheDefaults.DefaultTtl, null);
     }
 
-    private async Task RefreshSlidingAsync(RedisKey resolvedKey, CancellationToken token)
+    private static string SerializeSlidingMeta(TimeSpan sliding, DateTimeOffset? absoluteDeadline)
+    {
+        var absTicks = absoluteDeadline?.UtcTicks ?? 0L;
+        return $"{sliding.Ticks}|{absTicks}";
+    }
+
+    private static TimeSpan? ComputeRefreshedTtl(RedisValue slidingVal)
+    {
+        if (slidingVal.IsNullOrEmpty) return null;
+        var text = slidingVal.ToString();
+        var sep = text.IndexOf('|');
+        if (sep < 0)
+        {
+            return long.TryParse(text, out var rawTicks) && rawTicks > 0 ? TimeSpan.FromTicks(rawTicks) : null;
+        }
+
+        if (!long.TryParse(text[..sep], out var slidingTicks) || slidingTicks <= 0)
+        {
+            return null;
+        }
+
+        var nextTtl = TimeSpan.FromTicks(slidingTicks);
+        if (long.TryParse(text[(sep + 1)..], out var absTicks) && absTicks > 0)
+        {
+            var remaining = new DateTimeOffset(absTicks, TimeSpan.Zero) - DateTimeOffset.UtcNow;
+            if (remaining <= TimeSpan.Zero)
+            {
+                return TimeSpan.Zero;
+            }
+
+            if (remaining < nextTtl)
+            {
+                nextTtl = remaining;
+            }
+        }
+
+        return nextTtl;
+    }
+
+    private void RefreshSliding(RedisKey resolvedKey, RedisKey slidingKey)
+    {
+        var slidingVal = database.StringGet(slidingKey, options.ReadCommandFlags);
+        var nextTtl = ComputeRefreshedTtl(slidingVal);
+        if (!nextTtl.HasValue) return;
+        if (nextTtl.Value <= TimeSpan.Zero)
+        {
+            database.KeyDelete([resolvedKey, slidingKey], options.WriteCommandFlags);
+            return;
+        }
+
+        database.KeyExpire(resolvedKey, nextTtl.Value, options.WriteCommandFlags);
+        database.KeyExpire(slidingKey, nextTtl.Value, options.WriteCommandFlags);
+    }
+
+    private async Task RefreshSlidingAsync(RedisKey resolvedKey, RedisKey slidingKey, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        var slidingKey = (RedisKey)$"{resolvedKey}{SlidingSuffix}";
         var slidingVal = await database.StringGetAsync(slidingKey, options.ReadCommandFlags).ConfigureAwait(false);
-        if (slidingVal.IsNullOrEmpty) return;
-        if (long.TryParse(slidingVal.ToString(), out var ticks))
+        var nextTtl = ComputeRefreshedTtl(slidingVal);
+        if (!nextTtl.HasValue) return;
+        if (nextTtl.Value <= TimeSpan.Zero)
         {
-            var sliding = TimeSpan.FromTicks(ticks);
-            await database.KeyExpireAsync(resolvedKey, sliding, options.WriteCommandFlags).ConfigureAwait(false);
-            await database.KeyExpireAsync(slidingKey, sliding, options.WriteCommandFlags).ConfigureAwait(false);
+            await database.KeyDeleteAsync([resolvedKey, slidingKey], options.WriteCommandFlags).ConfigureAwait(false);
+            return;
         }
+
+        await database.KeyExpireAsync(resolvedKey, nextTtl.Value, options.WriteCommandFlags).ConfigureAwait(false);
+        await database.KeyExpireAsync(slidingKey, nextTtl.Value, options.WriteCommandFlags).ConfigureAwait(false);
     }
 }

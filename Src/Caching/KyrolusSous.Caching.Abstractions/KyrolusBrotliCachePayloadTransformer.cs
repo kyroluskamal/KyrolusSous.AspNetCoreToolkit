@@ -17,9 +17,11 @@ namespace KyrolusSous.Caching.Abstractions;
 /// </remarks>
 /// <param name="minSizeBytes">Minimum payload byte length required to trigger compression. Defaults to 1024 bytes (1 KB).</param>
 /// <param name="level">The compression quality/speed tradeoff level. Defaults to <see cref="CompressionLevel.Fastest"/>.</param>
+/// <param name="maxDecompressedBytes">Maximum allowed decompressed output size in bytes to prevent decompression bombs. Defaults to 32 MB.</param>
 public sealed class KyrolusBrotliCachePayloadTransformer(
     int minSizeBytes = 1024,
-    CompressionLevel level = CompressionLevel.Fastest) : IKyrolusCachePayloadTransformer
+    CompressionLevel level = CompressionLevel.Fastest,
+    int maxDecompressedBytes = 32 * 1024 * 1024) : IKyrolusCachePayloadTransformer
 {
     private const byte RawFlag = 0;
     private const byte CompressedFlag = 1;
@@ -27,6 +29,9 @@ public sealed class KyrolusBrotliCachePayloadTransformer(
 
     private readonly int minSizeBytes = Math.Max(0, minSizeBytes);
     private readonly CompressionLevel level = level;
+    private readonly int maxDecompressedBytes = maxDecompressedBytes > 0
+        ? maxDecompressedBytes
+        : throw new ArgumentOutOfRangeException(nameof(maxDecompressedBytes));
 
     /// <summary>
     /// Compresses the serialized byte payload using Brotli if size meets or exceeds <c>minSizeBytes</c>.
@@ -85,7 +90,20 @@ public sealed class KyrolusBrotliCachePayloadTransformer(
         using var memoryStream = new MemoryStream(compressed);
         using var brotliStream = new BrotliStream(memoryStream, CompressionMode.Decompress);
         using var outputStream = new MemoryStream();
-        brotliStream.CopyTo(outputStream);
+        var buffer = new byte[81920];
+        long total = 0;
+        int read;
+        while ((read = brotliStream.Read(buffer, 0, buffer.Length)) > 0)
+        {
+            total += read;
+            if (total > maxDecompressedBytes)
+            {
+                throw new InvalidDataException($"Decompressed Brotli cache payload exceeds maximum allowed size of {maxDecompressedBytes} bytes.");
+            }
+
+            outputStream.Write(buffer, 0, read);
+        }
+
         return outputStream.ToArray();
     }
 

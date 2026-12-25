@@ -38,13 +38,31 @@ public sealed class KyrolusRedisPubSub : IKyrolusRedisPubSub
         this.keyFactory = keyFactory ?? new KyrolusCacheKeyFactory(this.options.KeyPrefix);
     }
 
+    private (string? Region, string? TenantId) ResolveNamespace()
+    {
+        var region = options.DefaultRegion;
+        var tenantId = options.DefaultTenantId;
+        if (options.RequireRegion && string.IsNullOrWhiteSpace(region))
+        {
+            throw new InvalidOperationException("Region is required for Redis Pub/Sub operations.");
+        }
+
+        if (options.RequireTenantId && string.IsNullOrWhiteSpace(tenantId))
+        {
+            throw new InvalidOperationException("TenantId is required for Redis Pub/Sub operations.");
+        }
+
+        return (region, tenantId);
+    }
+
     /// <inheritdoc />
     public async Task PublishAsync<T>(string channel, T message, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(channel);
         cancellationToken.ThrowIfCancellationRequested();
 
-        var resolvedChannel = keyFactory.BuildKey(channel).ToString();
+        var (region, tenantId) = ResolveNamespace();
+        var resolvedChannel = keyFactory.BuildKey(channel, region, tenantId).ToString();
         var payload = serializer.Serialize(message);
 
         await subscriber.PublishAsync(
@@ -60,7 +78,8 @@ public sealed class KyrolusRedisPubSub : IKyrolusRedisPubSub
         ArgumentNullException.ThrowIfNull(handler);
         cancellationToken.ThrowIfCancellationRequested();
 
-        var resolvedChannel = keyFactory.BuildKey(channel).ToString();
+        var (region, tenantId) = ResolveNamespace();
+        var resolvedChannel = keyFactory.BuildKey(channel, region, tenantId).ToString();
         var redisChannel = RedisChannel.Literal(resolvedChannel);
 
         await subscriber.SubscribeAsync(redisChannel, async (_, value) =>

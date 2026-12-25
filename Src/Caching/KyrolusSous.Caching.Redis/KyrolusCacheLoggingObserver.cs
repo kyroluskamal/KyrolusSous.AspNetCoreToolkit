@@ -87,12 +87,33 @@ public sealed class KyrolusCacheLoggingObserver : IKyrolusCacheObserver
             "Cache {Observation} {Operation} key={Key} region={Region} tenant={TenantId} type={ValueType} durationMs={DurationMs}",
             context.Observation,
             context.Operation,
-            context.Key,
-            context.Region,
-            context.TenantId,
+            Sanitize(context.Key),
+            Sanitize(context.Region),
+            Sanitize(context.TenantId),
             context.ValueType?.Name ?? "-",
             durationMs);
         return Task.CompletedTask;
+    }
+
+    private static string? Sanitize(string? value)
+    {
+        if (string.IsNullOrEmpty(value))
+        {
+            return value;
+        }
+
+        var buffer = value.ToCharArray();
+        var changed = false;
+        for (var i = 0; i < buffer.Length; i++)
+        {
+            if (char.IsControl(buffer[i]))
+            {
+                buffer[i] = '_';
+                changed = true;
+            }
+        }
+
+        return changed ? new string(buffer) : value;
     }
 
     private bool ShouldLog(KyrolusCacheObservation observation)

@@ -11,9 +11,11 @@ namespace KyrolusSous.Caching.Abstractions;
 /// </remarks>
 /// <param name="minSizeBytes">Minimum byte length required to trigger compression. Defaults to 1024 bytes (1 KB).</param>
 /// <param name="level">The compression quality/speed tradeoff level. Defaults to <see cref="CompressionLevel.Fastest"/>.</param>
+/// <param name="maxDecompressedBytes">Maximum allowed decompressed output size in bytes to prevent decompression bombs. Defaults to 32 MB.</param>
 public sealed class KyrolusGzipCachePayloadTransformer(
     int minSizeBytes = 1024,
-    CompressionLevel level = CompressionLevel.Fastest) : IKyrolusCachePayloadTransformer
+    CompressionLevel level = CompressionLevel.Fastest,
+    int maxDecompressedBytes = 32 * 1024 * 1024) : IKyrolusCachePayloadTransformer
 {
     private const byte RawFlag = 0;
     private const byte CompressedFlag = 1;
@@ -21,6 +23,9 @@ public sealed class KyrolusGzipCachePayloadTransformer(
 
     private readonly int minSizeBytes = Math.Max(0, minSizeBytes);
     private readonly CompressionLevel level = level;
+    private readonly int maxDecompressedBytes = maxDecompressedBytes > 0
+        ? maxDecompressedBytes
+        : throw new ArgumentOutOfRangeException(nameof(maxDecompressedBytes));
 
     /// <summary>
     /// Compresses the serialized payload using Gzip if the size meets or exceeds <c>minSizeBytes</c>.
@@ -75,7 +80,20 @@ public sealed class KyrolusGzipCachePayloadTransformer(
         using var input = new MemoryStream(payload, Header.Length + 1, payload.Length - Header.Length - 1);
         using var gzip = new GZipStream(input, CompressionMode.Decompress);
         using var output = new MemoryStream();
-        gzip.CopyTo(output);
+        var buffer = new byte[81920];
+        long total = 0;
+        int read;
+        while ((read = gzip.Read(buffer, 0, buffer.Length)) > 0)
+        {
+            total += read;
+            if (total > maxDecompressedBytes)
+            {
+                throw new InvalidDataException($"Decompressed GZip cache payload exceeds maximum allowed size of {maxDecompressedBytes} bytes.");
+            }
+
+            output.Write(buffer, 0, read);
+        }
+
         return output.ToArray();
     }
 

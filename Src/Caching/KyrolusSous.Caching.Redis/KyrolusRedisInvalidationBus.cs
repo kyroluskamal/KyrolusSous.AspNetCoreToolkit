@@ -73,11 +73,12 @@ public sealed class KyrolusRedisInvalidationBus : IKyrolusCacheInvalidationBus
         return new RedisSubscription(queue);
     }
 
+    private const int MaxPayloadLength = 64 * 1024;
+    private const int MaxValuesCount = 1024;
+
     private static string EncodeMessage(KyrolusCacheInvalidationMessage message)
     {
-        var payload = string.Join('\n', message.Values);
-        var data = Convert.ToBase64String(Encoding.UTF8.GetBytes(payload));
-        return $"{(int)message.Kind}{MessageSeparator}{data}";
+        return JsonSerializer.Serialize(new InvalidationPayload((int)message.Kind, message.Values.ToArray()));
     }
 
     private static bool TryDecodeMessage(RedisValue message, out KyrolusCacheInvalidationMessage parsed)
@@ -91,21 +92,22 @@ public sealed class KyrolusRedisInvalidationBus : IKyrolusCacheInvalidationBus
         try
         {
             var text = message.ToString();
-            var separatorIndex = text.IndexOf(MessageSeparator);
-            if (separatorIndex <= 0 || separatorIndex >= text.Length - 1)
+            if (text.Length > MaxPayloadLength)
             {
                 return false;
             }
 
-            if (!int.TryParse(text[..separatorIndex], out var kindValue))
+            var payload = JsonSerializer.Deserialize<InvalidationPayload>(text);
+            if (payload is null ||
+                !Enum.IsDefined(typeof(KyrolusCacheInvalidationKind), payload.Kind) ||
+                payload.Values is null ||
+                payload.Values.Length == 0 ||
+                payload.Values.Length > MaxValuesCount)
             {
                 return false;
             }
 
-            var payload = text[(separatorIndex + 1)..];
-            var raw = Encoding.UTF8.GetString(Convert.FromBase64String(payload));
-            var values = raw.Split(KeySeparator, StringSplitOptions.RemoveEmptyEntries);
-            parsed = new KyrolusCacheInvalidationMessage((KyrolusCacheInvalidationKind)kindValue, values);
+            parsed = new KyrolusCacheInvalidationMessage((KyrolusCacheInvalidationKind)payload.Kind, payload.Values);
             return true;
         }
         catch
@@ -113,6 +115,8 @@ public sealed class KyrolusRedisInvalidationBus : IKyrolusCacheInvalidationBus
             return false;
         }
     }
+
+    private sealed record InvalidationPayload(int Kind, string[] Values);
 
     private sealed class RedisSubscription(ChannelMessageQueue queue) : IDisposable
     {

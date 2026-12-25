@@ -17,17 +17,22 @@ public class KyrolusCompressionCachePayloadTransformer : IKyrolusCachePayloadTra
     private readonly IKyrolusCompressionProvider? _provider;
     private readonly int _minSizeBytes;
     private readonly CompressionLevel _level;
+    private readonly int _maxDecompressedBytes;
 
     public KyrolusCompressionCachePayloadTransformer(
         IKyrolusCompressor compressor,
         IKyrolusCompressionProvider? provider = null,
         int minSizeBytes = 1024,
-        CompressionLevel level = CompressionLevel.Fastest)
+        CompressionLevel level = CompressionLevel.Fastest,
+        int maxDecompressedBytes = 32 * 1024 * 1024)
     {
         _compressor = compressor ?? throw new ArgumentNullException(nameof(compressor));
         _provider = provider;
         _minSizeBytes = Math.Max(0, minSizeBytes);
         _level = level;
+        _maxDecompressedBytes = maxDecompressedBytes > 0
+            ? maxDecompressedBytes
+            : throw new ArgumentOutOfRangeException(nameof(maxDecompressedBytes));
     }
 
     public byte[] Transform(byte[] payload)
@@ -74,14 +79,19 @@ public class KyrolusCompressionCachePayloadTransformer : IKyrolusCachePayloadTra
         }
 
         var algorithmByte = payload[Header.Length + 1];
-        var compressedSpan = payload.AsSpan(Header.Length + 2);
-
-        if (_provider is not null && _provider.TryGetCompressor((KyrolusCompressionAlgorithm)algorithmByte, out var matchingCompressor) && matchingCompressor is not null)
+        if (algorithmByte != (byte)_compressor.Algorithm)
         {
-            return matchingCompressor.Decompress(compressedSpan);
+            throw new InvalidDataException($"Unexpected compression algorithm byte '{algorithmByte}' (expected '{(byte)_compressor.Algorithm}').");
         }
 
-        return _compressor.Decompress(compressedSpan);
+        var compressedSpan = payload.AsSpan(Header.Length + 2);
+        var decompressed = _compressor.Decompress(compressedSpan);
+        if (decompressed.Length > _maxDecompressedBytes)
+        {
+            throw new InvalidDataException($"Decompressed cache payload exceeds maximum allowed size of {_maxDecompressedBytes} bytes.");
+        }
+
+        return decompressed;
     }
 
     private static bool HasHeader(byte[] payload)

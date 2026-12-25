@@ -47,7 +47,30 @@ public sealed class KyrolusRedisOutputCacheStore : IOutputCacheStore
         this.multiplexer = multiplexer ?? throw new ArgumentNullException(nameof(multiplexer));
         this.database = multiplexer.GetDatabase();
         this.options = options ?? new KyrolusRedisCacheOptions();
+        if (this.options.EnableEncryption)
+        {
+            throw new InvalidOperationException(
+                "KyrolusRedisOutputCacheStore does not support EnableEncryption. Disable encryption on this store or encrypt payloads before caching.");
+        }
+
         this.keyFactory = keyFactory ?? new KyrolusCacheKeyFactory(this.options.KeyPrefix);
+    }
+
+    private (string? Region, string? TenantId) ResolveNamespace()
+    {
+        var region = options.DefaultRegion;
+        var tenantId = options.DefaultTenantId;
+        if (options.RequireRegion && string.IsNullOrWhiteSpace(region))
+        {
+            throw new InvalidOperationException("Region is required for output cache operations.");
+        }
+
+        if (options.RequireTenantId && string.IsNullOrWhiteSpace(tenantId))
+        {
+            throw new InvalidOperationException("TenantId is required for output cache operations.");
+        }
+
+        return (region, tenantId);
     }
 
     /// <inheritdoc />
@@ -56,7 +79,8 @@ public sealed class KyrolusRedisOutputCacheStore : IOutputCacheStore
         ArgumentException.ThrowIfNullOrWhiteSpace(key);
         cancellationToken.ThrowIfCancellationRequested();
 
-        var resolvedKey = keyFactory.BuildKey($"output:{key}");
+        var (region, tenantId) = ResolveNamespace();
+        var resolvedKey = keyFactory.BuildKey($"output:{key}", region, tenantId);
         var value = await database.StringGetAsync(resolvedKey, options.ReadCommandFlags).ConfigureAwait(false);
         return value.IsNull ? null : (byte[]?)value;
     }
@@ -68,17 +92,23 @@ public sealed class KyrolusRedisOutputCacheStore : IOutputCacheStore
         ArgumentNullException.ThrowIfNull(value);
         cancellationToken.ThrowIfCancellationRequested();
 
-        var resolvedKey = keyFactory.BuildKey($"output:{key}");
+        var (region, tenantId) = ResolveNamespace();
+        var resolvedKey = keyFactory.BuildKey($"output:{key}", region, tenantId);
         await database.StringSetAsync(resolvedKey, value, validFor, flags: options.WriteCommandFlags).ConfigureAwait(false);
 
         if (tags is { Length: > 0 })
         {
-            var entryTagsKey = (RedisKey)$"{resolvedKey}:tags";
+            var entryTagsKey = (RedisKey)keyFactory.BuildEntryTagsKey(resolvedKey);
             foreach (var tag in tags)
             {
-                var tagKey = keyFactory.BuildTagKey($"output:tag:{tag}");
+                var tagKey = keyFactory.BuildTagKey($"output:tag:{tag}", region, tenantId);
                 await database.SetAddAsync(tagKey, (RedisValue)resolvedKey.ToString(), options.WriteCommandFlags).ConfigureAwait(false);
-                await database.KeyExpireAsync(tagKey, validFor, options.WriteCommandFlags).ConfigureAwait(false);
+                var existingTtl = await database.KeyTimeToLiveAsync(tagKey, options.ReadCommandFlags).ConfigureAwait(false);
+                if (!existingTtl.HasValue || validFor > existingTtl.Value)
+                {
+                    await database.KeyExpireAsync(tagKey, validFor, options.WriteCommandFlags).ConfigureAwait(false);
+                }
+
                 await database.SetAddAsync(entryTagsKey, (RedisValue)tagKey.ToString(), options.WriteCommandFlags).ConfigureAwait(false);
             }
             await database.KeyExpireAsync(entryTagsKey, validFor, options.WriteCommandFlags).ConfigureAwait(false);
@@ -91,7 +121,8 @@ public sealed class KyrolusRedisOutputCacheStore : IOutputCacheStore
         ArgumentException.ThrowIfNullOrWhiteSpace(tag);
         cancellationToken.ThrowIfCancellationRequested();
 
-        var tagKey = keyFactory.BuildTagKey($"output:tag:{tag}");
+        var (region, tenantId) = ResolveNamespace();
+        var tagKey = keyFactory.BuildTagKey($"output:tag:{tag}", region, tenantId);
         await database.ScriptEvaluateAsync(
             TagInvalidationScript,
             [tagKey],

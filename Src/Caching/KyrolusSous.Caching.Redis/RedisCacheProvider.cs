@@ -1038,7 +1038,11 @@ public sealed class KyrolusRedisCacheProvider : IKyrolusCacheProvider
             var tagKey = ResolveTagKey(tag, options);
             var tasks = keys.Select(key => database.SetAddAsync(tagKey, (RedisValue)key.ToString(), writeFlags)).ToArray();
             await Task.WhenAll(tasks).ConfigureAwait(false);
-            await database.KeyExpireAsync(tagKey, ttl, writeFlags).ConfigureAwait(false);
+            var existingTtl = await database.KeyTimeToLiveAsync(tagKey, readFlags).ConfigureAwait(false);
+            if (!existingTtl.HasValue || ttl > existingTtl.Value)
+            {
+                await database.KeyExpireAsync(tagKey, ttl, writeFlags).ConfigureAwait(false);
+            }
         }
         foreach (var key in keys)
         {

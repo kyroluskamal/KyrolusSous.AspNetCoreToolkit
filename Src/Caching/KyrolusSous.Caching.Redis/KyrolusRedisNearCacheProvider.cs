@@ -572,10 +572,9 @@ public sealed class KyrolusRedisNearCacheProvider : IKyrolusCacheProvider, IDisp
 
         public void RemoveByPattern(string pattern)
         {
-            var normalized = NormalizePattern(pattern);
             foreach (var key in keys.Keys)
             {
-                if (normalized.Length == 0 || key.Contains(normalized, StringComparison.Ordinal))
+                if (IsGlobMatch(key, pattern))
                 {
                     Remove(key);
                 }
@@ -591,10 +590,24 @@ public sealed class KyrolusRedisNearCacheProvider : IKyrolusCacheProvider, IDisp
                 memoryOptions.SlidingExpiration = ApplyJitter(sliding.Value);
             }
 
-            var absolute = entryOptions?.AbsoluteExpirationRelativeToNow ?? options.DefaultL1Ttl;
-            if (!absolute.HasValue && expirationTime != default)
+            TimeSpan? absolute = null;
+            if (entryOptions?.AbsoluteExpirationRelativeToNow is { } entryAbs && options.DefaultL1Ttl is { } defaultAbs)
+            {
+                absolute = entryAbs < defaultAbs ? entryAbs : defaultAbs;
+            }
+            else
+            {
+                absolute = entryOptions?.AbsoluteExpirationRelativeToNow ?? options.DefaultL1Ttl;
+            }
+
+            if (!absolute.HasValue && expirationTime > TimeSpan.Zero)
             {
                 absolute = expirationTime;
+            }
+
+            if (!absolute.HasValue && !sliding.HasValue)
+            {
+                absolute = KyrolusCacheDefaults.DefaultTtl;
             }
 
             if (absolute.HasValue)
@@ -602,7 +615,40 @@ public sealed class KyrolusRedisNearCacheProvider : IKyrolusCacheProvider, IDisp
                 memoryOptions.AbsoluteExpirationRelativeToNow = ApplyJitter(absolute.Value);
             }
 
+            memoryOptions.RegisterPostEvictionCallback((evictedKey, _, reason, _) =>
+            {
+                if (reason == EvictionReason.Replaced || evictedKey is not string keyStr)
+                {
+                    return;
+                }
+
+                CleanupTracking(keyStr);
+            });
+
             return memoryOptions;
+        }
+
+        private void CleanupTracking(string key)
+        {
+            keys.TryRemove(key, out _);
+            if (!keyToTags.TryRemove(key, out var tags))
+            {
+                return;
+            }
+
+            foreach (var tag in tags.Keys)
+            {
+                if (!tagToKeys.TryGetValue(tag, out var tagKeys))
+                {
+                    continue;
+                }
+
+                tagKeys.TryRemove(key, out _);
+                if (tagKeys.IsEmpty)
+                {
+                    tagToKeys.TryRemove(tag, out _);
+                }
+            }
         }
 
         private TimeSpan ApplyJitter(TimeSpan ttl)
@@ -628,8 +674,50 @@ public sealed class KyrolusRedisNearCacheProvider : IKyrolusCacheProvider, IDisp
             }
         }
 
-        private static string NormalizePattern(string pattern) =>
-            pattern.Trim('*');
+        private static bool IsGlobMatch(string input, string pattern)
+        {
+            if (string.IsNullOrEmpty(pattern) || pattern == "*")
+            {
+                return true;
+            }
+
+            var i = 0;
+            var p = 0;
+            var starIdx = -1;
+            var matchIdx = 0;
+
+            while (i < input.Length)
+            {
+                if (p < pattern.Length && (pattern[p] == '?' || pattern[p] == input[i]))
+                {
+                    i++;
+                    p++;
+                }
+                else if (p < pattern.Length && pattern[p] == '*')
+                {
+                    starIdx = p;
+                    matchIdx = i;
+                    p++;
+                }
+                else if (starIdx != -1)
+                {
+                    p = starIdx + 1;
+                    matchIdx++;
+                    i = matchIdx;
+                }
+                else
+                {
+                    return false;
+                }
+            }
+
+            while (p < pattern.Length && pattern[p] == '*')
+            {
+                p++;
+            }
+
+            return p == pattern.Length;
+        }
 
         private static readonly object NullSentinel = new();
     }

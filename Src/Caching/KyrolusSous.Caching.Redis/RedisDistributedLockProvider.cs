@@ -36,6 +36,7 @@ public sealed class KyrolusRedisDistributedLockProvider : IKyrolusDistributedLoc
         this.multiplexer = multiplexer ?? throw new ArgumentNullException(nameof(multiplexer));
         this.database = multiplexer.GetDatabase();
         this.options = options ?? new KyrolusRedisCacheOptions();
+        KyrolusRedisCacheOptionsValidator.Validate(this.options);
         this.keyFactory = keyFactory ?? new KyrolusCacheKeyFactory(this.options.KeyPrefix);
     }
 
@@ -50,7 +51,19 @@ public sealed class KyrolusRedisDistributedLockProvider : IKyrolusDistributedLoc
         if (timeout < TimeSpan.Zero)
             throw new ArgumentOutOfRangeException(nameof(timeout), "Timeout must be non-negative.");
 
-        var resolvedKey = keyFactory.BuildKey($"{key}{LockSuffix}");
+        var region = options.DefaultRegion;
+        var tenantId = options.DefaultTenantId;
+        if (options.RequireRegion && string.IsNullOrWhiteSpace(region))
+        {
+            throw new InvalidOperationException("Region is required for distributed lock operations.");
+        }
+
+        if (options.RequireTenantId && string.IsNullOrWhiteSpace(tenantId))
+        {
+            throw new InvalidOperationException("TenantId is required for distributed lock operations.");
+        }
+
+        var resolvedKey = keyFactory.BuildKey($"{key}{LockSuffix}", region, tenantId);
         var token = Guid.NewGuid().ToString("N");
         var expiry = lockExpiry ?? options.LockTtl ?? KyrolusCacheDefaults.DefaultLockTtl;
         var expiryMs = (long)Math.Max(1, expiry.TotalMilliseconds);
