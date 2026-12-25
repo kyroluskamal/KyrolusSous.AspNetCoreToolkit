@@ -1,3 +1,4 @@
+using System.Text.Json;
 using KyrolusSous.Storage.Abstractions;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
@@ -7,10 +8,13 @@ namespace KyrolusSous.Storage.FileSystem;
 public sealed class KyrolusFileStorageOptions
 {
     public string RootPath { get; set; } = Path.Combine(AppContext.BaseDirectory, "KyrolusStorage");
+    public int MaxListResults { get; set; } = 10_000;
+    public int MaxMultipartParts { get; set; } = 10_000;
 }
 
 public sealed class KyrolusFileStorageProvider : IKyrolusStorageProvider, IKyrolusMultipartStorageProvider
 {
+    private const string SessionManifestFileName = ".session.json";
     private static readonly StringComparison PathComparison =
         OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
             ? StringComparison.OrdinalIgnoreCase
@@ -20,19 +24,26 @@ public sealed class KyrolusFileStorageProvider : IKyrolusStorageProvider, IKyrol
     private readonly string _rootPathWithSeparator;
     private readonly string _multipartRootPath;
     private readonly string _multipartRootWithSeparator;
+    private readonly int _maxListResults;
+    private readonly int _maxMultipartParts;
 
     public KyrolusFileStorageProvider(IOptions<KyrolusFileStorageOptions> options)
-        : this(options?.Value?.RootPath ?? Path.Combine(AppContext.BaseDirectory, "KyrolusStorage"))
+        : this(
+            options?.Value?.RootPath ?? Path.Combine(AppContext.BaseDirectory, "KyrolusStorage"),
+            options?.Value?.MaxListResults ?? 10_000,
+            options?.Value?.MaxMultipartParts ?? 10_000)
     {
     }
 
-    public KyrolusFileStorageProvider(string rootPath)
+    public KyrolusFileStorageProvider(string rootPath, int maxListResults = 10_000, int maxMultipartParts = 10_000)
     {
         var rawRoot = string.IsNullOrWhiteSpace(rootPath) ? Path.Combine(AppContext.BaseDirectory, "KyrolusStorage") : rootPath;
         _rootPath = Path.GetFullPath(rawRoot);
         _rootPathWithSeparator = EnsureTrailingSeparator(_rootPath);
         _multipartRootPath = Path.GetFullPath(Path.Combine(_rootPath, ".multipart"));
         _multipartRootWithSeparator = EnsureTrailingSeparator(_multipartRootPath);
+        _maxListResults = maxListResults > 0 ? maxListResults : 10_000;
+        _maxMultipartParts = maxMultipartParts > 0 ? maxMultipartParts : 10_000;
         Directory.CreateDirectory(_rootPath);
     }
 
@@ -55,12 +66,19 @@ public sealed class KyrolusFileStorageProvider : IKyrolusStorageProvider, IKyrol
         }
 
         var tempPath = filePath + ".tmp." + Guid.NewGuid().ToString("N");
-        using (var fileStream = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true))
+        try
         {
-            await contentStream.CopyToAsync(fileStream, cancellationToken).ConfigureAwait(false);
-        }
+            using (var fileStream = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true))
+            {
+                await contentStream.CopyToAsync(fileStream, cancellationToken).ConfigureAwait(false);
+            }
 
-        File.Move(tempPath, filePath, overwrite: true);
+            File.Move(tempPath, filePath, overwrite: true);
+        }
+        finally
+        {
+            TryDeleteFile(tempPath);
+        }
 
         var fileInfo = new FileInfo(filePath);
         return new KyrolusBlobProperties
@@ -79,14 +97,14 @@ public sealed class KyrolusFileStorageProvider : IKyrolusStorageProvider, IKyrol
         var filePath = GetFilePath(containerName, blobName);
         if (!File.Exists(filePath))
         {
-            throw new FileNotFoundException($"Blob '{blobName}' does not exist in container '{containerName}'.", filePath);
+            throw new FileNotFoundException($"Blob '{blobName}' does not exist in container '{containerName}'.");
         }
 
         var stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, useAsync: true);
         return Task.FromResult<Stream>(stream);
     }
 
-    public async Task<Stream> DownloadRangeAsync(string containerName, string blobName, long offset, long length, CancellationToken cancellationToken = default)
+    public Task<Stream> DownloadRangeAsync(string containerName, string blobName, long offset, long length, CancellationToken cancellationToken = default)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(offset);
         ArgumentOutOfRangeException.ThrowIfNegative(length);
@@ -94,34 +112,18 @@ public sealed class KyrolusFileStorageProvider : IKyrolusStorageProvider, IKyrol
         var filePath = GetFilePath(containerName, blobName);
         if (!File.Exists(filePath))
         {
-            throw new FileNotFoundException($"Blob '{blobName}' does not exist in container '{containerName}'.", filePath);
+            throw new FileNotFoundException($"Blob '{blobName}' does not exist in container '{containerName}'.");
         }
 
-        var fileInfo = new FileInfo(filePath);
-        var effectiveLength = offset >= fileInfo.Length ? 0L : Math.Min(length, fileInfo.Length - offset);
-        var memoryStream = new MemoryStream((int)Math.Min(effectiveLength, int.MaxValue));
-        using (var fileStream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, useAsync: true))
+        var fileStream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, useAsync: true);
+        var effectiveLength = offset >= fileStream.Length ? 0L : Math.Min(length, fileStream.Length - offset);
+        if (effectiveLength > 0)
         {
-            if (effectiveLength > 0)
-            {
-                fileStream.Seek(offset, SeekOrigin.Begin);
-                var buffer = new byte[Math.Min(81920, effectiveLength)];
-                long bytesRemaining = effectiveLength;
-
-                while (bytesRemaining > 0)
-                {
-                    var bytesToRead = (int)Math.Min(buffer.Length, bytesRemaining);
-                    var read = await fileStream.ReadAsync(buffer.AsMemory(0, bytesToRead), cancellationToken).ConfigureAwait(false);
-                    if (read == 0) break;
-
-                    await memoryStream.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
-                    bytesRemaining -= read;
-                }
-            }
+            fileStream.Seek(offset, SeekOrigin.Begin);
         }
 
-        memoryStream.Position = 0;
-        return memoryStream;
+        Stream bounded = new BoundedReadStream(fileStream, effectiveLength);
+        return Task.FromResult(bounded);
     }
 
     public Task<bool> DeleteAsync(string containerName, string blobName, CancellationToken cancellationToken = default)
@@ -165,8 +167,8 @@ public sealed class KyrolusFileStorageProvider : IKyrolusStorageProvider, IKyrol
 
     public Task<string> GetPresignedUrlAsync(string containerName, string blobName, TimeSpan expiry, bool isWrite = false, CancellationToken cancellationToken = default)
     {
-        var filePath = GetFilePath(containerName, blobName);
-        return Task.FromResult(new Uri(filePath).AbsoluteUri);
+        _ = GetFilePath(containerName, blobName);
+        throw new NotSupportedException("Presigned URLs are not supported by KyrolusFileStorageProvider.");
     }
 
     public Task<IReadOnlyList<KyrolusBlobProperties>> ListBlobsAsync(string containerName, string? prefix = null, CancellationToken cancellationToken = default)
@@ -177,11 +179,21 @@ public sealed class KyrolusFileStorageProvider : IKyrolusStorageProvider, IKyrol
             return Task.FromResult<IReadOnlyList<KyrolusBlobProperties>>([]);
         }
 
-        var files = Directory.GetFiles(containerDir, "*", SearchOption.AllDirectories);
+        var enumOptions = new EnumerationOptions
+        {
+            RecurseSubdirectories = true,
+            AttributesToSkip = FileAttributes.ReparsePoint
+        };
         var result = new List<KyrolusBlobProperties>();
 
-        foreach (var file in files)
+        foreach (var file in Directory.EnumerateFiles(containerDir, "*", enumOptions))
         {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (file.Contains(".tmp.", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
             var relativePath = Path.GetRelativePath(containerDir, file).Replace('\\', '/');
             if (prefix is not null && !relativePath.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
             {
@@ -197,6 +209,11 @@ public sealed class KyrolusFileStorageProvider : IKyrolusStorageProvider, IKyrol
                 ContentType = GetMimeType(relativePath),
                 LastModified = fileInfo.LastWriteTimeUtc
             });
+
+            if (result.Count >= _maxListResults)
+            {
+                break;
+            }
         }
 
         return Task.FromResult<IReadOnlyList<KyrolusBlobProperties>>(result);
@@ -239,7 +256,7 @@ public sealed class KyrolusFileStorageProvider : IKyrolusStorageProvider, IKyrol
         return result;
     }
 
-    public Task<KyrolusMultipartUploadSession> InitiateMultipartUploadAsync(string containerName, string blobName, KyrolusBlobDescriptor? descriptor = null, CancellationToken cancellationToken = default)
+    public async Task<KyrolusMultipartUploadSession> InitiateMultipartUploadAsync(string containerName, string blobName, KyrolusBlobDescriptor? descriptor = null, CancellationToken cancellationToken = default)
     {
         // Validate container and blob names up front to prevent traversal on completion.
         _ = GetFilePath(containerName, blobName);
@@ -248,12 +265,16 @@ public sealed class KyrolusFileStorageProvider : IKyrolusStorageProvider, IKyrol
         var partsDir = GetMultipartDirectoryPath(uploadId);
         Directory.CreateDirectory(partsDir);
 
-        return Task.FromResult(new KyrolusMultipartUploadSession
+        var manifest = new MultipartSessionManifest(containerName, blobName);
+        var manifestPath = Path.Combine(partsDir, SessionManifestFileName);
+        await File.WriteAllTextAsync(manifestPath, JsonSerializer.Serialize(manifest), cancellationToken).ConfigureAwait(false);
+
+        return new KyrolusMultipartUploadSession
         {
             UploadId = uploadId,
             ContainerName = containerName,
             BlobName = blobName
-        });
+        };
     }
 
     public async Task<KyrolusMultipartPartInfo> UploadPartAsync(KyrolusMultipartUploadSession session, int partNumber, Stream partStream, CancellationToken cancellationToken = default)
@@ -263,7 +284,7 @@ public sealed class KyrolusFileStorageProvider : IKyrolusStorageProvider, IKyrol
         ArgumentNullException.ThrowIfNull(partStream);
 
         var partsDir = GetMultipartDirectoryPath(session.UploadId);
-        Directory.CreateDirectory(partsDir);
+        await EnsureSessionMatchesAsync(partsDir, session, cancellationToken).ConfigureAwait(false);
 
         var partPath = Path.Combine(partsDir, $"part_{partNumber:D6}.dat");
         using (var fs = new FileStream(partPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true))
@@ -284,7 +305,30 @@ public sealed class KyrolusFileStorageProvider : IKyrolusStorageProvider, IKyrol
     {
         ArgumentNullException.ThrowIfNull(session);
         ArgumentNullException.ThrowIfNull(parts);
+
+        var partsDir = GetMultipartDirectoryPath(session.UploadId);
+        await EnsureSessionMatchesAsync(partsDir, session, cancellationToken).ConfigureAwait(false);
+
         var sortedParts = parts.OrderBy(p => p.PartNumber).ToList();
+        if (sortedParts.Count == 0)
+        {
+            throw new ArgumentException("At least one multipart part is required.", nameof(parts));
+        }
+
+        if (sortedParts.Count > _maxMultipartParts)
+        {
+            throw new ArgumentException($"Multipart upload exceeds maximum part count of {_maxMultipartParts}.", nameof(parts));
+        }
+
+        var seenPartNumbers = new HashSet<int>();
+        foreach (var part in sortedParts)
+        {
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(part.PartNumber);
+            if (!seenPartNumbers.Add(part.PartNumber))
+            {
+                throw new ArgumentException($"Duplicate multipart part number '{part.PartNumber}'.", nameof(parts));
+            }
+        }
 
         var finalPath = GetFilePath(session.ContainerName, session.BlobName);
 
@@ -295,23 +339,42 @@ public sealed class KyrolusFileStorageProvider : IKyrolusStorageProvider, IKyrol
         }
 
         var tempPath = finalPath + ".tmp." + Guid.NewGuid().ToString("N");
-        var partsDir = GetMultipartDirectoryPath(session.UploadId);
-
-        using (var finalFs = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true))
+        try
         {
-            foreach (var part in sortedParts)
+            using (var finalFs = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true))
             {
-                ArgumentOutOfRangeException.ThrowIfNegativeOrZero(part.PartNumber);
-                var partPath = Path.Combine(partsDir, $"part_{part.PartNumber:D6}.dat");
-                if (File.Exists(partPath))
+                foreach (var part in sortedParts)
                 {
+                    var partPath = Path.Combine(partsDir, $"part_{part.PartNumber:D6}.dat");
+                    if (!File.Exists(partPath))
+                    {
+                        throw new FileNotFoundException($"Multipart part '{part.PartNumber}' was not found.");
+                    }
+
+                    var partInfo = new FileInfo(partPath);
+                    if (part.Size > 0 && partInfo.Length != part.Size)
+                    {
+                        throw new InvalidDataException($"Multipart part '{part.PartNumber}' size mismatch.");
+                    }
+
+                    var expectedEtag = $"\"part-{part.PartNumber}-{partInfo.Length}\"";
+                    if (!string.IsNullOrWhiteSpace(part.ETag) &&
+                        !string.Equals(part.ETag, expectedEtag, StringComparison.Ordinal))
+                    {
+                        throw new InvalidDataException($"Multipart part '{part.PartNumber}' ETag mismatch.");
+                    }
+
                     using var partFs = new FileStream(partPath, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, useAsync: true);
                     await partFs.CopyToAsync(finalFs, cancellationToken).ConfigureAwait(false);
                 }
             }
-        }
 
-        File.Move(tempPath, finalPath, overwrite: true);
+            File.Move(tempPath, finalPath, overwrite: true);
+        }
+        finally
+        {
+            TryDeleteFile(tempPath);
+        }
 
         if (Directory.Exists(partsDir))
         {
@@ -329,17 +392,39 @@ public sealed class KyrolusFileStorageProvider : IKyrolusStorageProvider, IKyrol
         };
     }
 
-    public Task<bool> AbortMultipartUploadAsync(KyrolusMultipartUploadSession session, CancellationToken cancellationToken = default)
+    public async Task<bool> AbortMultipartUploadAsync(KyrolusMultipartUploadSession session, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(session);
         var partsDir = GetMultipartDirectoryPath(session.UploadId);
-        if (Directory.Exists(partsDir))
+        if (!Directory.Exists(partsDir))
         {
-            Directory.Delete(partsDir, recursive: true);
-            return Task.FromResult(true);
+            return false;
         }
-        return Task.FromResult(false);
+
+        await EnsureSessionMatchesAsync(partsDir, session, cancellationToken).ConfigureAwait(false);
+        Directory.Delete(partsDir, recursive: true);
+        return true;
     }
+
+    private static async Task EnsureSessionMatchesAsync(string partsDir, KyrolusMultipartUploadSession session, CancellationToken cancellationToken)
+    {
+        var manifestPath = Path.Combine(partsDir, SessionManifestFileName);
+        if (!File.Exists(manifestPath))
+        {
+            throw new InvalidOperationException($"Multipart upload session '{session.UploadId}' does not exist.");
+        }
+
+        var json = await File.ReadAllTextAsync(manifestPath, cancellationToken).ConfigureAwait(false);
+        var manifest = JsonSerializer.Deserialize<MultipartSessionManifest>(json);
+        if (manifest is null ||
+            !string.Equals(manifest.ContainerName, session.ContainerName, StringComparison.Ordinal) ||
+            !string.Equals(manifest.BlobName, session.BlobName, StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException($"Multipart upload session '{session.UploadId}' does not match the specified container and blob.");
+        }
+    }
+
+    private sealed record MultipartSessionManifest(string ContainerName, string BlobName);
 
     private string GetContainerPath(string containerName)
     {
@@ -349,17 +434,24 @@ public sealed class KyrolusFileStorageProvider : IKyrolusStorageProvider, IKyrol
             containerName.Contains('/') ||
             containerName.Contains('\\') ||
             containerName is "." or ".." ||
+            containerName.EndsWith('.') ||
+            char.IsWhiteSpace(containerName[0]) ||
+            char.IsWhiteSpace(containerName[^1]) ||
             string.Equals(containerName, ".multipart", StringComparison.OrdinalIgnoreCase))
         {
             throw new ArgumentException($"Invalid container name '{containerName}'.", nameof(containerName));
         }
 
         var fullContainerPath = Path.GetFullPath(Path.Combine(_rootPath, containerName));
-        if (!fullContainerPath.StartsWith(_rootPathWithSeparator, PathComparison))
+        if (!fullContainerPath.StartsWith(_rootPathWithSeparator, PathComparison) ||
+            string.Equals(fullContainerPath, _multipartRootPath, PathComparison) ||
+            fullContainerPath.StartsWith(_multipartRootWithSeparator, PathComparison) ||
+            string.Equals(Path.GetFileName(fullContainerPath), ".multipart", StringComparison.OrdinalIgnoreCase))
         {
             throw new ArgumentException($"Container name '{containerName}' resolves outside storage root.", nameof(containerName));
         }
 
+        EnsureNoReparsePoints(fullContainerPath, _rootPath);
         return fullContainerPath;
     }
 
@@ -372,7 +464,11 @@ public sealed class KyrolusFileStorageProvider : IKyrolusStorageProvider, IKyrol
         }
 
         var segments = blobName.Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries);
-        if (segments.Length == 0 || segments.Any(static s => s is "." or ".." || s.Contains("..", StringComparison.Ordinal) || s.EndsWith('.')))
+        if (segments.Length == 0 || segments.Any(static s =>
+                s is "." or ".." ||
+                s.Contains("..", StringComparison.Ordinal) ||
+                s.EndsWith('.') ||
+                char.IsWhiteSpace(s[^1])))
         {
             throw new ArgumentException($"Blob name '{blobName}' contains invalid path traversal segments.", nameof(blobName));
         }
@@ -387,6 +483,7 @@ public sealed class KyrolusFileStorageProvider : IKyrolusStorageProvider, IKyrol
             throw new ArgumentException($"Blob name '{blobName}' resolves outside container root.", nameof(blobName));
         }
 
+        EnsureNoReparsePoints(fullPath, containerDir);
         return fullPath;
     }
 
@@ -407,7 +504,99 @@ public sealed class KyrolusFileStorageProvider : IKyrolusStorageProvider, IKyrol
             throw new ArgumentException($"Upload ID '{uploadId}' resolves outside multipart directory.", nameof(uploadId));
         }
 
+        EnsureNoReparsePoints(fullPath, _rootPath);
         return fullPath;
+    }
+
+    private static void EnsureNoReparsePoints(string targetPath, string rootPath)
+    {
+        var relative = Path.GetRelativePath(rootPath, targetPath);
+        if (string.IsNullOrEmpty(relative) || relative == ".")
+        {
+            return;
+        }
+
+        var current = rootPath;
+        foreach (var segment in relative.Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries))
+        {
+            current = Path.Combine(current, segment);
+            if (!Path.Exists(current))
+            {
+                break;
+            }
+
+            var attrs = File.GetAttributes(current);
+            if ((attrs & FileAttributes.ReparsePoint) != 0)
+            {
+                throw new UnauthorizedAccessException("Storage path traverses a symbolic link or reparse point.");
+            }
+        }
+    }
+
+    private static void TryDeleteFile(string path)
+    {
+        if (File.Exists(path))
+        {
+            try { File.Delete(path); } catch { }
+        }
+    }
+
+    private sealed class BoundedReadStream(Stream inner, long maxBytes) : Stream
+    {
+        private readonly long _maxBytes = maxBytes;
+        private long _remaining = maxBytes;
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => _maxBytes;
+        public override long Position
+        {
+            get => _maxBytes - _remaining;
+            set => throw new NotSupportedException();
+        }
+
+        public override void Flush() { }
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            if (_remaining <= 0) return 0;
+            var toRead = (int)Math.Min(count, _remaining);
+            var read = inner.Read(buffer, offset, toRead);
+            _remaining -= read;
+            return read;
+        }
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (_remaining <= 0) return 0;
+            var slice = buffer.Length > _remaining ? buffer[..(int)_remaining] : buffer;
+            var read = await inner.ReadAsync(slice, cancellationToken).ConfigureAwait(false);
+            _remaining -= read;
+            return read;
+        }
+
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+            => ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                inner.Dispose();
+            }
+            base.Dispose(disposing);
+        }
+
+        public override async ValueTask DisposeAsync()
+        {
+            await inner.DisposeAsync().ConfigureAwait(false);
+            await base.DisposeAsync().ConfigureAwait(false);
+        }
     }
 
     private static string EnsureTrailingSeparator(string path)
@@ -424,7 +613,6 @@ public sealed class KyrolusFileStorageProvider : IKyrolusStorageProvider, IKyrol
             ".pdf" => "application/pdf",
             ".json" => "application/json",
             ".txt" => "text/plain",
-            ".html" => "text/html",
             ".zip" => "application/zip",
             _ => "application/octet-stream"
         };
