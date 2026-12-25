@@ -186,22 +186,28 @@ namespace KyrolusSous.Logging.Serilog
             }
 
             // If this is the console sink and no formatter was explicitly provided, inject an ECS or CustomTextFormatter using the per-sink or default options.
+            var masker = new KyrolusSous.Logging.Core.Masking.KyrolusSensitiveDataMasker(options.CustomSensitiveKeywords);
             if (config.CommonType == CommonSinkType.Console && config.SinkOptions is LoggingOptions.ConsoleSinkOptions consoleSinkOptions && consoleSinkOptions.Formatter is null)
             {
                 consoleSinkOptions.Formatter = options.EnableEcsFormatting
-                    ? new KyrolusSous.Logging.Serilog.Formatters.KyrolusEcsJsonFormatter()
-                    : new CustomTextFormatter(formatterOptions);
+                    ? new KyrolusSous.Logging.Serilog.Formatters.KyrolusEcsJsonFormatter(dataMasker: masker)
+                    : new CustomTextFormatter(formatterOptions, dataMasker: masker);
             }
 
             var parameters = ConvertOptionsToDictionary(config.SinkOptions);
 
             PrepareSinkParameters(parameters, config.CommonType, environment, options);
 
-            if (config.CommonType == CommonSinkType.Console && !parameters.ContainsKey("formatter"))
+            if ((config.CommonType == CommonSinkType.Console || (options.EnableEcsFormatting && config.CommonType == CommonSinkType.File)) &&
+                !parameters.ContainsKey("formatter"))
             {
+                if (options.EnableEcsFormatting)
+                {
+                    parameters.Remove("outputTemplate");
+                }
                 parameters["formatter"] = options.EnableEcsFormatting
-                    ? new KyrolusSous.Logging.Serilog.Formatters.KyrolusEcsJsonFormatter()
-                    : new CustomTextFormatter(formatterOptions);
+                    ? new KyrolusSous.Logging.Serilog.Formatters.KyrolusEcsJsonFormatter(dataMasker: masker)
+                    : new CustomTextFormatter(formatterOptions, dataMasker: masker);
             }
 
             var label = config.CommonType != CommonSinkType.None

@@ -86,26 +86,42 @@ public sealed class KyrolusSensitiveDataMasker : IKyrolusDataMasker
 
     private static bool IsKeywordMatch(string propertyName, string keyword)
     {
-        var index = propertyName.IndexOf(keyword, StringComparison.OrdinalIgnoreCase);
-        if (index < 0)
+        var searchFrom = 0;
+        while (searchFrom < propertyName.Length)
         {
-            return false;
+            var index = propertyName.IndexOf(keyword, searchFrom, StringComparison.OrdinalIgnoreCase);
+            if (index < 0)
+            {
+                return false;
+            }
+
+            // Long and specific keywords (>= 6 chars like "password", "creditcard", "clientsecret") are safe with direct substring match
+            if (keyword.Length >= 6)
+            {
+                return true;
+            }
+
+            // For short keywords ("key", "pwd", "auth", "cvv", "ssn"), check word boundaries to avoid false positives like "Author" or "Keyboard"
+            var beforeIndex = index - 1;
+            var afterIndex = index + keyword.Length;
+
+            var validStart = beforeIndex < 0
+                || !char.IsLetter(propertyName[beforeIndex])
+                || (char.IsLower(propertyName[beforeIndex]) && char.IsUpper(propertyName[index]))
+                || (char.IsUpper(propertyName[beforeIndex]) && char.IsUpper(propertyName[index]) && propertyName.Length > afterIndex && char.IsLower(propertyName[index + 1]));
+            var validEnd = afterIndex >= propertyName.Length
+                || !char.IsLetter(propertyName[afterIndex])
+                || char.IsUpper(propertyName[afterIndex]);
+
+            if (validStart && validEnd)
+            {
+                return true;
+            }
+
+            searchFrom = index + 1;
         }
 
-        // Long and specific keywords (>= 6 chars like "password", "creditcard", "clientsecret") are safe with direct substring match
-        if (keyword.Length >= 6)
-        {
-            return true;
-        }
-
-        // For short keywords ("key", "pwd", "auth", "cvv", "ssn"), check word boundaries to avoid false positives like "Author" or "Keyboard"
-        var beforeIndex = index - 1;
-        var afterIndex = index + keyword.Length;
-
-        var validStart = beforeIndex < 0 || !char.IsLetter(propertyName[beforeIndex]) || (char.IsLower(propertyName[beforeIndex]) && char.IsUpper(propertyName[index]));
-        var validEnd = afterIndex >= propertyName.Length || !char.IsLetter(propertyName[afterIndex]) || char.IsUpper(propertyName[afterIndex]);
-
-        return validStart && validEnd;
+        return false;
     }
 
     /// <summary>
@@ -150,6 +166,13 @@ public sealed class KyrolusSensitiveDataMasker : IKyrolusDataMasker
             return properties ?? new Dictionary<string, object?>();
         }
 
+        return SanitizeReadOnlyDictionary(properties, depth: 0);
+    }
+
+    private const int MaxSanitizeDepth = 8;
+
+    private IReadOnlyDictionary<string, object?> SanitizeReadOnlyDictionary(IReadOnlyDictionary<string, object?> properties, int depth)
+    {
         var result = new Dictionary<string, object?>(properties.Count, StringComparer.Ordinal);
         foreach (var (key, val) in properties)
         {
@@ -157,16 +180,77 @@ public sealed class KyrolusSensitiveDataMasker : IKyrolusDataMasker
             {
                 result[key] = val is string s ? MaskString(s) : "***MASKED***";
             }
-            else if (val is string strVal)
-            {
-                result[key] = _stringRedactor.Redact(strVal);
-            }
             else
             {
-                result[key] = val;
+                result[key] = SanitizeValue(val, depth + 1);
             }
         }
 
         return result;
+    }
+
+    private object? SanitizeValue(object? val, int depth)
+    {
+        if (val is null)
+        {
+            return null;
+        }
+
+        if (val is string strVal)
+        {
+            return _stringRedactor.Redact(strVal);
+        }
+
+        if (val is Uri uri)
+        {
+            return _stringRedactor.Redact(uri.ToString());
+        }
+
+        if (val is System.Text.StringBuilder sb)
+        {
+            return _stringRedactor.Redact(sb.ToString());
+        }
+
+        if (depth > MaxSanitizeDepth)
+        {
+            return val;
+        }
+
+        if (val is IReadOnlyDictionary<string, object?> readOnlyDict)
+        {
+            return SanitizeReadOnlyDictionary(readOnlyDict, depth);
+        }
+
+        if (val is System.Collections.IDictionary dict)
+        {
+            var sanitized = new Dictionary<string, object?>(dict.Count, StringComparer.Ordinal);
+            foreach (System.Collections.DictionaryEntry entry in dict)
+            {
+                var key = entry.Key?.ToString() ?? string.Empty;
+                if (IsSensitivePropertyName(key))
+                {
+                    sanitized[key] = entry.Value is string s ? MaskString(s) : "***MASKED***";
+                }
+                else
+                {
+                    sanitized[key] = SanitizeValue(entry.Value, depth + 1);
+                }
+            }
+
+            return sanitized;
+        }
+
+        if (val is System.Collections.IEnumerable enumerable)
+        {
+            var items = new List<object?>();
+            foreach (var item in enumerable)
+            {
+                items.Add(SanitizeValue(item, depth + 1));
+            }
+
+            return items;
+        }
+
+        return val;
     }
 }

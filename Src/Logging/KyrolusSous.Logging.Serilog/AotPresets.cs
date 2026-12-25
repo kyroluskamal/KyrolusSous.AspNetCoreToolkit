@@ -1,3 +1,4 @@
+using KyrolusSous.Logging.Core.Masking;
 using KyrolusSous.Logging.Serilog.Formatters;
 using KyrolusSous.Logging.Serilog.Theming;
 using Serilog.Configuration;
@@ -32,20 +33,37 @@ public static class AotPresets
             options.AotEnricherRegistrations.Insert(0, DefaultAotFromLogContext);
         }
 
+        var masker = new KyrolusSensitiveDataMasker(options.CustomSensitiveKeywords);
+
         options.AotSinkRegistrations.Insert(0, cfg =>
         {
             ITextFormatter formatter = options.EnableEcsFormatting
-                ? new KyrolusEcsJsonFormatter()
-                : new CustomTextFormatter(options.FormatterOptionsBySink.GetValueOrDefault("Console", options.DefaultFormatterOptions));
+                ? new KyrolusEcsJsonFormatter(dataMasker: masker)
+                : new CustomTextFormatter(
+                    options.FormatterOptionsBySink.GetValueOrDefault("Console", options.DefaultFormatterOptions),
+                    dataMasker: masker);
 
             cfg.WriteTo.Console(formatter: formatter);
         });
 
         options.AotSinkRegistrations.Add(cfg =>
-            cfg.WriteTo.File(
-                path: Path.Combine(environment.ContentRootPath, "Logs", "log-.txt"),
-                rollingInterval: RollingInterval.Day,
-                outputTemplate: options.DefaultOutputTemplate));
+        {
+            var filePath = Path.Combine(environment.ContentRootPath, "Logs", "log-.txt");
+            if (options.EnableEcsFormatting)
+            {
+                cfg.WriteTo.File(
+                    formatter: new KyrolusEcsJsonFormatter(dataMasker: masker),
+                    path: filePath,
+                    rollingInterval: RollingInterval.Day);
+            }
+            else
+            {
+                cfg.WriteTo.File(
+                    path: filePath,
+                    rollingInterval: RollingInterval.Day,
+                    outputTemplate: options.DefaultOutputTemplate);
+            }
+        });
 
         options.AotDefaultsApplied = true;
     }

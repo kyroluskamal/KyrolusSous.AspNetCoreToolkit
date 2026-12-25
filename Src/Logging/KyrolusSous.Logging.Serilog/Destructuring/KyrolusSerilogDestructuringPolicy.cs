@@ -1,6 +1,7 @@
 using System.Diagnostics.CodeAnalysis;
 using KyrolusSous.Logging.Abstractions.Attributes;
 using KyrolusSous.Logging.Core.Masking;
+using KyrolusSous.Logging.Core.Redaction;
 using Serilog.Core;
 using Serilog.Events;
 
@@ -9,15 +10,25 @@ namespace KyrolusSous.Logging.Serilog.Destructuring;
 /// <summary>
 /// Serilog destructuring policy that automatically masks sensitive properties and PII during structured object serialization.
 /// </summary>
-public sealed class KyrolusSerilogDestructuringPolicy(IKyrolusDataMasker? masker = null) : IDestructuringPolicy
+public sealed class KyrolusSerilogDestructuringPolicy(
+    IKyrolusDataMasker? masker = null,
+    IKyrolusStringRedactor? stringRedactor = null) : IDestructuringPolicy
 {
+    private const int MaxDepth = 8;
     private readonly IKyrolusDataMasker _masker = masker ?? new KyrolusSensitiveDataMasker();
+    private readonly IKyrolusStringRedactor _stringRedactor = stringRedactor ?? new KyrolusStringRedactor();
 
     /// <inheritdoc/>
     public bool TryDestructure(object value, ILogEventPropertyValueFactory propertyValueFactory, [NotNullWhen(true)] out LogEventPropertyValue? result)
     {
         ArgumentNullException.ThrowIfNull(value);
         ArgumentNullException.ThrowIfNull(propertyValueFactory);
+
+        if (value is System.Collections.IDictionary dict)
+        {
+            result = DestructureDictionary(dict, propertyValueFactory, depth: 0);
+            return true;
+        }
 
         var type = value.GetType();
 
@@ -56,6 +67,14 @@ public sealed class KyrolusSerilogDestructuringPolicy(IKyrolusDataMasker? masker
                 var maskedText = _masker.MaskString(rawValue?.ToString(), maskedAttr);
                 propVal = new ScalarValue(maskedText);
             }
+            else if (rawValue is string strVal)
+            {
+                propVal = new ScalarValue(_stringRedactor.Redact(strVal));
+            }
+            else if (rawValue is System.Collections.IDictionary nestedDict)
+            {
+                propVal = DestructureDictionary(nestedDict, propertyValueFactory, depth: 1);
+            }
             else
             {
                 propVal = propertyValueFactory.CreatePropertyValue(rawValue, destructureObjects: true);
@@ -66,5 +85,39 @@ public sealed class KyrolusSerilogDestructuringPolicy(IKyrolusDataMasker? masker
 
         result = new StructureValue(logProperties, type.Name);
         return true;
+    }
+
+    private DictionaryValue DestructureDictionary(
+        System.Collections.IDictionary dict,
+        ILogEventPropertyValueFactory propertyValueFactory,
+        int depth)
+    {
+        var entries = new List<KeyValuePair<ScalarValue, LogEventPropertyValue>>(dict.Count);
+        foreach (System.Collections.DictionaryEntry entry in dict)
+        {
+            var keyText = entry.Key?.ToString() ?? string.Empty;
+            LogEventPropertyValue valNode;
+
+            if (_masker.IsSensitivePropertyName(keyText))
+            {
+                valNode = new ScalarValue(_masker.MaskString(entry.Value?.ToString()));
+            }
+            else if (entry.Value is string strVal)
+            {
+                valNode = new ScalarValue(_stringRedactor.Redact(strVal));
+            }
+            else if (depth < MaxDepth && entry.Value is System.Collections.IDictionary nestedDict)
+            {
+                valNode = DestructureDictionary(nestedDict, propertyValueFactory, depth + 1);
+            }
+            else
+            {
+                valNode = propertyValueFactory.CreatePropertyValue(entry.Value, destructureObjects: true);
+            }
+
+            entries.Add(new KeyValuePair<ScalarValue, LogEventPropertyValue>(new ScalarValue(keyText), valNode));
+        }
+
+        return new DictionaryValue(entries);
     }
 }

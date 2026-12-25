@@ -29,7 +29,7 @@ public sealed class KyrolusSerilogRateLimitingFilter : ILogEventFilter
         }
 
         var key = $"{logEvent.Level}:{logEvent.MessageTemplate.Text}";
-        var decision = _rateLimiter.Check(key);
+        var decision = _rateLimiter.Check(key, allowWhenTableFull: logEvent.Level >= LogEventLevel.Error);
 
         if (decision.ShouldLog)
         {

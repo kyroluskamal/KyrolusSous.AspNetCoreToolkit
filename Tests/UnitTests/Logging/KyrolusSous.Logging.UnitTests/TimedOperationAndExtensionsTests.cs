@@ -29,7 +29,7 @@ public sealed class TimedOperationAndExtensionsTests
         logger.Entries.Count.ShouldBe(1);
         var entry = logger.Entries[0];
         entry.Level.ShouldBe(LogLevel.Information);
-        entry.Message.ShouldContain("DatabaseQuery");
+        entry.Message.ShouldContain("{OperationName}");
         entry.Properties.ShouldNotBeNull();
         entry.Properties["OperationName"].ShouldBe("DatabaseQuery");
         entry.Properties["ExceededThreshold"].ShouldBe(false);

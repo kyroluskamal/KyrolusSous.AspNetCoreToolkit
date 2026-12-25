@@ -58,7 +58,15 @@ public sealed class KyrolusLogRateLimiter
     /// </summary>
     /// <param name="messageKey">Unique key or template for the log event.</param>
     /// <returns>Decision indicating if the event should be logged and how many prior events were suppressed.</returns>
-    public RateLimitDecision Check(string messageKey)
+    public RateLimitDecision Check(string messageKey) => Check(messageKey, allowWhenTableFull: false);
+
+    /// <summary>
+    /// Evaluates whether a log event with the given key/template should be logged or suppressed.
+    /// </summary>
+    /// <param name="messageKey">Unique key or template for the log event.</param>
+    /// <param name="allowWhenTableFull">When <see langword="true"/>, allows untracked high-severity events instead of dropping them when the tracker table is saturated.</param>
+    /// <returns>Decision indicating if the event should be logged and how many prior events were suppressed.</returns>
+    public RateLimitDecision Check(string messageKey, bool allowWhenTableFull)
     {
         if (string.IsNullOrEmpty(messageKey))
         {
@@ -75,8 +83,9 @@ public sealed class KyrolusLogRateLimiter
 
             if (_trackers.Count >= MaxTrackedKeys)
             {
-                // Avoid wiping active rate-limit counters during a high-cardinality key flood.
-                return new RateLimitDecision { ShouldLog = false, SuppressedCount = 0 };
+                // Avoid wiping active rate-limit counters during a high-cardinality key flood,
+                // while still allowing critical/error alerts when requested.
+                return new RateLimitDecision { ShouldLog = allowWhenTableFull, SuppressedCount = 0 };
             }
 
             tracker = _trackers.GetOrAdd(messageKey, _ => new RateTracker

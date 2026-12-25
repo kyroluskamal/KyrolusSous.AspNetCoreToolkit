@@ -101,13 +101,14 @@ public sealed class KyrolusEcsJsonFormatter : ITextFormatter
                     continue;
                 }
 
+                writer.WritePropertyName(key);
                 if (_dataMasker.IsSensitivePropertyName(key))
                 {
-                    writer.WriteString(key, "***MASKED***");
+                    writer.WriteStringValue("***MASKED***");
                 }
                 else
                 {
-                    writer.WriteString(key, _exceptionSanitizer.SanitizeMessage(val.ToString().Trim('"')));
+                    WriteSanitizedPropertyValue(writer, val, depth: 0);
                 }
             }
             writer.WriteEndObject();
@@ -116,6 +117,72 @@ public sealed class KyrolusEcsJsonFormatter : ITextFormatter
         }
 
         output.WriteLine(Encoding.UTF8.GetString(memoryStream.GetBuffer(), 0, (int)memoryStream.Length));
+    }
+
+    private const int MaxPropertyDepth = 8;
+
+    private void WriteSanitizedPropertyValue(Utf8JsonWriter writer, LogEventPropertyValue value, int depth)
+    {
+        if (depth >= MaxPropertyDepth)
+        {
+            writer.WriteStringValue(_exceptionSanitizer.SanitizeMessage(value.ToString().Trim('"')));
+            return;
+        }
+
+        switch (value)
+        {
+            case ScalarValue scalar:
+                writer.WriteStringValue(_exceptionSanitizer.SanitizeMessage(scalar.Value?.ToString()));
+                break;
+
+            case StructureValue structure:
+                writer.WriteStartObject();
+                foreach (var prop in structure.Properties)
+                {
+                    writer.WritePropertyName(prop.Name);
+                    if (_dataMasker.IsSensitivePropertyName(prop.Name))
+                    {
+                        writer.WriteStringValue("***MASKED***");
+                    }
+                    else
+                    {
+                        WriteSanitizedPropertyValue(writer, prop.Value, depth + 1);
+                    }
+                }
+                writer.WriteEndObject();
+                break;
+
+            case DictionaryValue dictionary:
+                writer.WriteStartObject();
+                foreach (var (dictKey, dictVal) in dictionary.Elements)
+                {
+                    var keyName = dictKey.Value?.ToString() ?? string.Empty;
+                    writer.WritePropertyName(keyName);
+                    if (_dataMasker.IsSensitivePropertyName(keyName))
+                    {
+                        writer.WriteStringValue("***MASKED***");
+                    }
+                    else
+                    {
+                        WriteSanitizedPropertyValue(writer, dictVal, depth + 1);
+                    }
+                }
+                writer.WriteEndObject();
+                break;
+
+            case SequenceValue sequence:
+                writer.WriteStartArray();
+                foreach (var item in sequence.Elements)
+                {
+                    WriteSanitizedPropertyValue(writer, item, depth + 1);
+                }
+                writer.WriteEndArray();
+                break;
+
+            default:
+                writer.WriteStringValue(_exceptionSanitizer.SanitizeMessage(value.ToString().Trim('"')));
+                break;
+        }
     }
 
     private static string FormatLevel(LogEventLevel level) => level switch

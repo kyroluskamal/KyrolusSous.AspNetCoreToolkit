@@ -64,13 +64,13 @@ public sealed class KyrolusHttpLoggingMiddleware
             }
 
             Stream? originalResponseBodyStream = null;
-            MemoryStream? responseMemoryStream = null;
+            BoundedCaptureStream? captureStream = null;
 
             if (_options.IncludeResponseBody)
             {
                 originalResponseBodyStream = context.Response.Body;
-                responseMemoryStream = new MemoryStream();
-                context.Response.Body = responseMemoryStream;
+                captureStream = new BoundedCaptureStream(originalResponseBodyStream, _options.MaxBodyLength);
+                context.Response.Body = captureStream;
             }
 
             try
@@ -79,9 +79,9 @@ public sealed class KyrolusHttpLoggingMiddleware
                 var elapsedMs = Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds;
 
                 string? responseBody = null;
-                if (_options.IncludeResponseBody && responseMemoryStream is not null && originalResponseBodyStream is not null)
+                if (_options.IncludeResponseBody && captureStream is not null)
                 {
-                    responseBody = await ReadResponseBodyAsync(responseMemoryStream, originalResponseBodyStream).ConfigureAwait(false);
+                    responseBody = FormatCapturedResponseBody(captureStream);
                 }
 
                 LogCompletedRequest(context, elapsedMs, correlationId, tenantId, requestBody, responseBody);
@@ -90,13 +90,6 @@ public sealed class KyrolusHttpLoggingMiddleware
             {
                 var elapsedMs = Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds;
                 LogFailedRequest(context, elapsedMs, correlationId, tenantId, ex);
-
-                if (_options.IncludeResponseBody && responseMemoryStream is not null && originalResponseBodyStream is not null)
-                {
-                    responseMemoryStream.Position = 0;
-                    await responseMemoryStream.CopyToAsync(originalResponseBodyStream).ConfigureAwait(false);
-                }
-
                 throw;
             }
             finally
@@ -105,7 +98,7 @@ public sealed class KyrolusHttpLoggingMiddleware
                 {
                     context.Response.Body = originalResponseBodyStream;
                 }
-                responseMemoryStream?.Dispose();
+                captureStream?.Dispose();
             }
         }
     }
@@ -154,6 +147,22 @@ public sealed class KyrolusHttpLoggingMiddleware
 
     private string? ResolveTenantId(HttpContext context)
     {
+        if (context.Items.TryGetValue("Kyrolus_TenantId", out var itemVal) && itemVal is string itemTenant && !string.IsNullOrWhiteSpace(itemTenant))
+        {
+            return SanitizeHeaderValue(itemTenant, maxLength: 128);
+        }
+
+        if (context.User.Identity?.IsAuthenticated == true)
+        {
+            var claimTenant = context.User.FindFirst("tenant_id")?.Value
+                ?? context.User.FindFirst("tenant")?.Value
+                ?? context.User.FindFirst("tid")?.Value;
+            if (!string.IsNullOrWhiteSpace(claimTenant))
+            {
+                return SanitizeHeaderValue(claimTenant, maxLength: 128);
+            }
+        }
+
         if (context.Request.Headers.TryGetValue(_options.TenantHeaderName, out var headerVal) &&
             !string.IsNullOrWhiteSpace(headerVal))
         {
@@ -201,15 +210,103 @@ public sealed class KyrolusHttpLoggingMiddleware
         return _options.MaskSensitiveData ? SanitizeBody(body) : body;
     }
 
-    private async Task<string?> ReadResponseBodyAsync(MemoryStream responseMemoryStream, Stream originalResponseBodyStream)
+    private string? FormatCapturedResponseBody(BoundedCaptureStream captureStream)
     {
-        responseMemoryStream.Position = 0;
-        var body = await ReadBoundedAsync(responseMemoryStream, _options.MaxBodyLength).ConfigureAwait(false);
-
-        responseMemoryStream.Position = 0;
-        await responseMemoryStream.CopyToAsync(originalResponseBodyStream).ConfigureAwait(false);
-
+        var body = captureStream.GetCapturedText();
         return _options.MaskSensitiveData ? SanitizeBody(body) : body;
+    }
+
+    private sealed class BoundedCaptureStream(Stream inner, int maxBytes) : Stream
+    {
+        private readonly MemoryStream _captured = new(Math.Min(Math.Max(0, maxBytes), 4096));
+        private readonly int _maxBytes = Math.Max(0, maxBytes);
+        private bool _truncated;
+
+        public override bool CanRead => false;
+        public override bool CanSeek => false;
+        public override bool CanWrite => inner.CanWrite;
+        public override long Length => throw new NotSupportedException();
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override void Flush() => inner.Flush();
+        public override Task FlushAsync(CancellationToken cancellationToken) => inner.FlushAsync(cancellationToken);
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count)
+        {
+            Capture(buffer.AsSpan(offset, count));
+            inner.Write(buffer, offset, count);
+        }
+
+        public override void Write(ReadOnlySpan<byte> buffer)
+        {
+            Capture(buffer);
+            inner.Write(buffer);
+        }
+
+        public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+        {
+            Capture(buffer.AsSpan(offset, count));
+            return inner.WriteAsync(buffer, offset, count, cancellationToken);
+        }
+
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            Capture(buffer.Span);
+            return inner.WriteAsync(buffer, cancellationToken);
+        }
+
+        private void Capture(ReadOnlySpan<byte> data)
+        {
+            if (_maxBytes == 0 || data.IsEmpty)
+            {
+                return;
+            }
+
+            var remaining = _maxBytes - (int)_captured.Length;
+            if (remaining <= 0)
+            {
+                _truncated = true;
+                return;
+            }
+
+            if (data.Length > remaining)
+            {
+                _captured.Write(data.Slice(0, remaining));
+                _truncated = true;
+            }
+            else
+            {
+                _captured.Write(data);
+            }
+        }
+
+        public string GetCapturedText()
+        {
+            if (_captured.Length == 0)
+            {
+                return string.Empty;
+            }
+
+            var text = Encoding.UTF8.GetString(_captured.GetBuffer(), 0, (int)_captured.Length);
+            return _truncated ? text + "... [Truncated]" : text;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                _captured.Dispose();
+            }
+
+            base.Dispose(disposing);
+        }
     }
 
     private static async Task<string> ReadBoundedAsync(Stream stream, int maxChars)
@@ -276,7 +373,7 @@ public sealed class KyrolusHttpLoggingMiddleware
         var props = new Dictionary<string, object?>
         {
             ["HttpMethod"] = context.Request.Method,
-            ["HttpPath"] = context.Request.Path.Value ?? "/",
+            ["HttpPath"] = SanitizeHeaderValue(context.Request.Path.Value, maxLength: 512) ?? "/",
             ["HttpStatusCode"] = statusCode,
             ["ElapsedMilliseconds"] = elapsedMs,
             ["CorrelationId"] = correlationId,
@@ -312,7 +409,7 @@ public sealed class KyrolusHttpLoggingMiddleware
         var props = new Dictionary<string, object?>
         {
             ["HttpMethod"] = context.Request.Method,
-            ["HttpPath"] = context.Request.Path.Value ?? "/",
+            ["HttpPath"] = SanitizeHeaderValue(context.Request.Path.Value, maxLength: 512) ?? "/",
             ["HttpStatusCode"] = 500,
             ["ElapsedMilliseconds"] = elapsedMs,
             ["CorrelationId"] = correlationId,

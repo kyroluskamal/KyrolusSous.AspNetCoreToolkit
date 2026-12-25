@@ -33,7 +33,42 @@ public sealed partial class KyrolusExceptionSanitizer
         }
 
         var result = ConnectionStringPasswordRegex().Replace(message, "$1***$3");
-        return _stringRedactor.Redact(result);
+        result = _stringRedactor.Redact(result);
+        return StripControlCharacters(result);
+    }
+
+    private static string StripControlCharacters(string input)
+    {
+        if (string.IsNullOrEmpty(input))
+        {
+            return input;
+        }
+
+        var hasControl = false;
+        foreach (var ch in input)
+        {
+            if (ch < 0x20 || ch == 0x7F)
+            {
+                hasControl = true;
+                break;
+            }
+        }
+
+        if (!hasControl)
+        {
+            return input;
+        }
+
+        var chars = input.ToCharArray();
+        for (var i = 0; i < chars.Length; i++)
+        {
+            if (chars[i] < 0x20 || chars[i] == 0x7F)
+            {
+                chars[i] = ' ';
+            }
+        }
+
+        return new string(chars);
     }
 
     /// <summary>
@@ -105,9 +140,9 @@ public sealed partial class KyrolusExceptionSanitizer
         return sanitized;
     }
 
-    [GeneratedRegex(@"(?i)((?:password|pwd|user id|uid|secret|token|access[_-]?token|refresh[_-]?token|client[_-]?secret|api[_-]?key|private[_-]?key)\s*=\s*)([^;\r\n]+)(;?)", RegexOptions.None, matchTimeoutMilliseconds: 500)]
+    [GeneratedRegex(@"(?i)((?:password|pwd|user id|uid|secret|token|access[_-]?token|refresh[_-]?token|client[_-]?secret|api[_-]?key|private[_-]?key|account[_-]?key|shared[_-]?access[_-]?key|shared[_-]?access[_-]?signature|access[_-]?key)\s*=\s*)(""[^""]*""|'[^']*'|[^;\r\n]+)(;?)", RegexOptions.None, matchTimeoutMilliseconds: 500)]
     private static partial Regex ConnectionStringPasswordRegex();
 
-    [GeneratedRegex(@"(?i)(?:password|pwd|secret|token|api[_-]?key|apikey|client[_-]?secret|private[_-]?key|authorization|bearer|credit[_-]?card|card[_-]?number|cvv|cvc|ssn)", RegexOptions.None, matchTimeoutMilliseconds: 500)]
+    [GeneratedRegex(@"(?i)(?:password|pwd|secret|token|api[_-]?key|apikey|client[_-]?secret|private[_-]?key|account[_-]?key|shared[_-]?access[_-]?key|shared[_-]?access[_-]?signature|access[_-]?key|authorization|bearer|credit[_-]?card|card[_-]?number|social[_-]?security|cvv|cvc|ssn)", RegexOptions.None, matchTimeoutMilliseconds: 500)]
     private static partial Regex SensitiveKeyRegex();
 }

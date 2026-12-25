@@ -1,4 +1,5 @@
 using KyrolusSous.Logging.Core.Exceptions;
+using KyrolusSous.Logging.Core.Masking;
 using Serilog.Formatting;
 
 namespace KyrolusSous.Logging.Serilog.Theming;
@@ -50,14 +51,19 @@ public class CustomTextFormatter : ITextFormatter
     private const string Reset = "\x1b[0m";
     private readonly TextFormatterOptions _options;
     private readonly KyrolusExceptionSanitizer _exceptionSanitizer;
+    private readonly IKyrolusDataMasker _dataMasker;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="CustomTextFormatter"/> class.
     /// </summary>
-    public CustomTextFormatter(TextFormatterOptions? options = null, KyrolusExceptionSanitizer? exceptionSanitizer = null)
+    public CustomTextFormatter(
+        TextFormatterOptions? options = null,
+        KyrolusExceptionSanitizer? exceptionSanitizer = null,
+        IKyrolusDataMasker? dataMasker = null)
     {
         _options = options ?? new TextFormatterOptions();
         _exceptionSanitizer = exceptionSanitizer ?? new KyrolusExceptionSanitizer();
+        _dataMasker = dataMasker ?? new KyrolusSensitiveDataMasker();
     }
 
     public void Format(LogEvent logEvent, TextWriter output)
@@ -83,17 +89,22 @@ public class CustomTextFormatter : ITextFormatter
         var color = _options.UseColors && _options.LevelColors.TryGetValue(logEvent.Level, out var c) ? c : string.Empty;
         var level = FormatLevel(logEvent.Level);
         var source = _options.ShowSourceContext && logEvent.Properties.TryGetValue("SourceContext", out var src)
-            ? $" (src={src})"
+            ? $" (src={_exceptionSanitizer.SanitizeMessage(src.ToString())})"
             : string.Empty;
 
-        output.WriteLine($"{color}[{logEvent.Timestamp:HH:mm:ss.fff}] [{level}]{source} {logEvent.RenderMessage()}{(_options.UseColors ? Reset : string.Empty)}");
+        var message = _exceptionSanitizer.SanitizeMessage(logEvent.RenderMessage());
+        output.WriteLine($"{color}[{logEvent.Timestamp:HH:mm:ss.fff}] [{level}]{source} {message}{(_options.UseColors ? Reset : string.Empty)}");
     }
 
-    private static void WriteProperties(LogEvent logEvent, TextWriter output)
+    private void WriteProperties(LogEvent logEvent, TextWriter output)
     {
         foreach (var item in logEvent.Properties)
         {
-            output.WriteLine($"  {item.Key}: {item.Value}");
+            var key = _exceptionSanitizer.SanitizeMessage(item.Key);
+            var val = _dataMasker.IsSensitivePropertyName(item.Key)
+                ? "***MASKED***"
+                : _exceptionSanitizer.SanitizeMessage(item.Value.ToString());
+            output.WriteLine($"  {key}: {val}");
         }
     }
 
@@ -137,7 +148,7 @@ public class CustomTextFormatter : ITextFormatter
         }
         if (!string.IsNullOrWhiteSpace(ex.StackTrace))
         {
-            output.WriteLine($"  Stack: {ex.StackTrace}");
+            output.WriteLine($"  Stack: {_exceptionSanitizer.SanitizeMessage(ex.StackTrace)}");
         }
     }
 

@@ -47,8 +47,8 @@ public sealed class KyrolusTimedOperation : IDisposable
 
         var level = exceeded ? LogLevel.Warning : _defaultLevel;
         var message = exceeded
-            ? $"Slow operation detected: '{_operationName}' completed in {elapsedMs:F2}ms (exceeded threshold of {_warnIfExceedsMs!.Value:F2}ms)"
-            : $"Operation '{_operationName}' completed in {elapsedMs:F2}ms";
+            ? "Slow operation detected: {OperationName} completed in {ElapsedMilliseconds:F2}ms (exceeded threshold of {ThresholdMilliseconds:F2}ms)"
+            : "Operation {OperationName} completed in {ElapsedMilliseconds:F2}ms";
 
         var properties = new Dictionary<string, object?>
         {
