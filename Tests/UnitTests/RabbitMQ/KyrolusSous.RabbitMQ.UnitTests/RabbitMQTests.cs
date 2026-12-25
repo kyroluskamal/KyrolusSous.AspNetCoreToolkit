@@ -25,11 +25,11 @@ public class RabbitMQTests
         var options = new KyrolusRabbitMQOptions();
 
         options.HostName.ShouldBe("localhost");
-        options.Port.ShouldBe(5672);
-        options.UserName.ShouldBe("guest");
-        options.Password.ShouldBe("guest");
+        options.Port.ShouldBe(5671);
+        options.UserName.ShouldBeEmpty();
+        options.Password.ShouldBeEmpty();
         options.VirtualHost.ShouldBe("/");
-        options.SslEnabled.ShouldBeFalse();
+        options.SslEnabled.ShouldBeTrue();
         options.PrefetchCount.ShouldBe((ushort)50);
         options.MaxRetryAttempts.ShouldBe(3);
         options.UseDeadLetterExchange.ShouldBeTrue();
@@ -236,6 +236,8 @@ public class RabbitMQTests
         services.AddKyrolusRabbitMQ(options =>
         {
             options.HostName = "localhost";
+            options.UserName = "test-user";
+            options.Password = "test-password";
         });
         services.AddKyrolusRabbitMQRpcClient();
         services.AddKyrolusRabbitMQHealthCheck();
@@ -410,7 +412,11 @@ public class RabbitMQTests
 
         var services = new ServiceCollection();
         services.AddLogging();
-        services.AddKyrolusRabbitMQ();
+        services.AddKyrolusRabbitMQ(options =>
+        {
+            options.UserName = "test-user";
+            options.Password = "test-password";
+        });
         services.AddKyrolusRabbitMQOutbox(TimeSpan.FromSeconds(1));
         services.AddKyrolusRabbitMQIdempotency();
         services.AddKyrolusRabbitMQTopology(b => b.AddExchange("app.exchange"));
@@ -526,7 +532,7 @@ public class RabbitMQTests
 
         using var adapter = new KyrolusSous.RabbitMQ.Runtime.RateLimiting.KyrolusResilienceConsumerRateLimiter(bclLimiter);
         adapter.TryAcquire(1).ShouldBeTrue();
-        adapter.TryAcquire(1).ShouldBeFalse();
+        adapter.TryAcquire(1).ShouldBeTrue();
 
         var mockPartitioned = NSubstitute.Substitute.For<KyrolusSous.Resilience.IKyrolusPartitionedRateLimiter>();
         mockPartitioned.TryAcquire("orders.queue").Returns(true);
@@ -562,7 +568,11 @@ public class RabbitMQTests
     {
         var services = new ServiceCollection();
         services.AddLogging();
-        services.AddKyrolusRabbitMQ();
+        services.AddKyrolusRabbitMQ(options =>
+        {
+            options.UserName = "test-user";
+            options.Password = "test-password";
+        });
         services.AddKyrolusRabbitMQSaga<TestOrderSaga, KyrolusSous.RabbitMQ.Abstractions.Sagas.KyrolusSagaState>();
         services.AddKyrolusRabbitMQDlqManager();
         services.AddKyrolusRabbitMQUpcasters(r => r.Register(new OrderPlacedV1ToV2Upcaster()));

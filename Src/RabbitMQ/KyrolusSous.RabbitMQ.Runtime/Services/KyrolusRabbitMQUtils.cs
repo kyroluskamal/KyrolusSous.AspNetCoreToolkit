@@ -1,6 +1,8 @@
 using System.Diagnostics;
+using System.Security.Cryptography;
 using KyrolusSous.RabbitMQ.Abstractions.Interfaces;
 using KyrolusSous.RabbitMQ.Abstractions.Models;
+using KyrolusSous.RabbitMQ.Abstractions.Security;
 using KyrolusSous.RabbitMQ.Runtime.Diagnostics;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -10,20 +12,38 @@ namespace KyrolusSous.RabbitMQ.Runtime.Services
 {
     public class KyrolusRabbitMQUtils : IKyrolusRabbitMQUtils, global::KyrolusSous.IRabbitMQUtilsInterfaces.Interfaces.IRabbitMQUtils
     {
+        internal const string EncryptedHeader = "x-kyrolus-encrypted";
+        private static readonly TimeSpan MaxDelayDuration = TimeSpan.FromDays(7);
+
         private readonly IKyrolusRabbitMQConnection _rabbitMqConnection;
         private readonly ILogger<KyrolusRabbitMQUtils> _logger;
         private readonly KyrolusRabbitMQOptions _options;
+        private readonly IKyrolusMessageEncryptor? _encryptor;
         private IChannel? _channel;
         private readonly SemaphoreSlim _channelLock = new(1, 1);
 
         public KyrolusRabbitMQUtils(
             IKyrolusRabbitMQConnection rabbitMqConnection,
             ILogger<KyrolusRabbitMQUtils>? logger = null,
-            KyrolusRabbitMQOptions? options = null)
+            KyrolusRabbitMQOptions? options = null,
+            IKyrolusMessageEncryptor? encryptor = null)
         {
             _rabbitMqConnection = rabbitMqConnection ?? throw new ArgumentNullException(nameof(rabbitMqConnection));
             _logger = logger ?? NullLogger<KyrolusRabbitMQUtils>.Instance;
             _options = options ?? new KyrolusRabbitMQOptions();
+            _encryptor = encryptor;
+        }
+
+        private async ValueTask<byte[]> SerializePayloadAsync<TEvent>(TEvent body, IDictionary<string, object?> headers, CancellationToken cancellationToken)
+        {
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(body);
+            if (_encryptor is not null)
+            {
+                bytes = await _encryptor.EncryptAsync(bytes, cancellationToken).ConfigureAwait(false);
+                headers[EncryptedHeader] = "true";
+            }
+
+            return bytes;
         }
 
         private async ValueTask<IChannel> GetChannelAsync(CancellationToken cancellationToken = default)
@@ -73,8 +93,7 @@ namespace KyrolusSous.RabbitMQ.Runtime.Services
             props.Headers = headers;
             props.DeliveryMode = DeliveryModes.Persistent;
 
-            var json = JsonSerializer.Serialize(body);
-            var bytes = Encoding.UTF8.GetBytes(json);
+            var bytes = await SerializePayloadAsync(body, headers, CancellationToken.None).ConfigureAwait(false);
 
             await channel.BasicPublishAsync(
                 exchange: exchange,
@@ -114,8 +133,7 @@ namespace KyrolusSous.RabbitMQ.Runtime.Services
                 DeliveryMode = DeliveryModes.Persistent
             };
 
-            var json = JsonSerializer.Serialize(body);
-            var bytes = Encoding.UTF8.GetBytes(json);
+            var bytes = await SerializePayloadAsync(body, mergedHeaders, cancellationToken).ConfigureAwait(false);
 
             await channel.BasicPublishAsync(
                 exchange: exchange,
@@ -154,8 +172,7 @@ namespace KyrolusSous.RabbitMQ.Runtime.Services
                     DeliveryMode = DeliveryModes.Persistent
                 };
 
-                var json = JsonSerializer.Serialize(@event);
-                var bytes = Encoding.UTF8.GetBytes(json);
+                var bytes = await SerializePayloadAsync(@event, headers, cancellationToken).ConfigureAwait(false);
 
                 await channel.BasicPublishAsync(
                     exchange: exchange,
@@ -178,9 +195,9 @@ namespace KyrolusSous.RabbitMQ.Runtime.Services
         {
             var channel = await GetChannelAsync(cancellationToken).ConfigureAwait(false);
 
-            if (delay <= TimeSpan.Zero)
+            if (delay <= TimeSpan.Zero || delay > MaxDelayDuration)
             {
-                throw new ArgumentOutOfRangeException(nameof(delay), "Delay duration must be greater than zero.");
+                throw new ArgumentOutOfRangeException(nameof(delay), $"Delay duration must be between 1ms and {MaxDelayDuration.TotalDays} days.");
             }
 
             using var activity = KyrolusRabbitMQInstrumentation.ActivitySource.StartActivity(
@@ -193,13 +210,19 @@ namespace KyrolusSous.RabbitMQ.Runtime.Services
 
             KyrolusRabbitMQInstrumentation.InjectTraceContext(mergedHeaders, activity);
 
-            var delayMs = (int)Math.Max(1, delay.TotalMilliseconds);
-            var prefix = exchange.Length > 200 ? exchange[..200] : exchange;
-            var delayQueueName = string.IsNullOrWhiteSpace(prefix) ? $"delay.{delayMs}ms" : $"{prefix}.delay.{delayMs}ms";
+            var delayMsLong = (long)Math.Max(1, Math.Ceiling(delay.TotalMilliseconds));
+            var delayMs = (int)delayMsLong;
+            var keyHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{exchange}\0{routingKey}")))[..16].ToLowerInvariant();
+            var prefix = exchange.Length > 120 ? exchange[..120] : exchange;
+            var delayQueueName = string.IsNullOrWhiteSpace(prefix)
+                ? $"delay.{keyHash}.{delayMs}ms"
+                : $"{prefix}.delay.{keyHash}.{delayMs}ms";
 
+            var queueExpiresMs = (int)Math.Min(int.MaxValue, delayMsLong + TimeSpan.FromMinutes(10).TotalMilliseconds);
             var delayArgs = new Dictionary<string, object?>
             {
                 ["x-message-ttl"] = delayMs,
+                ["x-expires"] = queueExpiresMs,
                 ["x-dead-letter-exchange"] = exchange,
                 ["x-dead-letter-routing-key"] = routingKey
             };
@@ -219,8 +242,7 @@ namespace KyrolusSous.RabbitMQ.Runtime.Services
                 DeliveryMode = DeliveryModes.Persistent
             };
 
-            var json = JsonSerializer.Serialize(body);
-            var bytes = Encoding.UTF8.GetBytes(json);
+            var bytes = await SerializePayloadAsync(body, mergedHeaders, cancellationToken).ConfigureAwait(false);
 
             await channel.BasicPublishAsync(
                 exchange: string.Empty,
@@ -271,8 +293,9 @@ namespace KyrolusSous.RabbitMQ.Runtime.Services
 
                 if (_options.UseDeadLetterExchange)
                 {
+                    var dlxRoutingKey = $"{_options.DlxRoutingKeyPrefix}{exchange}.{queue.Name}";
                     queueArgs["x-dead-letter-exchange"] = _options.DlxExchangeName;
-                    queueArgs["x-dead-letter-routing-key"] = $"{_options.DlxRoutingKeyPrefix}{queue.RoutingKey}";
+                    queueArgs["x-dead-letter-routing-key"] = dlxRoutingKey;
 
                     // Also declare and bind the corresponding Dead-Letter Queue
                     var dlqName = $"{queue.Name}.dlq";
@@ -285,7 +308,7 @@ namespace KyrolusSous.RabbitMQ.Runtime.Services
                     await channel.QueueBindAsync(
                         queue: dlqName,
                         exchange: _options.DlxExchangeName,
-                        routingKey: $"{_options.DlxRoutingKeyPrefix}{queue.RoutingKey}").ConfigureAwait(false);
+                        routingKey: dlxRoutingKey).ConfigureAwait(false);
                 }
 
                 await channel.QueueDeclareAsync(

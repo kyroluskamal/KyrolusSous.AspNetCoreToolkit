@@ -6,11 +6,11 @@ namespace KyrolusSous.RabbitMQ.Abstractions.Models
     public sealed class KyrolusRabbitMQOptions
     {
         public string HostName { get; set; } = "localhost";
-        public int Port { get; set; } = 5672;
-        public string UserName { get; set; } = "guest";
-        public string Password { get; set; } = "guest";
+        public int Port { get; set; } = 5671;
+        public string UserName { get; set; } = string.Empty;
+        public string Password { get; set; } = string.Empty;
         public string VirtualHost { get; set; } = "/";
-        public bool SslEnabled { get; set; }
+        public bool SslEnabled { get; set; } = true;
         public string? SslServerName { get; set; }
         public ushort PrefetchCount { get; set; } = 50;
         public TimeSpan RequestedHeartbeat { get; set; } = TimeSpan.FromSeconds(60);
@@ -40,11 +40,11 @@ namespace KyrolusSous.IRabbitMQUtilsInterfaces.Models
     public sealed class KyrolusRabbitMQOptions
     {
         public string HostName { get; set; } = "localhost";
-        public int Port { get; set; } = 5672;
-        public string UserName { get; set; } = "guest";
-        public string Password { get; set; } = "guest";
+        public int Port { get; set; } = 5671;
+        public string UserName { get; set; } = string.Empty;
+        public string Password { get; set; } = string.Empty;
         public string VirtualHost { get; set; } = "/";
-        public bool SslEnabled { get; set; }
+        public bool SslEnabled { get; set; } = true;
         public string? SslServerName { get; set; }
         public ushort PrefetchCount { get; set; } = 50;
         public TimeSpan RequestedHeartbeat { get; set; } = TimeSpan.FromSeconds(60);

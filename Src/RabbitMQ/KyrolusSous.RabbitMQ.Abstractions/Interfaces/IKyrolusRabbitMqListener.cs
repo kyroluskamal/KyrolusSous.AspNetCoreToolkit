@@ -5,7 +5,7 @@ namespace KyrolusSous.RabbitMQ.Abstractions.Interfaces
     /// </summary>
     public interface IKyrolusRabbitMqListener
     {
-        Task ConsumeAsync<TEvent>(string queue, Func<TEvent, Task> action, bool durable = true, bool exclusive = false, bool autoDelete = false, bool autoAck = true, IDictionary<string, object?>? arguments = null);
+        Task ConsumeAsync<TEvent>(string queue, Func<TEvent, Task> action, bool durable = true, bool exclusive = false, bool autoDelete = false, bool autoAck = false, IDictionary<string, object?>? arguments = null);
         Task ConsumeWithContextAsync<TEvent>(string queue, Func<TEvent, IDictionary<string, object?>?, Task> action, bool durable = true, bool exclusive = false, bool autoDelete = false, bool autoAck = false, IDictionary<string, object?>? arguments = null);
     }
 }

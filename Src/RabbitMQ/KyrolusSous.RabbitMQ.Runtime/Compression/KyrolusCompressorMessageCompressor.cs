@@ -9,7 +9,7 @@ namespace KyrolusSous.RabbitMQ.Runtime.Compression;
 /// </summary>
 public class KyrolusCompressorMessageCompressor(
     IKyrolusCompressor compressor,
-    long maxDecompressedBytes = 50 * 1024 * 1024) : IKyrolusMessageCompressor
+    long maxDecompressedBytes = KyrolusCompressionLimits.DefaultMaxDecompressedBytes) : IKyrolusMessageCompressor
 {
     private readonly IKyrolusCompressor _compressor = compressor ?? throw new ArgumentNullException(nameof(compressor));
     private readonly long _maxDecompressedBytes = Math.Max(1024, maxDecompressedBytes);
@@ -25,11 +25,10 @@ public class KyrolusCompressorMessageCompressor(
     public byte[] Decompress(byte[] compressedBytes)
     {
         ArgumentNullException.ThrowIfNull(compressedBytes);
-        var decompressed = _compressor.Decompress(compressedBytes);
-        if (decompressed.Length > _maxDecompressedBytes)
-        {
-            throw new InvalidOperationException($"Decompressed payload exceeds maximum allowable size of {_maxDecompressedBytes} bytes (Decompression bomb protection).");
-        }
-        return decompressed;
+        using var inputStream = new MemoryStream(compressedBytes, writable: false);
+        using var decompressionStream = _compressor.CreateDecompressionStream(inputStream, leaveOpen: false);
+        using var outputStream = new MemoryStream();
+        KyrolusCompressionLimits.CopyToBounded(decompressionStream, outputStream, _maxDecompressedBytes);
+        return outputStream.ToArray();
     }
 }

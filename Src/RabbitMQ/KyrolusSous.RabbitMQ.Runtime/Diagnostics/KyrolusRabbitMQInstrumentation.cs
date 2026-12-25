@@ -63,8 +63,28 @@ public static class KyrolusRabbitMQInstrumentation
     {
         if (activity is null || ex is null) return;
 
-        activity.SetStatus(ActivityStatusCode.Error, ex.Message);
+        var safeMessage = SanitizeErrorText(ex.Message);
+        activity.SetStatus(ActivityStatusCode.Error, safeMessage);
         activity.SetTag("error.type", ex.GetType().FullName);
-        activity.SetTag("error.message", ex.Message);
+        activity.SetTag("error.message", safeMessage);
+    }
+
+    internal static string SanitizeErrorText(string? message, int maxLength = 512)
+    {
+        if (string.IsNullOrWhiteSpace(message))
+        {
+            return string.Empty;
+        }
+
+        var len = Math.Min(message.Length, maxLength);
+        var chars = new char[len];
+        for (var i = 0; i < len; i++)
+        {
+            var ch = message[i];
+            chars[i] = (ch < 0x20 || ch == 0x7F) ? ' ' : ch;
+        }
+
+        var sanitized = new string(chars);
+        return message.Length > maxLength ? sanitized + "... [Truncated]" : sanitized;
     }
 }

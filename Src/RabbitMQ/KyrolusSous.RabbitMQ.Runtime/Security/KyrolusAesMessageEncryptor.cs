@@ -44,7 +44,9 @@ public class KyrolusAesMessageEncryptor : IKyrolusMessageEncryptor, IDisposable
     {
     }
 
-    public byte[] Encrypt(byte[] plainBytes)
+    public byte[] Encrypt(byte[] plainBytes) => Encrypt(plainBytes, associatedData: ReadOnlySpan<byte>.Empty);
+
+    public byte[] Encrypt(byte[] plainBytes, ReadOnlySpan<byte> associatedData)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(plainBytes);
@@ -56,7 +58,7 @@ public class KyrolusAesMessageEncryptor : IKyrolusMessageEncryptor, IDisposable
         var cipherBytes = new byte[plainBytes.Length];
 
         using var aesGcm = new AesGcm(_key, TagSize);
-        aesGcm.Encrypt(nonce, plainBytes, cipherBytes, tag);
+        aesGcm.Encrypt(nonce, plainBytes, cipherBytes, tag, associatedData);
 
         // Combined output: Nonce + Tag + Ciphertext
         var result = new byte[NonceSize + TagSize + cipherBytes.Length];
@@ -67,7 +69,9 @@ public class KyrolusAesMessageEncryptor : IKyrolusMessageEncryptor, IDisposable
         return result;
     }
 
-    public byte[] Decrypt(byte[] cipherBytes)
+    public byte[] Decrypt(byte[] cipherBytes) => Decrypt(cipherBytes, associatedData: ReadOnlySpan<byte>.Empty);
+
+    public byte[] Decrypt(byte[] cipherBytes, ReadOnlySpan<byte> associatedData)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(cipherBytes);
@@ -88,7 +92,7 @@ public class KyrolusAesMessageEncryptor : IKyrolusMessageEncryptor, IDisposable
         Buffer.BlockCopy(cipherBytes, NonceSize + TagSize, encryptedData, 0, cipherTextLength);
 
         using var aesGcm = new AesGcm(_key, TagSize);
-        aesGcm.Decrypt(nonce, encryptedData, tag, plainBytes);
+        aesGcm.Decrypt(nonce, encryptedData, tag, plainBytes, associatedData);
 
         return plainBytes;
     }

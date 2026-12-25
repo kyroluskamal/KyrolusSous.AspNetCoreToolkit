@@ -49,11 +49,19 @@ public sealed class KyrolusRabbitMQRpcClient : IKyrolusRabbitMQRpcClient, IDispo
             var consumer = new AsyncEventingBasicConsumer(_channel);
             consumer.ReceivedAsync += (sender, ea) =>
             {
+                const int maxMessageSizeBytes = 10 * 1024 * 1024;
                 var correlationId = ea.BasicProperties.CorrelationId;
                 if (!string.IsNullOrWhiteSpace(correlationId) && _pendingRequests.TryRemove(correlationId, out var tcs))
                 {
-                    var responseJson = Encoding.UTF8.GetString(ea.Body.ToArray());
-                    tcs.TrySetResult(responseJson);
+                    if (ea.Body.Length > maxMessageSizeBytes)
+                    {
+                        tcs.TrySetException(new InvalidDataException($"RPC response size ({ea.Body.Length} bytes) exceeds maximum allowed size of {maxMessageSizeBytes} bytes."));
+                    }
+                    else
+                    {
+                        var responseJson = Encoding.UTF8.GetString(ea.Body.Span);
+                        tcs.TrySetResult(responseJson);
+                    }
                 }
 
                 return Task.CompletedTask;
@@ -118,16 +126,23 @@ public sealed class KyrolusRabbitMQRpcClient : IKyrolusRabbitMQRpcClient, IDispo
             Headers = headers
         };
 
-        var requestJson = JsonSerializer.Serialize(request);
-        var requestBytes = Encoding.UTF8.GetBytes(requestJson);
+        try
+        {
+            var requestBytes = JsonSerializer.SerializeToUtf8Bytes(request);
 
-        await channel.BasicPublishAsync(
-            exchange: exchange,
-            routingKey: routingKey,
-            mandatory: true,
-            basicProperties: props,
-            body: requestBytes,
-            cancellationToken: cancellationToken).ConfigureAwait(false);
+            await channel.BasicPublishAsync(
+                exchange: exchange,
+                routingKey: routingKey,
+                mandatory: true,
+                basicProperties: props,
+                body: requestBytes,
+                cancellationToken: cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            _pendingRequests.TryRemove(correlationId, out _);
+            throw;
+        }
 
         var responseJson = await tcs.Task.ConfigureAwait(false);
         var response = JsonSerializer.Deserialize<TResponse>(responseJson);

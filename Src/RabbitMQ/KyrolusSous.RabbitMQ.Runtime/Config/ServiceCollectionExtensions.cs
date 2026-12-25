@@ -29,6 +29,16 @@ namespace KyrolusSous.RabbitMQ.Runtime.Config
             services.TryAddSingleton<IConnectionFactory>(sp =>
             {
                 var opt = sp.GetService<KyrolusRabbitMQOptions>() ?? options;
+                if (string.IsNullOrWhiteSpace(opt.UserName))
+                {
+                    throw new InvalidOperationException("RabbitMQ UserName must be explicitly configured.");
+                }
+
+                if (string.IsNullOrWhiteSpace(opt.Password))
+                {
+                    throw new InvalidOperationException("RabbitMQ Password must be explicitly configured.");
+                }
+
                 var factory = new ConnectionFactory
                 {
                     HostName = opt.HostName,
@@ -211,8 +221,9 @@ namespace KyrolusSous.RabbitMQ.Runtime.Config
         /// </summary>
         public static IServiceCollection AddKyrolusRabbitMQDataProtection(
             this IServiceCollection services,
-            string purpose = "KyrolusSous.RabbitMQ.Payloads")
+            string purpose)
         {
+            ArgumentException.ThrowIfNullOrWhiteSpace(purpose);
             services.TryAddSingleton<Abstractions.Security.IKyrolusMessageEncryptor>(sp =>
             {
                 var provider = sp.GetRequiredService<Microsoft.AspNetCore.DataProtection.IDataProtectionProvider>();

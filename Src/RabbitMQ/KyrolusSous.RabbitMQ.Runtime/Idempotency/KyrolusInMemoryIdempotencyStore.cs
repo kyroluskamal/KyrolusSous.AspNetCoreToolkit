@@ -14,16 +14,35 @@ public class KyrolusInMemoryIdempotencyStore : IKyrolusIdempotencyStore
     private readonly ConcurrentDictionary<string, LockEntry> _locks = new();
     private readonly ConcurrentDictionary<string, ResultEntry> _results = new();
     private const int MaxEntriesBeforePurge = 5000;
+    private const int HardMaxEntries = 50000;
+    private static readonly TimeSpan DefaultResultExpiry = TimeSpan.FromHours(24);
+    private long _lastPurgeTicks;
 
     public Task<bool> TryAcquireLockAsync(string idempotencyKey, TimeSpan lockDuration, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(idempotencyKey);
+        if (lockDuration <= TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(lockDuration), lockDuration, "Lock duration must be greater than zero.");
+        }
+
+        if (_locks.Count > MaxEntriesBeforePurge)
+        {
+            MaybePurgeExpired();
+        }
+
+        if (_locks.Count >= HardMaxEntries && !_locks.ContainsKey(idempotencyKey))
+        {
+            return Task.FromResult(false);
+        }
 
         var now = DateTimeOffset.UtcNow;
         var newExpiry = now.Add(lockDuration);
 
         while (true)
         {
+            cancellationToken.ThrowIfCancellationRequested();
+
             if (_locks.TryGetValue(idempotencyKey, out var existing))
             {
                 if (existing.Expiry > now)
@@ -51,6 +70,10 @@ public class KyrolusInMemoryIdempotencyStore : IKyrolusIdempotencyStore
     public Task<bool> TryExtendLockAsync(string idempotencyKey, TimeSpan additionalDuration, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(idempotencyKey);
+        if (additionalDuration <= TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(additionalDuration), additionalDuration, "Additional duration must be greater than zero.");
+        }
 
         var now = DateTimeOffset.UtcNow;
         if (_locks.TryGetValue(idempotencyKey, out var existing) && existing.Expiry > now)
@@ -67,16 +90,29 @@ public class KyrolusInMemoryIdempotencyStore : IKyrolusIdempotencyStore
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(idempotencyKey);
 
-        var expiryTime = expiry.HasValue ? DateTimeOffset.UtcNow.Add(expiry.Value) : (DateTimeOffset?)null;
+        var effectiveExpiry = expiry ?? DefaultResultExpiry;
+        var expiryTime = effectiveExpiry > TimeSpan.Zero
+            ? DateTimeOffset.UtcNow.Add(effectiveExpiry)
+            : DateTimeOffset.UtcNow.Add(DefaultResultExpiry);
+
+        if (_results.Count >= MaxEntriesBeforePurge)
+        {
+            MaybePurgeExpired();
+        }
+
+        if (_results.Count >= HardMaxEntries && !_results.ContainsKey(idempotencyKey))
+        {
+            var oldest = _results.OrderBy(kvp => kvp.Value.Expiry ?? DateTimeOffset.MaxValue).FirstOrDefault();
+            if (oldest.Key is not null)
+            {
+                _results.TryRemove(oldest.Key, out _);
+            }
+        }
+
         _results[idempotencyKey] = new ResultEntry(result, expiryTime);
 
         // Release lock upon setting result
         _locks.TryRemove(idempotencyKey, out _);
-
-        if (_results.Count > MaxEntriesBeforePurge)
-        {
-            PurgeExpired();
-        }
 
         return Task.CompletedTask;
     }
@@ -104,6 +140,23 @@ public class KyrolusInMemoryIdempotencyStore : IKyrolusIdempotencyStore
         ArgumentException.ThrowIfNullOrWhiteSpace(idempotencyKey);
         _locks.TryRemove(idempotencyKey, out _);
         return Task.CompletedTask;
+    }
+
+    private void MaybePurgeExpired()
+    {
+        var nowTicks = DateTimeOffset.UtcNow.UtcTicks;
+        var last = Interlocked.Read(ref _lastPurgeTicks);
+        if (nowTicks - last < TimeSpan.FromSeconds(5).Ticks)
+        {
+            return;
+        }
+
+        if (Interlocked.CompareExchange(ref _lastPurgeTicks, nowTicks, last) != last)
+        {
+            return;
+        }
+
+        PurgeExpired();
     }
 
     private void PurgeExpired()

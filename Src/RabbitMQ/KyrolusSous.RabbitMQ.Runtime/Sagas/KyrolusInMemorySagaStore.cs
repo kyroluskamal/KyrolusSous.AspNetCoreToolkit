@@ -9,6 +9,7 @@ namespace KyrolusSous.RabbitMQ.Runtime.Sagas;
 /// <typeparam name="TState">The saga state type.</typeparam>
 public class KyrolusInMemorySagaStore<TState> : IKyrolusSagaStore<TState> where TState : class, IKyrolusSagaState
 {
+    private const int MaxEntries = 50000;
     private readonly ConcurrentDictionary<string, TState> _states = new();
 
     public Task<TState?> FindAsync(string correlationId, CancellationToken cancellationToken = default)
@@ -21,6 +22,17 @@ public class KyrolusInMemorySagaStore<TState> : IKyrolusSagaStore<TState> where 
     public Task SaveAsync(TState state, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(state);
+        ArgumentException.ThrowIfNullOrWhiteSpace(state.CorrelationId);
+
+        if (_states.Count >= MaxEntries && !_states.ContainsKey(state.CorrelationId))
+        {
+            var oldest = _states.OrderBy(kvp => kvp.Value.UpdatedAt).FirstOrDefault();
+            if (oldest.Key is not null)
+            {
+                _states.TryRemove(oldest.Key, out _);
+            }
+        }
+
         state.UpdatedAt = DateTimeOffset.UtcNow;
         _states[state.CorrelationId] = state;
         return Task.CompletedTask;

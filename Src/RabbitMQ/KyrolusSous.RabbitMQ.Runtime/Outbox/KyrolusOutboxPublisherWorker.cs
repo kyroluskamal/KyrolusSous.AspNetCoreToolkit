@@ -75,12 +75,7 @@ public class KyrolusOutboxPublisherWorker : BackgroundService
                         catch (Exception ex)
                         {
                             _logger.LogError(ex, "Failed to publish outbox message {Id}", msg.Id);
-                            var errorMsg = ex.ToString();
-                            if (errorMsg.Length > MaxErrorMessageLength)
-                            {
-                                errorMsg = errorMsg[..MaxErrorMessageLength];
-                            }
-
+                            var errorMsg = $"{ex.GetType().Name}: {Diagnostics.KyrolusRabbitMQInstrumentation.SanitizeErrorText(ex.Message, MaxErrorMessageLength)}";
                             await _outboxStore.MarkAsFailedAsync(msg.Id, errorMsg, stoppingToken).ConfigureAwait(false);
                         }
                     }

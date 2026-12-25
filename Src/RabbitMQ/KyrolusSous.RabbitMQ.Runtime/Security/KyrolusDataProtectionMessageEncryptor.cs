@@ -10,7 +10,7 @@ public class KyrolusDataProtectionMessageEncryptor : IKyrolusMessageEncryptor
 {
     private readonly IDataProtector _protector;
 
-    public KyrolusDataProtectionMessageEncryptor(IDataProtectionProvider dataProtectionProvider, string purpose = "KyrolusSous.RabbitMQ.Payloads")
+    public KyrolusDataProtectionMessageEncryptor(IDataProtectionProvider dataProtectionProvider, string purpose)
     {
         ArgumentNullException.ThrowIfNull(dataProtectionProvider);
         ArgumentException.ThrowIfNullOrWhiteSpace(purpose);

@@ -8,11 +8,18 @@ namespace KyrolusSous.RabbitMQ.Runtime.Outbox;
 /// </summary>
 public class KyrolusKyrolusInMemoryOutboxStore : IKyrolusOutboxStore
 {
+    private const int MaxMessages = 50000;
     private readonly ConcurrentDictionary<string, IKyrolusOutboxMessage> _messages = new();
+    private readonly object _mutationLock = new();
 
     public Task AddAsync(IKyrolusOutboxMessage message, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(message);
+        if (_messages.Count >= MaxMessages && !_messages.ContainsKey(message.Id))
+        {
+            throw new InvalidOperationException($"In-memory outbox capacity ({MaxMessages}) exceeded.");
+        }
+
         _messages[message.Id] = message;
         return Task.CompletedTask;
     }
@@ -32,8 +39,11 @@ public class KyrolusKyrolusInMemoryOutboxStore : IKyrolusOutboxStore
     {
         if (_messages.TryGetValue(messageId, out var msg))
         {
-            msg.ProcessedAt = DateTimeOffset.UtcNow;
-            msg.Error = null;
+            lock (_mutationLock)
+            {
+                msg.ProcessedAt = DateTimeOffset.UtcNow;
+                msg.Error = null;
+            }
         }
 
         return Task.CompletedTask;
@@ -43,8 +53,11 @@ public class KyrolusKyrolusInMemoryOutboxStore : IKyrolusOutboxStore
     {
         if (_messages.TryGetValue(messageId, out var msg))
         {
-            msg.RetryCount++;
-            msg.Error = error;
+            lock (_mutationLock)
+            {
+                msg.RetryCount++;
+                msg.Error = error;
+            }
         }
 
         return Task.CompletedTask;
@@ -55,7 +68,9 @@ public class KyrolusKyrolusInMemoryOutboxStore : IKyrolusOutboxStore
         var threshold = DateTimeOffset.UtcNow.Subtract(olderThan);
         foreach (var (id, msg) in _messages)
         {
-            if (msg.ProcessedAt.HasValue && msg.ProcessedAt.Value < threshold)
+            var isExpiredProcessed = msg.ProcessedAt.HasValue && msg.ProcessedAt.Value < threshold;
+            var isExpiredFailed = !msg.ProcessedAt.HasValue && msg.RetryCount >= 5 && msg.CreatedAt < threshold;
+            if (isExpiredProcessed || isExpiredFailed)
             {
                 _messages.TryRemove(id, out _);
             }

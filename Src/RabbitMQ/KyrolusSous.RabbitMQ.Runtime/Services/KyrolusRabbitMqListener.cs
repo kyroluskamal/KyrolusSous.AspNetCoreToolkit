@@ -69,8 +69,13 @@ namespace KyrolusSous.RabbitMQ.Runtime.Services
 
                 try
                 {
-                    var body = Encoding.UTF8.GetString(ea.Body.ToArray());
-                    var @event = JsonSerializer.Deserialize<TEvent>(body);
+                    const int maxMessageSizeBytes = 10 * 1024 * 1024;
+                    if (ea.Body.Length > maxMessageSizeBytes)
+                    {
+                        throw new InvalidDataException($"Message payload size ({ea.Body.Length} bytes) exceeds maximum allowed size of {maxMessageSizeBytes} bytes.");
+                    }
+
+                    var @event = JsonSerializer.Deserialize<TEvent>(ea.Body.Span);
 
                     if (@event is null)
                     {

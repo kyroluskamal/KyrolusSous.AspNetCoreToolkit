@@ -12,7 +12,7 @@ public sealed class KyrolusResilienceConsumerRateLimiter(RateLimiter rateLimiter
 
     public async ValueTask AcquireAsync(int permits = 1, CancellationToken cancellationToken = default)
     {
-        var lease = await _rateLimiter.AcquireAsync(permits, cancellationToken).ConfigureAwait(false);
+        using var lease = await _rateLimiter.AcquireAsync(permits, cancellationToken).ConfigureAwait(false);
         if (!lease.IsAcquired)
         {
             throw new InvalidOperationException("Failed to acquire rate limiter lease for RabbitMQ consumer.");
@@ -21,7 +21,7 @@ public sealed class KyrolusResilienceConsumerRateLimiter(RateLimiter rateLimiter
 
     public bool TryAcquire(int permits = 1)
     {
-        var lease = _rateLimiter.AttemptAcquire(permits);
+        using var lease = _rateLimiter.AttemptAcquire(permits);
         return lease.IsAcquired;
     }
 
@@ -40,20 +40,41 @@ public sealed class KyrolusPartitionedConsumerRateLimiter(
 
     public async ValueTask AcquireAsync(int permits = 1, CancellationToken cancellationToken = default)
     {
-        while (!cancellationToken.IsCancellationRequested)
+        if (permits <= 0)
         {
-            if (_partitionedLimiter.TryAcquire(_partitionKey))
-            {
-                return;
-            }
-            await Task.Delay(10, cancellationToken).ConfigureAwait(false);
+            throw new ArgumentOutOfRangeException(nameof(permits), permits, "Permits must be greater than zero.");
         }
 
-        cancellationToken.ThrowIfCancellationRequested();
+        var acquired = 0;
+        while (acquired < permits)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (_partitionedLimiter.TryAcquire(_partitionKey))
+            {
+                acquired++;
+            }
+            else
+            {
+                await Task.Delay(10, cancellationToken).ConfigureAwait(false);
+            }
+        }
     }
 
     public bool TryAcquire(int permits = 1)
     {
-        return _partitionedLimiter.TryAcquire(_partitionKey);
+        if (permits <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(permits), permits, "Permits must be greater than zero.");
+        }
+
+        for (var i = 0; i < permits; i++)
+        {
+            if (!_partitionedLimiter.TryAcquire(_partitionKey))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 }

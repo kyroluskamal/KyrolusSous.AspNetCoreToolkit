@@ -12,7 +12,7 @@ public class KyrolusSagaCoordinator<TState> : IKyrolusSaga<TState> where TState 
 {
     private readonly IKyrolusSagaStore<TState> _sagaStore;
     private readonly ILogger<KyrolusSagaCoordinator<TState>> _logger;
-    private readonly List<Func<Task>> _compensations = [];
+    private readonly Dictionary<string, List<Func<Task>>> _compensationsByCorrelation = new(StringComparer.Ordinal);
     private readonly object _lock = new();
 
     public KyrolusSagaCoordinator(
@@ -31,6 +31,7 @@ public class KyrolusSagaCoordinator<TState> : IKyrolusSaga<TState> where TState 
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(state);
+        ArgumentException.ThrowIfNullOrWhiteSpace(state.CorrelationId);
         ArgumentException.ThrowIfNullOrWhiteSpace(stepName);
         ArgumentNullException.ThrowIfNull(action);
 
@@ -45,7 +46,13 @@ public class KyrolusSagaCoordinator<TState> : IKyrolusSaga<TState> where TState 
             {
                 lock (_lock)
                 {
-                    _compensations.Insert(0, compensatingAction); // Push to LIFO stack
+                    if (!_compensationsByCorrelation.TryGetValue(state.CorrelationId, out var list))
+                    {
+                        list = [];
+                        _compensationsByCorrelation[state.CorrelationId] = list;
+                    }
+
+                    list.Insert(0, compensatingAction); // Push to LIFO stack per correlationId
                 }
             }
 
@@ -66,12 +73,19 @@ public class KyrolusSagaCoordinator<TState> : IKyrolusSaga<TState> where TState 
     public async Task CompensateAsync(TState state, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(state);
+        ArgumentException.ThrowIfNullOrWhiteSpace(state.CorrelationId);
 
         List<Func<Task>> compensationsCopy;
         lock (_lock)
         {
-            compensationsCopy = new List<Func<Task>>(_compensations);
-            _compensations.Clear();
+            if (_compensationsByCorrelation.Remove(state.CorrelationId, out var list))
+            {
+                compensationsCopy = list;
+            }
+            else
+            {
+                compensationsCopy = [];
+            }
         }
 
         _logger.LogWarning("Running {Count} compensating action(s) for Saga correlation ID {CorrelationId}", compensationsCopy.Count, state.CorrelationId);

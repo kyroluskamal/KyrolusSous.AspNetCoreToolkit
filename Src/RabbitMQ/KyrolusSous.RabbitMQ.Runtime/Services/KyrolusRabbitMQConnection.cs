@@ -60,11 +60,15 @@ namespace KyrolusSous.RabbitMQ.Runtime.Services
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
 
+            var channelOptions = new CreateChannelOptions(
+                publisherConfirmationsEnabled: true,
+                publisherConfirmationTrackingEnabled: true);
+
             if (_connection is not null && _connection.IsOpen)
             {
                 try
                 {
-                    return await _connection.CreateChannelAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
+                    return await _connection.CreateChannelAsync(channelOptions, cancellationToken: cancellationToken).ConfigureAwait(false);
                 }
                 catch
                 {
@@ -83,7 +87,7 @@ namespace KyrolusSous.RabbitMQ.Runtime.Services
                     RegisterConnectionEvents(_connection);
                 }
 
-                return await _connection.CreateChannelAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
+                return await _connection.CreateChannelAsync(channelOptions, cancellationToken: cancellationToken).ConfigureAwait(false);
             }
             finally
             {

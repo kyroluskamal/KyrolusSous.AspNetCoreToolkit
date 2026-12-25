@@ -98,8 +98,23 @@ public class KyrolusRabbitMQConsumerBackgroundService<TConsumer, TMessage> : Bac
 
             try
             {
-                var bodyText = Encoding.UTF8.GetString(ea.Body.ToArray());
-                var message = JsonSerializer.Deserialize<TMessage>(bodyText);
+                const int maxMessageSizeBytes = 10 * 1024 * 1024;
+                if (ea.Body.Length > maxMessageSizeBytes)
+                {
+                    throw new InvalidDataException($"Message payload size ({ea.Body.Length} bytes) exceeds maximum allowed size of {maxMessageSizeBytes} bytes.");
+                }
+
+                TMessage? message;
+                var encryptor = _serviceProvider.GetService<Abstractions.Security.IKyrolusMessageEncryptor>();
+                if (encryptor is not null && headers.ContainsKey(KyrolusRabbitMQUtils.EncryptedHeader))
+                {
+                    var plainBytes = await encryptor.DecryptAsync(ea.Body.ToArray(), stoppingToken).ConfigureAwait(false);
+                    message = JsonSerializer.Deserialize<TMessage>(plainBytes);
+                }
+                else
+                {
+                    message = JsonSerializer.Deserialize<TMessage>(ea.Body.Span);
+                }
 
                 if (message is null)
                 {
