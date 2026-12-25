@@ -1,5 +1,7 @@
+using System.Net;
 using System.Reflection;
 using System.Text.RegularExpressions;
+using System.Threading.Channels;
 using KyrolusSous.Notifications.Abstractions;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -11,8 +13,9 @@ namespace KyrolusSous.Notifications.Core;
 /// </summary>
 public sealed class KyrolusTemplateRenderer : IKyrolusTemplateRenderer
 {
-    private static readonly Regex VariableRegex = new(@"\{\{\s*([a-zA-Z0-9_]+)\s*\}\}", RegexOptions.Compiled);
-    private static readonly Regex ConditionRegex = new(@"\{\{#if\s+([a-zA-Z0-9_]+)\}\}(.*?)\{\{/if\}\}", RegexOptions.Compiled | RegexOptions.Singleline);
+    private const int MaxTemplateLength = 256 * 1024;
+    private static readonly Regex VariableRegex = new(@"\{\{\s*([a-zA-Z0-9_]+)\s*\}\}", RegexOptions.Compiled, TimeSpan.FromMilliseconds(500));
+    private static readonly Regex ConditionRegex = new(@"\{\{#if\s+([a-zA-Z0-9_]+)\}\}(.*?)\{\{/if\}\}", RegexOptions.Compiled | RegexOptions.Singleline, TimeSpan.FromMilliseconds(500));
 
     public Task<string> RenderAsync(string templateContent, object model, CancellationToken cancellationToken = default)
     {
@@ -21,7 +24,13 @@ public sealed class KyrolusTemplateRenderer : IKyrolusTemplateRenderer
             return Task.FromResult(templateContent ?? string.Empty);
         }
 
+        if (templateContent.Length > MaxTemplateLength)
+        {
+            throw new ArgumentException($"Template content exceeds the maximum allowed length of {MaxTemplateLength} characters.", nameof(templateContent));
+        }
+
         var properties = model.GetType().GetProperties(BindingFlags.Public | BindingFlags.Instance)
+            .Where(p => p.CanRead && p.GetIndexParameters().Length == 0)
             .ToDictionary(p => p.Name, p => p.GetValue(model), StringComparer.OrdinalIgnoreCase);
 
         // Process conditional blocks
@@ -39,13 +48,13 @@ public sealed class KyrolusTemplateRenderer : IKyrolusTemplateRenderer
             return string.Empty;
         });
 
-        // Process variable substitutions
+        // Process variable substitutions with HTML encoding by default to prevent HTML/XSS injection
         processed = VariableRegex.Replace(processed, match =>
         {
             var propName = match.Groups[1].Value;
             if (properties.TryGetValue(propName, out var val) && val is not null)
             {
-                return val.ToString() ?? string.Empty;
+                return WebUtility.HtmlEncode(val.ToString() ?? string.Empty);
             }
 
             return match.Value; // Keep unmatched tokens intact
@@ -78,7 +87,7 @@ public sealed class KyrolusResilientNotificationDispatcher(
             return KyrolusNotificationResult.Failure("No email senders are registered in the DI container.");
         }
 
-        var errors = new List<string>();
+        var failureCount = 0;
         foreach (var sender in _emailSenders)
         {
             try
@@ -89,17 +98,21 @@ public sealed class KyrolusResilientNotificationDispatcher(
                     return result;
                 }
 
-                errors.Add($"[{sender.GetType().Name}]: {result.ErrorMessage}");
-                _logger?.LogWarning("Email delivery failed on primary provider {Sender}: {Error}. Attempting next fallback.", sender.GetType().Name, result.ErrorMessage);
+                failureCount++;
+                _logger?.LogWarning("Email delivery failed on provider {Sender}: {Error}. Attempting next fallback.", sender.GetType().Name, result.ErrorMessage);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
             }
             catch (Exception ex)
             {
-                errors.Add($"[{sender.GetType().Name}]: {ex.Message}");
+                failureCount++;
                 _logger?.LogError(ex, "Exception sending email on provider {Sender}.", sender.GetType().Name);
             }
         }
 
-        return KyrolusNotificationResult.Failure($"All {errors.Count} email providers failed: {string.Join(" | ", errors)}");
+        return KyrolusNotificationResult.Failure($"All {failureCount} email provider(s) failed to deliver the notification.");
     }
 
     public async Task<KyrolusNotificationResult> DispatchSmsAsync(KyrolusSmsMessage message, CancellationToken cancellationToken = default)
@@ -111,7 +124,7 @@ public sealed class KyrolusResilientNotificationDispatcher(
             return KyrolusNotificationResult.Failure("No SMS senders are registered in the DI container.");
         }
 
-        var errors = new List<string>();
+        var failureCount = 0;
         foreach (var sender in _smsSenders)
         {
             try
@@ -122,17 +135,21 @@ public sealed class KyrolusResilientNotificationDispatcher(
                     return result;
                 }
 
-                errors.Add($"[{sender.GetType().Name}]: {result.ErrorMessage}");
+                failureCount++;
                 _logger?.LogWarning("SMS delivery failed on provider {Sender}: {Error}. Attempting next fallback.", sender.GetType().Name, result.ErrorMessage);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
             }
             catch (Exception ex)
             {
-                errors.Add($"[{sender.GetType().Name}]: {ex.Message}");
+                failureCount++;
                 _logger?.LogError(ex, "Exception sending SMS on provider {Sender}.", sender.GetType().Name);
             }
         }
 
-        return KyrolusNotificationResult.Failure($"All {errors.Count} SMS providers failed: {string.Join(" | ", errors)}");
+        return KyrolusNotificationResult.Failure($"All {failureCount} SMS provider(s) failed to deliver the notification.");
     }
 
     public async Task<KyrolusNotificationResult> DispatchPushAsync(KyrolusPushMessage message, CancellationToken cancellationToken = default)
@@ -144,7 +161,7 @@ public sealed class KyrolusResilientNotificationDispatcher(
             return KyrolusNotificationResult.Failure("No Push notification senders are registered in the DI container.");
         }
 
-        var errors = new List<string>();
+        var failureCount = 0;
         foreach (var sender in _pushSenders)
         {
             try
@@ -155,35 +172,58 @@ public sealed class KyrolusResilientNotificationDispatcher(
                     return result;
                 }
 
-                errors.Add($"[{sender.GetType().Name}]: {result.ErrorMessage}");
+                failureCount++;
                 _logger?.LogWarning("Push delivery failed on provider {Sender}: {Error}. Attempting next fallback.", sender.GetType().Name, result.ErrorMessage);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
             }
             catch (Exception ex)
             {
-                errors.Add($"[{sender.GetType().Name}]: {ex.Message}");
+                failureCount++;
                 _logger?.LogError(ex, "Exception sending Push on provider {Sender}.", sender.GetType().Name);
             }
         }
 
-        return KyrolusNotificationResult.Failure($"All {errors.Count} Push providers failed: {string.Join(" | ", errors)}");
+        return KyrolusNotificationResult.Failure($"All {failureCount} Push provider(s) failed to deliver the notification.");
     }
 }
 
 /// <summary>
-/// In-memory storage for user in-app notifications.
+/// Bounded, tenant-isolated in-memory storage for user in-app notifications.
 /// </summary>
 public sealed class KyrolusInMemoryInAppNotificationStore : IKyrolusInAppNotificationStore
 {
+    private const int MaxUsers = 10000;
+    private const int MaxNotificationsPerUser = 500;
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, List<KyrolusInAppNotification>> _userNotifications = new(StringComparer.OrdinalIgnoreCase);
+
+    private static string BuildKey(string? tenantId, string userId) =>
+        string.IsNullOrWhiteSpace(tenantId) ? userId : $"{tenantId}\0{userId}";
 
     public Task<KyrolusInAppNotification> SaveNotificationAsync(KyrolusInAppNotification notification, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(notification);
-        var list = _userNotifications.GetOrAdd(notification.UserId, _ => []);
+        ArgumentException.ThrowIfNullOrWhiteSpace(notification.UserId);
+
+        var key = BuildKey(notification.TenantId, notification.UserId);
+        if (_userNotifications.Count >= MaxUsers && !_userNotifications.ContainsKey(key))
+        {
+            throw new InvalidOperationException($"In-memory notification store user capacity ({MaxUsers}) exceeded.");
+        }
+
+        var list = _userNotifications.GetOrAdd(key, _ => []);
         lock (list)
         {
+            if (list.Count >= MaxNotificationsPerUser)
+            {
+                list.RemoveAt(0);
+            }
+
             list.Add(notification);
         }
+
         return Task.FromResult(notification);
     }
 
@@ -246,28 +286,81 @@ public sealed class KyrolusInMemoryInAppNotificationStore : IKyrolusInAppNotific
 }
 
 /// <summary>
-/// In-memory notification queue.
+/// Bounded in-memory notification queue processed sequentially with backpressure and error observation.
 /// </summary>
-public sealed class KyrolusInMemoryNotificationQueue(IKyrolusNotificationDispatcher dispatcher) : IKyrolusNotificationQueue
+public sealed class KyrolusInMemoryNotificationQueue : IKyrolusNotificationQueue, IDisposable
 {
-    private readonly IKyrolusNotificationDispatcher _dispatcher = dispatcher;
+    private const int DefaultCapacity = 1024;
+    private readonly IKyrolusNotificationDispatcher _dispatcher;
+    private readonly ILogger<KyrolusInMemoryNotificationQueue>? _logger;
+    private readonly Channel<Func<CancellationToken, Task>> _channel;
+    private readonly CancellationTokenSource _cts = new();
+    private readonly Task _worker;
 
-    public Task EnqueueEmailAsync(KyrolusEmailMessage message, CancellationToken cancellationToken = default)
+    public KyrolusInMemoryNotificationQueue(
+        IKyrolusNotificationDispatcher dispatcher,
+        ILogger<KyrolusInMemoryNotificationQueue>? logger = null,
+        int capacity = DefaultCapacity)
     {
-        _ = Task.Run(async () => await _dispatcher.DispatchEmailAsync(message, CancellationToken.None).ConfigureAwait(false), cancellationToken);
-        return Task.CompletedTask;
+        _dispatcher = dispatcher ?? throw new ArgumentNullException(nameof(dispatcher));
+        _logger = logger;
+        _channel = Channel.CreateBounded<Func<CancellationToken, Task>>(new BoundedChannelOptions(Math.Max(1, capacity))
+        {
+            FullMode = BoundedChannelFullMode.Wait,
+            SingleReader = true,
+            SingleWriter = false
+        });
+        _worker = Task.Run(ProcessQueueAsync);
     }
 
-    public Task EnqueueSmsAsync(KyrolusSmsMessage message, CancellationToken cancellationToken = default)
+    public async Task EnqueueEmailAsync(KyrolusEmailMessage message, CancellationToken cancellationToken = default)
     {
-        _ = Task.Run(async () => await _dispatcher.DispatchSmsAsync(message, CancellationToken.None).ConfigureAwait(false), cancellationToken);
-        return Task.CompletedTask;
+        ArgumentNullException.ThrowIfNull(message);
+        await _channel.Writer.WriteAsync(ct => _dispatcher.DispatchEmailAsync(message, ct), cancellationToken).ConfigureAwait(false);
     }
 
-    public Task EnqueuePushAsync(KyrolusPushMessage message, CancellationToken cancellationToken = default)
+    public async Task EnqueueSmsAsync(KyrolusSmsMessage message, CancellationToken cancellationToken = default)
     {
-        _ = Task.Run(async () => await _dispatcher.DispatchPushAsync(message, CancellationToken.None).ConfigureAwait(false), cancellationToken);
-        return Task.CompletedTask;
+        ArgumentNullException.ThrowIfNull(message);
+        await _channel.Writer.WriteAsync(ct => _dispatcher.DispatchSmsAsync(message, ct), cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task EnqueuePushAsync(KyrolusPushMessage message, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(message);
+        await _channel.Writer.WriteAsync(ct => _dispatcher.DispatchPushAsync(message, ct), cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task ProcessQueueAsync()
+    {
+        try
+        {
+            await foreach (var workItem in _channel.Reader.ReadAllAsync(_cts.Token).ConfigureAwait(false))
+            {
+                try
+                {
+                    await workItem(_cts.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (_cts.IsCancellationRequested)
+                {
+                    break;
+                }
+                catch (Exception ex)
+                {
+                    _logger?.LogError(ex, "Unhandled error processing queued notification.");
+                }
+            }
+        }
+        catch (OperationCanceledException) when (_cts.IsCancellationRequested)
+        {
+        }
+    }
+
+    public void Dispose()
+    {
+        _channel.Writer.TryComplete();
+        _cts.Cancel();
+        _cts.Dispose();
     }
 }
 
