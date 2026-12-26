@@ -461,9 +461,43 @@ public class OpenApiIntegrationTests : IClassFixture<WebApplicationFactory<Progr
         var response = await client.GetAsync("/redoc");
         response.EnsureSuccessStatusCode();
 
+        response.Headers.TryGetValues("Referrer-Policy", out var referrerValues).ShouldBeTrue();
+        referrerValues.ShouldContain("no-referrer");
+        response.Headers.TryGetValues("X-Content-Type-Options", out var contentTypeOptions).ShouldBeTrue();
+        contentTypeOptions.ShouldContain("nosniff");
+
         var html = await response.Content.ReadAsStringAsync();
         html.ShouldContain("<redoc spec-url=");
         html.ShouldContain("Custom API Documentation");
         html.ShouldNotContain("<script>alert(");
+        html.ShouldNotContain("redoc/latest/");
+        html.ShouldContain("cdn.redoc.ly/redoc/2.1.5/bundles/redoc.standalone.js");
+        html.ShouldNotContain("fonts.googleapis.com");
+    }
+
+    [Fact(DisplayName = "Open Api Security Options Have Safe Defaults")]
+    public void OpenApiSecurityOptions_HaveSafeDefaults()
+    {
+        var options = new KyrolusOpenApiOptions();
+
+        options.EnableInNonDevelopmentEnvironments.ShouldBeFalse();
+        options.RequireAuthorizationInNonDevelopment.ShouldBeTrue();
+        options.EnableReDocGoogleFonts.ShouldBeFalse();
+        options.ReDocScriptUrl.ShouldNotContain("/latest/");
+        options.ReDocScriptUrl.ShouldContain("2.1.5");
+    }
+
+    [Fact(DisplayName = "Should Require Authorization Enforces Policy And Non Development Default")]
+    public void ShouldRequireAuthorization_EnforcesPolicyAndNonDevelopmentDefault()
+    {
+        var devBuilder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
+        using var devApp = devBuilder.Build();
+        OpenApiServiceExtensions.ShouldRequireAuthorization(devApp, new KyrolusOpenApiOptions()).ShouldBeFalse();
+        OpenApiServiceExtensions.ShouldRequireAuthorization(devApp, new KyrolusOpenApiOptions { OpenApiAuthorizationPolicy = "DocsPolicy" }).ShouldBeTrue();
+
+        var prodBuilder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Production" });
+        using var prodApp = prodBuilder.Build();
+        OpenApiServiceExtensions.ShouldRequireAuthorization(prodApp, new KyrolusOpenApiOptions()).ShouldBeTrue();
+        OpenApiServiceExtensions.ShouldRequireAuthorization(prodApp, new KyrolusOpenApiOptions { RequireAuthorizationInNonDevelopment = false }).ShouldBeFalse();
     }
 }

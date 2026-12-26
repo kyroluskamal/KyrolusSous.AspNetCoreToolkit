@@ -76,6 +76,18 @@ public class KyrolusOpenApiOptions
 
     public bool EnableInNonDevelopmentEnvironments { get; set; } = false;
 
+    /// <summary>
+    /// Gets or sets whether OpenAPI document and documentation UI endpoints require authorization
+    /// when mapped outside the Development environment. Default is true.
+    /// </summary>
+    public bool RequireAuthorizationInNonDevelopment { get; set; } = true;
+
+    /// <summary>
+    /// Gets or sets an optional authorization policy name applied to OpenAPI document and UI endpoints.
+    /// When specified, authorization is enforced in all environments.
+    /// </summary>
+    public string? OpenApiAuthorizationPolicy { get; set; }
+
     public bool EnableScalarUi { get; set; } = true;
 
     public string ScalarRoutePrefix { get; set; } = "scalar";
@@ -91,6 +103,24 @@ public class KyrolusOpenApiOptions
     public bool EnableReDocUi { get; set; } = true;
 
     public string ReDocRoutePrefix { get; set; } = "redoc";
+
+    /// <summary>
+    /// Gets or sets the ReDoc standalone script URL. Defaults to a pinned version rather than latest.
+    /// Only HTTPS URLs or app-relative paths starting with '/' are emitted.
+    /// </summary>
+    public string ReDocScriptUrl { get; set; } = "https://cdn.redoc.ly/redoc/2.1.5/bundles/redoc.standalone.js";
+
+    /// <summary>
+    /// Gets or sets an optional Subresource Integrity (SRI) hash (e.g. "sha384-...") for <see cref="ReDocScriptUrl"/>.
+    /// When specified, <c>crossorigin="anonymous"</c> is also emitted.
+    /// </summary>
+    public string? ReDocScriptIntegrity { get; set; }
+
+    /// <summary>
+    /// Gets or sets whether ReDoc emits the external Google Fonts stylesheet link.
+    /// Default is false to avoid third-party CDN tracking and unverified external CSS.
+    /// </summary>
+    public bool EnableReDocGoogleFonts { get; set; } = false;
 
     public string? CustomCss { get; set; }
 

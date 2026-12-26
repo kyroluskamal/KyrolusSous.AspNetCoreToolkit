@@ -81,7 +81,7 @@ what the CI workflow builds its job matrix from - so a suite cannot silently dro
 | ExceptionHandling.Marten - Unit | unit | 10 | none | yes |
 | Compression - Unit | unit | 59 | none | yes |
 | Caching - Unit | unit | 113 | none | yes |
-| OpenApi - Integration | integration | 22 | none | yes |
+| OpenApi - Integration | integration | 24 | none | yes |
 | Elasticsearch - Unit | unit | 25 | none | yes |
 | Resilience - Unit | unit | 30 | none | yes |
 | Mapping - Unit | unit | 61 | none | yes |
@@ -107,7 +107,7 @@ what the CI workflow builds its job matrix from - so a suite cannot silently dro
 | DataProtection - Unit | unit | 33 | none | yes |
 | Payments - Unit | unit | 57 | none | yes |
 | Localization - Unit | unit | 56 | none | yes |
-| **Total** | | **2827** | | |
+| **Total** | | **2829** | | |
 
 <!-- END:GENERATED:test-suites -->
 

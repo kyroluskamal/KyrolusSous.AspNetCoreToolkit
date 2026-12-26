@@ -69,13 +69,16 @@ public static class OpenApiServiceExtensions
             return app;
         }
 
-        app.MapOpenApi();
+        var requireAuth = ShouldRequireAuthorization(app, options);
+
+        var openApiEndpoint = app.MapOpenApi();
+        ApplyOpenApiAuthorization(openApiEndpoint, options, requireAuth);
 
         var versions = ResolveUiVersions(options);
 
         if (options.EnableScalarUi)
         {
-            MapScalarEndpoint(app, options, versions);
+            MapScalarEndpoint(app, options, versions, requireAuth);
         }
 
         if (options.EnableSwaggerUi)
@@ -85,16 +88,44 @@ public static class OpenApiServiceExtensions
 
         if (options.EnableReDocUi)
         {
-            MapReDocEndpoint(app, options, versions);
+            MapReDocEndpoint(app, options, versions, requireAuth);
         }
 
         return app;
     }
 
-    private static void MapScalarEndpoint(WebApplication app, KyrolusOpenApiOptions options, List<KyrolusApiVersionInfo> versions)
+    /// <summary>
+    /// Determines whether OpenAPI document and UI endpoints should require authorization
+    /// for the current environment and options.
+    /// </summary>
+    public static bool ShouldRequireAuthorization(WebApplication app, KyrolusOpenApiOptions options) =>
+        !string.IsNullOrWhiteSpace(options.OpenApiAuthorizationPolicy)
+        || (!app.Environment.IsDevelopment() && options.RequireAuthorizationInNonDevelopment);
+
+    private static void ApplyOpenApiAuthorization(
+        IEndpointConventionBuilder builder,
+        KyrolusOpenApiOptions options,
+        bool requireAuth)
+    {
+        if (!requireAuth)
+        {
+            return;
+        }
+
+        if (!string.IsNullOrWhiteSpace(options.OpenApiAuthorizationPolicy))
+        {
+            builder.RequireAuthorization(options.OpenApiAuthorizationPolicy);
+        }
+        else
+        {
+            builder.RequireAuthorization();
+        }
+    }
+
+    private static void MapScalarEndpoint(WebApplication app, KyrolusOpenApiOptions options, List<KyrolusApiVersionInfo> versions, bool requireAuth)
     {
         var firstVersion = versions[0];
-        app.MapScalarApiReference(options.ScalarRoutePrefix, scalarOptions =>
+        var scalarEndpoint = app.MapScalarApiReference(options.ScalarRoutePrefix, scalarOptions =>
         {
             scalarOptions.WithOpenApiRoutePattern($"/openapi/{firstVersion.Version}.json");
             scalarOptions.WithTitle(options.UiDocumentTitle ?? firstVersion.Title);
@@ -115,13 +146,14 @@ public static class OpenApiServiceExtensions
                 scalarOptions.WithFavicon(options.FaviconUrl);
             }
         });
+        ApplyOpenApiAuthorization(scalarEndpoint, options, requireAuth);
 
         if (versions.Count > 1)
         {
             foreach (var version in versions)
             {
                 var v = version;
-                app.MapScalarApiReference($"{options.ScalarRoutePrefix}/{v.Version}", scalarOptions =>
+                var versionedScalarEndpoint = app.MapScalarApiReference($"{options.ScalarRoutePrefix}/{v.Version}", scalarOptions =>
                 {
                     scalarOptions.WithOpenApiRoutePattern($"/openapi/{v.Version}.json");
                     scalarOptions.WithTitle(options.UiDocumentTitle ?? v.Title);
@@ -142,6 +174,7 @@ public static class OpenApiServiceExtensions
                         scalarOptions.WithFavicon(options.FaviconUrl);
                     }
                 });
+                ApplyOpenApiAuthorization(versionedScalarEndpoint, options, requireAuth);
             }
         }
     }
@@ -207,7 +240,31 @@ public static class OpenApiServiceExtensions
         return list;
     }
 
-    private static void MapReDocEndpoint(WebApplication app, KyrolusOpenApiOptions options, List<KyrolusApiVersionInfo> versions)
+    private const string DefaultReDocScriptUrl = "https://cdn.redoc.ly/redoc/2.1.5/bundles/redoc.standalone.js";
+
+    private static string ResolveSafeReDocScriptUrl(string? configuredUrl)
+    {
+        if (string.IsNullOrWhiteSpace(configuredUrl))
+        {
+            return DefaultReDocScriptUrl;
+        }
+
+        var trimmed = configuredUrl.Trim();
+        if (trimmed.StartsWith('/') && !trimmed.StartsWith("//", StringComparison.Ordinal))
+        {
+            return trimmed;
+        }
+
+        if (Uri.TryCreate(trimmed, UriKind.Absolute, out var uri)
+            && uri.Scheme.Equals(Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+        {
+            return trimmed;
+        }
+
+        return DefaultReDocScriptUrl;
+    }
+
+    private static void MapReDocEndpoint(WebApplication app, KyrolusOpenApiOptions options, List<KyrolusApiVersionInfo> versions, bool requireAuth)
     {
         if (versions.Count == 0)
         {
@@ -218,6 +275,13 @@ public static class OpenApiServiceExtensions
         var firstVersion = versions[0];
         var openApiUrl = $"/openapi/{firstVersion.Version}.json";
         var title = options.UiDocumentTitle ?? firstVersion.Title;
+        var scriptUrl = System.Net.WebUtility.HtmlEncode(ResolveSafeReDocScriptUrl(options.ReDocScriptUrl));
+        var integrityAttr = !string.IsNullOrWhiteSpace(options.ReDocScriptIntegrity)
+            ? $" integrity=\"{System.Net.WebUtility.HtmlEncode(options.ReDocScriptIntegrity.Trim())}\" crossorigin=\"anonymous\""
+            : string.Empty;
+        var fontsLink = options.EnableReDocGoogleFonts
+            ? "<link href=\"https://fonts.googleapis.com/css?family=Montserrat:300,400,700|Roboto:300,400,700\" rel=\"stylesheet\" crossorigin=\"anonymous\" referrerpolicy=\"no-referrer\">"
+            : string.Empty;
 
         string BuildReDocHtml(string specUrl, string docTitle)
         {
@@ -239,7 +303,7 @@ public static class OpenApiServiceExtensions
                 <title>{{encodedDocTitle}}</title>
                 <meta charset="utf-8"/>
                 <meta name="viewport" content="width=device-width, initial-scale=1">
-                <link href="https://fonts.googleapis.com/css?family=Montserrat:300,400,700|Roboto:300,400,700" rel="stylesheet">
+                {{fontsLink}}
                 <style>
                   body { margin: 0; padding: 0; }
                 </style>
@@ -247,26 +311,34 @@ public static class OpenApiServiceExtensions
               <body>
                 {{navBar}}
                 <redoc spec-url='{{encodedSpecUrl}}'></redoc>
-                <script src="https://cdn.redoc.ly/redoc/latest/bundles/redoc.standalone.js"></script>
+                <script src="{{scriptUrl}}"{{integrityAttr}}></script>
               </body>
             </html>
             """;
         }
 
-        app.MapGet($"/{routePrefix}", () => Results.Content(BuildReDocHtml(openApiUrl, title), "text/html"))
-            .ExcludeFromDescription();
+        var reDocEndpoint = app.MapGet($"/{routePrefix}", (HttpContext httpContext) =>
+        {
+            httpContext.Response.Headers["Referrer-Policy"] = "no-referrer";
+            httpContext.Response.Headers["X-Content-Type-Options"] = "nosniff";
+            return Results.Content(BuildReDocHtml(openApiUrl, title), "text/html");
+        }).ExcludeFromDescription();
+        ApplyOpenApiAuthorization(reDocEndpoint, options, requireAuth);
 
         if (versions.Count > 1)
         {
             foreach (var version in versions)
             {
                 var v = version;
-                app.MapGet($"/{routePrefix}/{v.Version}", () =>
+                var versionedReDocEndpoint = app.MapGet($"/{routePrefix}/{v.Version}", (HttpContext httpContext) =>
                 {
+                    httpContext.Response.Headers["Referrer-Policy"] = "no-referrer";
+                    httpContext.Response.Headers["X-Content-Type-Options"] = "nosniff";
                     var vUrl = $"/openapi/{v.Version}.json";
                     var vTitle = options.UiDocumentTitle ?? v.Title;
                     return Results.Content(BuildReDocHtml(vUrl, vTitle), "text/html");
                 }).ExcludeFromDescription();
+                ApplyOpenApiAuthorization(versionedReDocEndpoint, options, requireAuth);
             }
         }
     }
