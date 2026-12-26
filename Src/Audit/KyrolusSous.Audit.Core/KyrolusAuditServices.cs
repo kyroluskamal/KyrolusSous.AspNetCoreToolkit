@@ -1,103 +1,346 @@
-using System.Collections.Concurrent;
 using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Text;
+using System.Text.Json;
 using KyrolusSous.Audit.Abstractions;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.ChangeTracking;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace KyrolusSous.Audit.Core;
 
 public sealed class KyrolusInMemoryAuditStore : IKyrolusAuditStore
 {
-    private readonly ConcurrentBag<KyrolusAuditEntry> _entries = [];
+    private readonly Lock _sync = new();
+    private readonly Queue<KyrolusAuditEntry> _entries = new();
+    private readonly IKyrolusAuditContextProvider? _contextProvider;
+    private readonly int _maxEntries;
+    private readonly TimeSpan? _retention;
+    private readonly int _maxPageSize;
+
+    public KyrolusInMemoryAuditStore(
+        IKyrolusAuditContextProvider? contextProvider = null,
+        IOptions<KyrolusAuditOptions>? options = null)
+        : this(contextProvider, options?.Value)
+    {
+    }
+
+    public KyrolusInMemoryAuditStore(
+        IKyrolusAuditContextProvider? contextProvider,
+        KyrolusAuditOptions? options)
+    {
+        _contextProvider = contextProvider;
+        var resolved = options ?? new KyrolusAuditOptions();
+        _maxEntries = resolved.MaxInMemoryEntries > 0
+            ? resolved.MaxInMemoryEntries
+            : KyrolusAuditOptions.DefaultMaxInMemoryEntries;
+        _retention = resolved.InMemoryRetention is { } ttl && ttl > TimeSpan.Zero ? ttl : null;
+        _maxPageSize = resolved.MaxPageSize > 0
+            ? resolved.MaxPageSize
+            : KyrolusAuditOptions.DefaultMaxPageSize;
+    }
 
     public Task SaveAuditEntriesAsync(IEnumerable<KyrolusAuditEntry> entries, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(entries);
-        foreach (var entry in entries)
+        var now = DateTimeOffset.UtcNow;
+
+        lock (_sync)
         {
-            _entries.Add(entry);
+            PruneExpiredLocked(now);
+            foreach (var entry in entries)
+            {
+                if (entry is null)
+                {
+                    continue;
+                }
+
+                _entries.Enqueue(entry);
+                while (_entries.Count > _maxEntries)
+                {
+                    _entries.Dequeue();
+                }
+            }
         }
+
         return Task.CompletedTask;
     }
 
-    public Task<IReadOnlyList<KyrolusAuditEntry>> GetEntityHistoryAsync(string entityName, string entityId, CancellationToken cancellationToken = default)
+    public Task<IReadOnlyList<KyrolusAuditEntry>> GetEntityHistoryAsync(
+        string entityName,
+        string entityId,
+        CancellationToken cancellationToken = default)
+        => GetEntityHistoryAsync(entityName, entityId, tenantId: null, cancellationToken);
+
+    public Task<IReadOnlyList<KyrolusAuditEntry>> GetEntityHistoryAsync(
+        string entityName,
+        string entityId,
+        string? tenantId,
+        CancellationToken cancellationToken = default)
     {
-        var result = _entries
-            .Where(e => string.Equals(e.EntityName, entityName, StringComparison.OrdinalIgnoreCase) &&
-                        string.Equals(e.EntityId, entityId, StringComparison.OrdinalIgnoreCase))
-            .OrderByDescending(e => e.TimestampUtc)
-            .ToList();
+        var effectiveTenant = tenantId ?? _contextProvider?.GetCurrentTenantId();
+        var now = DateTimeOffset.UtcNow;
+
+        List<KyrolusAuditEntry> result;
+        lock (_sync)
+        {
+            PruneExpiredLocked(now);
+            result = _entries
+                .Where(e =>
+                    string.Equals(e.EntityName, entityName, StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(e.EntityId, entityId, StringComparison.OrdinalIgnoreCase) &&
+                    MatchesTenant(e.TenantId, effectiveTenant))
+                .OrderByDescending(e => e.TimestampUtc)
+                .Take(_maxPageSize)
+                .ToList();
+        }
 
         return Task.FromResult<IReadOnlyList<KyrolusAuditEntry>>(result);
     }
 
-    public Task<IReadOnlyList<KyrolusAuditEntry>> GetUserActivityAsync(string userId, int limit = 50, CancellationToken cancellationToken = default)
+    public Task<IReadOnlyList<KyrolusAuditEntry>> GetUserActivityAsync(
+        string userId,
+        int limit = 50,
+        CancellationToken cancellationToken = default)
+        => GetUserActivityAsync(userId, tenantId: null, limit, cancellationToken);
+
+    public Task<IReadOnlyList<KyrolusAuditEntry>> GetUserActivityAsync(
+        string userId,
+        string? tenantId,
+        int limit = 50,
+        CancellationToken cancellationToken = default)
     {
-        var result = _entries
-            .Where(e => string.Equals(e.UserId, userId, StringComparison.OrdinalIgnoreCase))
-            .OrderByDescending(e => e.TimestampUtc)
-            .Take(limit)
-            .ToList();
+        if (limit <= 0)
+        {
+            return Task.FromResult<IReadOnlyList<KyrolusAuditEntry>>([]);
+        }
+
+        var boundedLimit = Math.Min(limit, _maxPageSize);
+        var effectiveTenant = tenantId ?? _contextProvider?.GetCurrentTenantId();
+        var now = DateTimeOffset.UtcNow;
+
+        List<KyrolusAuditEntry> result;
+        lock (_sync)
+        {
+            PruneExpiredLocked(now);
+            result = _entries
+                .Where(e =>
+                    string.Equals(e.UserId, userId, StringComparison.OrdinalIgnoreCase) &&
+                    MatchesTenant(e.TenantId, effectiveTenant))
+                .OrderByDescending(e => e.TimestampUtc)
+                .Take(boundedLimit)
+                .ToList();
+        }
 
         return Task.FromResult<IReadOnlyList<KyrolusAuditEntry>>(result);
+    }
+
+    private void PruneExpiredLocked(DateTimeOffset now)
+    {
+        if (_retention is not { } ttl)
+        {
+            return;
+        }
+
+        var cutoff = now - ttl;
+        while (_entries.Count > 0 && _entries.Peek().TimestampUtc < cutoff)
+        {
+            _entries.Dequeue();
+        }
+    }
+
+    private static bool MatchesTenant(string? entryTenantId, string? effectiveTenantId)
+    {
+        if (effectiveTenantId is null)
+        {
+            return true;
+        }
+
+        return string.Equals(entryTenantId, effectiveTenantId, StringComparison.Ordinal);
     }
 }
 
-public sealed class KyrolusAuditDbContextInterceptor(
-    IKyrolusAuditStore auditStore,
-    IKyrolusAuditContextProvider? contextProvider = null,
-    ILogger<KyrolusAuditDbContextInterceptor>? logger = null) : SaveChangesInterceptor
+public sealed class KyrolusAuditDbContextInterceptor : SaveChangesInterceptor
 {
-    private readonly IKyrolusAuditStore _auditStore = auditStore ?? throw new ArgumentNullException(nameof(auditStore));
-    private readonly IKyrolusAuditContextProvider? _contextProvider = contextProvider;
-    private readonly ILogger<KyrolusAuditDbContextInterceptor>? _logger = logger;
+    private static readonly string[] DefaultSensitiveKeywords =
+    [
+        "password",
+        "pwd",
+        "secret",
+        "token",
+        "apikey",
+        "api_key",
+        "clientsecret",
+        "client_secret",
+        "privatekey",
+        "private_key",
+        "authorization",
+        "bearer",
+        "creditcard",
+        "credit_card",
+        "cardnumber",
+        "card_number",
+        "cvv",
+        "cvc",
+        "ssn",
+        "connectionstring",
+        "connection_string",
+        "sharedaccesskey",
+        "accountkey"
+    ];
 
-    public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(
+    private readonly IKyrolusAuditStore _auditStore;
+    private readonly IKyrolusAuditContextProvider? _contextProvider;
+    private readonly ILogger<KyrolusAuditDbContextInterceptor>? _logger;
+    private readonly KyrolusAuditOptions _options;
+    private readonly ConditionalWeakTable<DbContext, List<PendingAuditEntry>> _pendingEntries = new();
+
+    public KyrolusAuditDbContextInterceptor(
+        IKyrolusAuditStore auditStore,
+        IKyrolusAuditContextProvider? contextProvider = null,
+        ILogger<KyrolusAuditDbContextInterceptor>? logger = null,
+        IOptions<KyrolusAuditOptions>? options = null)
+    {
+        _auditStore = auditStore ?? throw new ArgumentNullException(nameof(auditStore));
+        _contextProvider = contextProvider;
+        _logger = logger;
+        _options = options?.Value ?? new KyrolusAuditOptions();
+    }
+
+    public override InterceptionResult<int> SavingChanges(
+        DbContextEventData eventData,
+        InterceptionResult<int> result)
+    {
+        CapturePendingEntries(eventData.Context);
+        return base.SavingChanges(eventData, result);
+    }
+
+    public override ValueTask<InterceptionResult<int>> SavingChangesAsync(
         DbContextEventData eventData,
         InterceptionResult<int> result,
         CancellationToken cancellationToken = default)
     {
-        if (eventData.Context is null)
-        {
-            return await base.SavingChangesAsync(eventData, result, cancellationToken).ConfigureAwait(false);
-        }
-
-        var auditEntries = CreateAuditEntries(eventData.Context);
-        if (auditEntries.Count > 0)
-        {
-            try
-            {
-                await _auditStore.SaveAuditEntriesAsync(auditEntries, cancellationToken).ConfigureAwait(false);
-            }
-            catch (Exception ex)
-            {
-                _logger?.LogError(ex, "Failed to persist {Count} audit entries.", auditEntries.Count);
-            }
-        }
-
-        return await base.SavingChangesAsync(eventData, result, cancellationToken).ConfigureAwait(false);
+        CapturePendingEntries(eventData.Context);
+        return base.SavingChangesAsync(eventData, result, cancellationToken);
     }
 
-    private List<KyrolusAuditEntry> CreateAuditEntries(DbContext context)
+    public override int SavedChanges(SaveChangesCompletedEventData eventData, int result)
     {
-        var entries = new List<KyrolusAuditEntry>();
+        PersistPendingEntriesAsync(eventData.Context, CancellationToken.None).GetAwaiter().GetResult();
+        return base.SavedChanges(eventData, result);
+    }
+
+    public override async ValueTask<int> SavedChangesAsync(
+        SaveChangesCompletedEventData eventData,
+        int result,
+        CancellationToken cancellationToken = default)
+    {
+        await PersistPendingEntriesAsync(eventData.Context, cancellationToken).ConfigureAwait(false);
+        return await base.SavedChangesAsync(eventData, result, cancellationToken).ConfigureAwait(false);
+    }
+
+    public override void SaveChangesFailed(DbContextErrorEventData eventData)
+    {
+        ClearPendingEntries(eventData.Context);
+        base.SaveChangesFailed(eventData);
+    }
+
+    public override Task SaveChangesFailedAsync(
+        DbContextErrorEventData eventData,
+        CancellationToken cancellationToken = default)
+    {
+        ClearPendingEntries(eventData.Context);
+        return base.SaveChangesFailedAsync(eventData, cancellationToken);
+    }
+
+    private void CapturePendingEntries(DbContext? context)
+    {
+        if (context is null)
+        {
+            return;
+        }
+
+        _pendingEntries.Remove(context);
+        var pending = CreatePendingEntries(context);
+        if (pending.Count > 0)
+        {
+            _pendingEntries.Add(context, pending);
+        }
+    }
+
+    private void ClearPendingEntries(DbContext? context)
+    {
+        if (context is not null)
+        {
+            _pendingEntries.Remove(context);
+        }
+    }
+
+    private async Task PersistPendingEntriesAsync(DbContext? context, CancellationToken cancellationToken)
+    {
+        if (context is null || !_pendingEntries.TryGetValue(context, out var pending))
+        {
+            return;
+        }
+
+        _pendingEntries.Remove(context);
+        var auditEntries = new List<KyrolusAuditEntry>(pending.Count);
+        foreach (var item in pending)
+        {
+            var finalKey = FormatPrimaryKey(item.Entry);
+            auditEntries.Add(item.EntryTemplate with { EntityId = finalKey });
+        }
+
+        if (auditEntries.Count == 0)
+        {
+            return;
+        }
+
+        try
+        {
+            await _auditStore.SaveAuditEntriesAsync(auditEntries, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogError(ex, "Failed to persist {Count} audit entries.", auditEntries.Count);
+            if (_options.FailClosedOnStoreError)
+            {
+                throw;
+            }
+        }
+    }
+
+    private List<PendingAuditEntry> CreatePendingEntries(DbContext context)
+    {
+        var entries = new List<PendingAuditEntry>();
         var modifiedEntries = context.ChangeTracker.Entries()
             .Where(e => e.State is EntityState.Added or EntityState.Modified or EntityState.Deleted)
             .ToList();
 
-        var userId = _contextProvider?.GetCurrentUserId();
-        var userName = _contextProvider?.GetCurrentUserName();
-        var tenantId = _contextProvider?.GetCurrentTenantId();
-        var ip = _contextProvider?.GetCurrentIpAddress();
-        var userAgent = _contextProvider?.GetCurrentUserAgent();
+        var userId = SanitizeMetadata(_contextProvider?.GetCurrentUserId());
+        var userName = SanitizeMetadata(_contextProvider?.GetCurrentUserName());
+        var tenantId = SanitizeMetadata(_contextProvider?.GetCurrentTenantId());
+        var ip = SanitizeMetadata(_contextProvider?.GetCurrentIpAddress());
+        var userAgent = SanitizeMetadata(_contextProvider?.GetCurrentUserAgent());
 
         foreach (var entry in modifiedEntries)
         {
             var entityType = entry.Entity.GetType();
-            var isAuditable = entityType.GetCustomAttribute<KyrolusAuditableAttribute>() is not null;
-            if (!isAuditable && !entry.Properties.Any(p => p.Metadata.PropertyInfo?.GetCustomAttribute<KyrolusAuditableAttribute>() != null))
+            var classAttr = entityType.GetCustomAttribute<KyrolusAuditableAttribute>(inherit: true);
+            if (classAttr is { Enabled: false })
+            {
+                continue;
+            }
+
+            var classAuditable = classAttr is { Enabled: true };
+            var hasPropertyOptIn = entry.Properties.Any(p =>
+                p.Metadata.PropertyInfo?.GetCustomAttribute<KyrolusAuditableAttribute>(inherit: true) is { Enabled: true });
+
+            if (!classAuditable && !hasPropertyOptIn)
             {
                 continue;
             }
@@ -111,30 +354,49 @@ public sealed class KyrolusAuditDbContextInterceptor(
             };
 
             var changes = new List<KyrolusPropertyChange>();
-            var primaryKey = string.Join(",", entry.Properties.Where(p => p.Metadata.IsPrimaryKey()).Select(p => p.CurrentValue?.ToString() ?? "0"));
+            var initialKey = FormatPrimaryKey(entry);
 
             foreach (var prop in entry.Properties)
             {
-                if (prop.Metadata.PropertyInfo?.GetCustomAttribute<KyrolusAuditIgnoreAttribute>() is not null)
+                var propertyName = prop.Metadata.Name;
+                if (_options.IgnoredPropertyNames.Contains(propertyName))
                 {
                     continue;
                 }
 
+                var propertyInfo = prop.Metadata.PropertyInfo;
+                if (propertyInfo?.GetCustomAttribute<KyrolusAuditIgnoreAttribute>(inherit: true) is not null)
+                {
+                    continue;
+                }
+
+                var propAttr = propertyInfo?.GetCustomAttribute<KyrolusAuditableAttribute>(inherit: true);
+                if (propAttr is { Enabled: false })
+                {
+                    continue;
+                }
+
+                if (!classAuditable && propAttr is not { Enabled: true })
+                {
+                    continue;
+                }
+
+                var isSensitive = IsSensitiveProperty(propertyName);
                 if (entry.State == EntityState.Added)
                 {
                     changes.Add(new KyrolusPropertyChange
                     {
-                        PropertyName = prop.Metadata.Name,
+                        PropertyName = propertyName,
                         OriginalValue = null,
-                        NewValue = prop.CurrentValue
+                        NewValue = MaskIfSensitive(prop.CurrentValue, isSensitive)
                     });
                 }
                 else if (entry.State == EntityState.Deleted)
                 {
                     changes.Add(new KyrolusPropertyChange
                     {
-                        PropertyName = prop.Metadata.Name,
-                        OriginalValue = prop.OriginalValue,
+                        PropertyName = propertyName,
+                        OriginalValue = MaskIfSensitive(prop.OriginalValue, isSensitive),
                         NewValue = null
                     });
                 }
@@ -142,17 +404,17 @@ public sealed class KyrolusAuditDbContextInterceptor(
                 {
                     changes.Add(new KyrolusPropertyChange
                     {
-                        PropertyName = prop.Metadata.Name,
-                        OriginalValue = prop.OriginalValue,
-                        NewValue = prop.CurrentValue
+                        PropertyName = propertyName,
+                        OriginalValue = MaskIfSensitive(prop.OriginalValue, isSensitive),
+                        NewValue = MaskIfSensitive(prop.CurrentValue, isSensitive)
                     });
                 }
             }
 
-            entries.Add(new KyrolusAuditEntry
+            var template = new KyrolusAuditEntry
             {
                 EntityName = entityType.Name,
-                EntityId = primaryKey,
+                EntityId = initialKey,
                 Action = action,
                 UserId = userId,
                 UserName = userName,
@@ -160,20 +422,122 @@ public sealed class KyrolusAuditDbContextInterceptor(
                 IpAddress = ip,
                 UserAgent = userAgent,
                 TimestampUtc = DateTimeOffset.UtcNow,
-                Changes = changes
-            });
+                Changes = changes.AsReadOnly()
+            };
+
+            entries.Add(new PendingAuditEntry(entry, template));
         }
 
         return entries;
     }
+
+    private bool IsSensitiveProperty(string propertyName)
+    {
+        if (!_options.EnableSensitivePropertyMasking)
+        {
+            return false;
+        }
+
+        if (_options.SensitivePropertyNames.Contains(propertyName))
+        {
+            return true;
+        }
+
+        foreach (var keyword in DefaultSensitiveKeywords)
+        {
+            if (propertyName.Contains(keyword, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private object? MaskIfSensitive(object? value, bool isSensitive)
+    {
+        if (!isSensitive || value is null)
+        {
+            return value;
+        }
+
+        return _options.MaskedValue;
+    }
+
+    private string? SanitizeMetadata(string? value)
+    {
+        if (string.IsNullOrEmpty(value))
+        {
+            return value;
+        }
+
+        var maxLength = _options.MaxMetadataLength > 0
+            ? _options.MaxMetadataLength
+            : KyrolusAuditOptions.DefaultMaxMetadataLength;
+
+        if (!_options.StripMetadataControlCharacters)
+        {
+            return value.Length <= maxLength ? value : value[..maxLength];
+        }
+
+        var sb = new StringBuilder(Math.Min(value.Length, maxLength));
+        foreach (var ch in value)
+        {
+            if (char.IsControl(ch))
+            {
+                continue;
+            }
+
+            sb.Append(ch);
+            if (sb.Length >= maxLength)
+            {
+                break;
+            }
+        }
+
+        return sb.ToString();
+    }
+
+    private static string FormatPrimaryKey(EntityEntry entry)
+    {
+        var keyValues = entry.Properties
+            .Where(p => p.Metadata.IsPrimaryKey())
+            .Select(p => p.CurrentValue)
+            .ToArray();
+
+        if (keyValues.Length == 0)
+        {
+            return string.Empty;
+        }
+
+        if (keyValues.Length == 1)
+        {
+            return keyValues[0]?.ToString() ?? string.Empty;
+        }
+
+        return JsonSerializer.Serialize(keyValues.Select(v => v?.ToString()).ToArray());
+    }
+
+    private sealed record PendingAuditEntry(EntityEntry Entry, KyrolusAuditEntry EntryTemplate);
 }
 
 public static class ServiceCollectionExtensions
 {
-    public static IServiceCollection AddKyrolusAudit(this IServiceCollection services)
+    public static IServiceCollection AddKyrolusAudit(
+        this IServiceCollection services,
+        Action<KyrolusAuditOptions>? configure = null)
     {
-        services.AddSingleton<IKyrolusAuditStore, KyrolusInMemoryAuditStore>();
-        services.AddScoped<KyrolusAuditDbContextInterceptor>();
+        var optionsBuilder = services.AddOptions<KyrolusAuditOptions>();
+        if (configure is not null)
+        {
+            optionsBuilder.Configure(configure);
+        }
+
+        services.TryAddSingleton<IKyrolusAuditStore>(sp =>
+            new KyrolusInMemoryAuditStore(
+                sp.GetService<IKyrolusAuditContextProvider>(),
+                sp.GetService<IOptions<KyrolusAuditOptions>>()));
+        services.TryAddScoped<KyrolusAuditDbContextInterceptor>();
         return services;
     }
 }
