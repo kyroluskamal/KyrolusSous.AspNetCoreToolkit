@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
+using KyrolusSous.Caching.Abstractions;
 using KyrolusSous.Mediator.Abstractions.Interfaces;
 using KyrolusSous.EndpointKit.Core.BaseKyrolusModule.Interfaces;
 using KyrolusSous.EndpointKit.Core.Batch;
@@ -1077,7 +1078,8 @@ public sealed class BatchCommandBranchIntegrationTests(TestAppFactory factory)
     }
 
     private sealed class KeyValuesPatchCommandHandler(
-        IKyrolusMartenUnitOfWork<IDocumentSession> unitOfWork)
+        IKyrolusMartenUnitOfWork<IDocumentSession> unitOfWork,
+        IKyrolusCacheProvider cacheProvider)
         : IKyrolusCommandHandler<KeyValuesPatchCommand, MenuItem>
     {
         public async Task<MenuItem> Handle(KeyValuesPatchCommand command, CancellationToken cancellationToken)
@@ -1099,7 +1101,11 @@ public sealed class BatchCommandBranchIntegrationTests(TestAppFactory factory)
             var repo = unitOfWork.GetRepository<IKyrolusMartenRepositoryAsync<IDocumentSession, MenuItem, Guid>>();
             var result = await repo.PatchAsync(id, sanitized, tenantId: null, cancellationToken).ConfigureAwait(false);
             await unitOfWork.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
-            return result?.Entity ?? throw new KyrolusNotFoundException(nameof(MenuItem), id.ToString());
+            var entity = result?.Entity ?? throw new KyrolusNotFoundException(nameof(MenuItem), id.ToString());
+            var tenant = entity.TenantId ?? string.Empty;
+            await cacheProvider.RemoveAsync(CacheKeys.MenuItemById(tenant, id), cancellationToken).ConfigureAwait(false);
+            await cacheProvider.RemoveAsync(CacheKeys.MenuItemsAll(tenant), cancellationToken).ConfigureAwait(false);
+            return entity;
         }
     }
 }
