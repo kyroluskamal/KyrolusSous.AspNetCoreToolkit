@@ -56,7 +56,7 @@ public sealed class KyrolusDictionaryLocalizer(
     public KyrolusLocalizationResult GetString(string key, object? arguments, CultureInfo? culture = null)
     {
         var result = GetString(key, culture);
-        if (arguments is null || string.IsNullOrEmpty(result.Value))
+        if (arguments is null || result.ResourceNotFound || string.IsNullOrEmpty(result.Value))
             return result;
 
         var formatted = Format(result.Value, arguments);

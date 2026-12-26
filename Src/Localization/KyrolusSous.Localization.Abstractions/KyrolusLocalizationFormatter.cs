@@ -93,6 +93,14 @@ public static class KyrolusLocalizationFormatter
                 break;
             }
 
+            var nextOpen = template.IndexOf('{', open + 1);
+            if (nextOpen >= 0 && nextOpen < close)
+            {
+                result.Append(template, i, nextOpen - i);
+                i = nextOpen;
+                continue;
+            }
+
             var token = template.Substring(open + 1, close - open - 1);
             var (found, value) = resolve(token);
 
