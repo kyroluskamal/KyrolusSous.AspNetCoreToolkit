@@ -1,8 +1,12 @@
+using System.Globalization;
+using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text;
 using KyrolusSous.FeatureManagement.Abstractions;
+using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
 
 namespace KyrolusSous.FeatureManagement.Core;
@@ -65,14 +69,38 @@ public sealed class KyrolusTimeWindowFeatureFilter : IKyrolusFeatureFilter
     {
         var now = DateTimeOffset.UtcNow;
 
-        if (parameters.TryGetValue("Start", out var startStr) && DateTimeOffset.TryParse(startStr, out var start) && now < start)
+        if (parameters.TryGetValue("Start", out var startStr))
         {
-            return ValueTask.FromResult(false);
+            if (!DateTimeOffset.TryParse(
+                    startStr,
+                    CultureInfo.InvariantCulture,
+                    DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal,
+                    out var start))
+            {
+                return ValueTask.FromResult(false);
+            }
+
+            if (now < start)
+            {
+                return ValueTask.FromResult(false);
+            }
         }
 
-        if (parameters.TryGetValue("End", out var endStr) && DateTimeOffset.TryParse(endStr, out var end) && now > end)
+        if (parameters.TryGetValue("End", out var endStr))
         {
-            return ValueTask.FromResult(false);
+            if (!DateTimeOffset.TryParse(
+                    endStr,
+                    CultureInfo.InvariantCulture,
+                    DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal,
+                    out var end))
+            {
+                return ValueTask.FromResult(false);
+            }
+
+            if (now > end)
+            {
+                return ValueTask.FromResult(false);
+            }
         }
 
         return ValueTask.FromResult(true);
@@ -112,14 +140,20 @@ public sealed class KyrolusAppVersionFeatureFilter : IKyrolusFeatureFilter
             return ValueTask.FromResult(false);
         }
 
-        if (parameters.TryGetValue("MinVersion", out var minVerStr) && Version.TryParse(minVerStr, out var minVer) && clientVersion < minVer)
+        if (parameters.TryGetValue("MinVersion", out var minVerStr))
         {
-            return ValueTask.FromResult(false);
+            if (!Version.TryParse(minVerStr, out var minVer) || clientVersion < minVer)
+            {
+                return ValueTask.FromResult(false);
+            }
         }
 
-        if (parameters.TryGetValue("MaxVersion", out var maxVerStr) && Version.TryParse(maxVerStr, out var maxVer) && clientVersion > maxVer)
+        if (parameters.TryGetValue("MaxVersion", out var maxVerStr))
         {
-            return ValueTask.FromResult(false);
+            if (!Version.TryParse(maxVerStr, out var maxVer) || clientVersion > maxVer)
+            {
+                return ValueTask.FromResult(false);
+            }
         }
 
         return ValueTask.FromResult(true);
@@ -164,7 +198,8 @@ public sealed class KyrolusInMemoryFeatureStore : IKyrolusFeatureStore
 
     public Task<IReadOnlyDictionary<string, bool>> GetAllStatesAsync(CancellationToken cancellationToken = default)
     {
-        return Task.FromResult<IReadOnlyDictionary<string, bool>>(_states.ToDictionary(k => k.Key, v => v.Value));
+        return Task.FromResult<IReadOnlyDictionary<string, bool>>(
+            _states.ToDictionary(k => k.Key, v => v.Value, StringComparer.OrdinalIgnoreCase));
     }
 }
 
@@ -228,12 +263,41 @@ public sealed class KyrolusFeatureManager : IKyrolusFeatureManager
     }
 }
 
+internal static class KyrolusHttpFeatureContextBuilder
+{
+    public static KyrolusFeatureContext FromHttpContext(HttpContext httpContext)
+    {
+        ArgumentNullException.ThrowIfNull(httpContext);
+
+        var user = httpContext.User;
+        var userId = user?.FindFirst(ClaimTypes.NameIdentifier)?.Value
+                     ?? user?.FindFirst("sub")?.Value;
+        var tenantId = user?.FindFirst("tenant_id")?.Value
+                       ?? user?.FindFirst("tenant")?.Value;
+        var roles = user?.Claims
+            .Where(c => c.Type == ClaimTypes.Role || string.Equals(c.Type, "role", StringComparison.OrdinalIgnoreCase))
+            .Select(c => c.Value)
+            .Where(v => !string.IsNullOrWhiteSpace(v))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+
+        return new KyrolusFeatureContext
+        {
+            UserId = string.IsNullOrWhiteSpace(userId) ? null : userId,
+            TenantId = string.IsNullOrWhiteSpace(tenantId) ? null : tenantId,
+            IpAddress = httpContext.Connection.RemoteIpAddress?.ToString(),
+            Roles = roles is { Length: > 0 } ? roles : null
+        };
+    }
+}
+
 public sealed class KyrolusFeatureGateEndpointFilter(string featureName, int requirementStatusCode = 404) : Microsoft.AspNetCore.Http.IEndpointFilter
 {
     public async ValueTask<object?> InvokeAsync(Microsoft.AspNetCore.Http.EndpointFilterInvocationContext context, Microsoft.AspNetCore.Http.EndpointFilterDelegate next)
     {
         var manager = context.HttpContext.RequestServices.GetRequiredService<IKyrolusFeatureManager>();
-        var isEnabled = await manager.IsEnabledAsync(featureName, context.HttpContext.RequestAborted).ConfigureAwait(false);
+        var featureContext = KyrolusHttpFeatureContextBuilder.FromHttpContext(context.HttpContext);
+        var isEnabled = await manager.IsEnabledAsync(featureName, featureContext, context.HttpContext.RequestAborted).ConfigureAwait(false);
 
         if (!isEnabled)
         {
@@ -241,6 +305,43 @@ public sealed class KyrolusFeatureGateEndpointFilter(string featureName, int req
         }
 
         return await next(context).ConfigureAwait(false);
+    }
+}
+
+public sealed class KyrolusFeatureGateMiddleware(RequestDelegate next)
+{
+    private readonly RequestDelegate _next = next ?? throw new ArgumentNullException(nameof(next));
+
+    public async Task InvokeAsync(HttpContext context, IKyrolusFeatureManager manager)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(manager);
+
+        var gates = context.GetEndpoint()?.Metadata.GetOrderedMetadata<KyrolusFeatureGateAttribute>();
+        if (gates is { Count: > 0 })
+        {
+            var featureContext = KyrolusHttpFeatureContextBuilder.FromHttpContext(context);
+            foreach (var gate in gates)
+            {
+                var isEnabled = await manager.IsEnabledAsync(gate.FeatureName, featureContext, context.RequestAborted).ConfigureAwait(false);
+                if (!isEnabled)
+                {
+                    context.Response.StatusCode = gate.RequirementStatusCode;
+                    return;
+                }
+            }
+        }
+
+        await _next(context).ConfigureAwait(false);
+    }
+}
+
+public static class ApplicationBuilderExtensions
+{
+    public static IApplicationBuilder UseKyrolusFeatureGates(this IApplicationBuilder app)
+    {
+        ArgumentNullException.ThrowIfNull(app);
+        return app.UseMiddleware<KyrolusFeatureGateMiddleware>();
     }
 }
 
@@ -270,8 +371,8 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<IKyrolusFeatureFilter, KyrolusRoleFeatureFilter>();
         services.AddSingleton<IKyrolusFeatureFilter, KyrolusAppVersionFeatureFilter>();
         services.AddSingleton<IKyrolusFeatureFilter, KyrolusIpAddressFeatureFilter>();
-        services.AddSingleton<IKyrolusFeatureStore, KyrolusInMemoryFeatureStore>();
-        services.AddSingleton<IKyrolusFeatureManager, KyrolusFeatureManager>();
+        services.TryAddSingleton<IKyrolusFeatureStore, KyrolusInMemoryFeatureStore>();
+        services.TryAddSingleton<IKyrolusFeatureManager, KyrolusFeatureManager>();
         return services;
     }
 }

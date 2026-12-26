@@ -1,5 +1,6 @@
 using KyrolusSous.FeatureManagement.Abstractions;
 using KyrolusSous.FeatureManagement.Core;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Options;
 using Shouldly;
 using Xunit;
@@ -170,5 +171,62 @@ public sealed class FeatureManagementTests
 
         var blockedContext = new KyrolusFeatureContext { IpAddress = "10.0.0.99" };
         (await manager.IsEnabledAsync("InternalDebugEndpoint", blockedContext)).ShouldBeFalse();
+    }
+
+    [Fact(DisplayName = "Time Window filter fails closed on invalid Start or End")]
+    public async Task TimeWindowFilter_FailsClosedOnInvalidDates()
+    {
+        var filter = new KyrolusTimeWindowFeatureFilter();
+        (await filter.EvaluateAsync("Sale", null, new Dictionary<string, string> { ["Start"] = "not-a-date" })).ShouldBeFalse();
+        (await filter.EvaluateAsync("Sale", null, new Dictionary<string, string> { ["End"] = "invalid-end" })).ShouldBeFalse();
+    }
+
+    [Fact(DisplayName = "AppVersion filter fails closed on invalid MinVersion or MaxVersion")]
+    public async Task AppVersionFilter_FailsClosedOnInvalidVersions()
+    {
+        var filter = new KyrolusAppVersionFeatureFilter();
+        var ctx = new KyrolusFeatureContext { Properties = { ["AppVersion"] = "1.2.3" } };
+        (await filter.EvaluateAsync("AppFeat", ctx, new Dictionary<string, string> { ["MinVersion"] = "1.0.0-beta" })).ShouldBeFalse();
+        (await filter.EvaluateAsync("AppFeat", ctx, new Dictionary<string, string> { ["MaxVersion"] = "not-a-version" })).ShouldBeFalse();
+    }
+
+    [Fact(DisplayName = "InMemoryFeatureStore GetAllStatesAsync preserves case-insensitive comparer")]
+    public async Task InMemoryStore_GetAllStatesAsync_IsCaseInsensitive()
+    {
+        var store = new KyrolusInMemoryFeatureStore();
+        await store.SetFeatureStateAsync("MyFeature", false);
+        var all = await store.GetAllStatesAsync();
+        all.TryGetValue("myfeature", out var state).ShouldBeTrue();
+        state.ShouldBeFalse();
+    }
+
+    [Fact(DisplayName = "FeatureGateMiddleware enforces KyrolusFeatureGateAttribute")]
+    public async Task FeatureGateMiddleware_EnforcesAttribute()
+    {
+        var options = new KyrolusFeatureOptions
+        {
+            Features =
+            {
+                ["GatedFeature"] = new KyrolusFeatureDefinition { Enabled = false }
+            }
+        };
+        var manager = new KyrolusFeatureManager(Options.Create(options), []);
+
+        var called = false;
+        var middleware = new KyrolusFeatureGateMiddleware(_ =>
+        {
+            called = true;
+            return Task.CompletedTask;
+        });
+
+        var httpContext = new Microsoft.AspNetCore.Http.DefaultHttpContext();
+        httpContext.SetEndpoint(new Microsoft.AspNetCore.Http.Endpoint(
+            _ => Task.CompletedTask,
+            new Microsoft.AspNetCore.Http.EndpointMetadataCollection(new KyrolusFeatureGateAttribute("GatedFeature", 403)),
+            "gated"));
+
+        await middleware.InvokeAsync(httpContext, manager);
+        called.ShouldBeFalse();
+        httpContext.Response.StatusCode.ShouldBe(403);
     }
 }
