@@ -196,22 +196,28 @@ public sealed class KyrolusMediatorConfiguration
         }
 
         var implemented = Array.ConvertAll(openBehaviorType.GetInterfaces(), i => i.IsGenericType ? i.GetGenericTypeDefinition() : i);
+        var added = false;
 
         if (Array.IndexOf(implemented, typeof(IKyrolusPipelineBehavior<,>)) >= 0)
         {
             OpenBehaviors.Add(new BehaviorRegistration(typeof(IKyrolusPipelineBehavior<,>), openBehaviorType));
-            return this;
+            added = true;
         }
 
         if (Array.IndexOf(implemented, typeof(IKyrolusStreamPipelineBehavior<,>)) >= 0)
         {
             OpenStreamBehaviors.Add(new BehaviorRegistration(typeof(IKyrolusStreamPipelineBehavior<,>), openBehaviorType));
-            return this;
+            added = true;
         }
 
-        throw new ArgumentException(
-            $"[KyrolusMediator] {openBehaviorType.FullName} implements neither IKyrolusPipelineBehavior<,> nor IKyrolusStreamPipelineBehavior<,>.",
-            nameof(openBehaviorType));
+        if (!added)
+        {
+            throw new ArgumentException(
+                $"[KyrolusMediator] {openBehaviorType.FullName} implements neither IKyrolusPipelineBehavior<,> nor IKyrolusStreamPipelineBehavior<,>.",
+                nameof(openBehaviorType));
+        }
+
+        return this;
     }
 
     /// <summary>

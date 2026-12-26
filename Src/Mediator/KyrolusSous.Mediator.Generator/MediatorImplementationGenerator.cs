@@ -1691,7 +1691,6 @@ namespace KyrolusSous.Mediator.Generator
                         if (iface.TypeArguments[1] is not ITypeParameterSymbol responseParam) continue;
 
                         openBehaviors.Add((openType, requestParam, responseParam, isStream));
-                        break;
                     }
                 }
             }

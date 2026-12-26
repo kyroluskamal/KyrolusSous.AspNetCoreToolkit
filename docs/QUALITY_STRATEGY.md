@@ -63,7 +63,7 @@ what the CI workflow builds its job matrix from - so a suite cannot silently dro
 | Marten.Runtime - FullPipeline | integration | 235 | postgres, redis | yes |
 | Marten.Runtime - Unit | unit | 28 | none | yes |
 | Logging | unit | 59 | none | yes |
-| Mediator.Runtime - Unit | unit | 124 | none | yes |
+| Mediator.Runtime - Unit | unit | 127 | none | yes |
 | Mediator.Generator - Unit | unit | 33 | none | yes |
 | Mediator.Reflection - Unit | unit | 56 | none | yes |
 | Validation.Runtime - Unit | unit | 98 | none | yes |
@@ -107,7 +107,7 @@ what the CI workflow builds its job matrix from - so a suite cannot silently dro
 | DataProtection - Unit | unit | 33 | none | yes |
 | Payments - Unit | unit | 57 | none | yes |
 | Localization - Unit | unit | 56 | none | yes |
-| **Total** | | **2834** | | |
+| **Total** | | **2837** | | |
 
 <!-- END:GENERATED:test-suites -->
 

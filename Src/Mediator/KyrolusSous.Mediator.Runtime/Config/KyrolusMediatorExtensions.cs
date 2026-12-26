@@ -205,5 +205,38 @@ public static class MediatorExtensions
             foreach (var registration in configuration.OpenStreamBehaviors)
                 services.Add(new ServiceDescriptor(registration.Service, registration.Implementation, configuration.Lifetime));
         }
+        else if (configuration.OpenBehaviors.Count > 0 || configuration.OpenStreamBehaviors.Count > 0)
+        {
+            ValidateClosedOpenBehaviorsRegistered(services, configuration);
+        }
+    }
+
+    /// <summary>
+    /// Verifies that every open-generic behavior configured on <paramref name="configuration"/>
+    /// has at least one closed <see cref="ServiceDescriptor"/> registered in <paramref name="services"/>
+    /// when running without dynamic code generation (NativeAOT).
+    /// </summary>
+    public static void ValidateClosedOpenBehaviorsRegistered(
+        IServiceCollection services,
+        KyrolusMediatorConfiguration configuration)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        ArgumentNullException.ThrowIfNull(configuration);
+
+        foreach (var registration in configuration.OpenBehaviors.Concat(configuration.OpenStreamBehaviors))
+        {
+            var hasClosed = services.Any(d =>
+                d.ServiceType.IsGenericType
+                && d.ServiceType.GetGenericTypeDefinition() == registration.Service
+                && d.ImplementationType is { IsGenericType: true } impl
+                && !impl.IsGenericTypeDefinition
+                && impl.GetGenericTypeDefinition() == registration.Implementation);
+
+            if (!hasClosed)
+            {
+                throw new InvalidOperationException(
+                    $"[KyrolusMediator] Open-generic behavior '{registration.Implementation.FullName}' for '{registration.Service.Name}' cannot be closed at runtime under NativeAOT, and no compile-time closed registration was found. Ensure KyrolusSous.Mediator.Generator sees the AddOpenBehavior(typeof(...)) call site or register closed behaviors explicitly.");
+            }
+        }
     }
 }

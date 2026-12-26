@@ -61,18 +61,30 @@ public sealed class KyrolusBoundedParallelNotificationPublishStrategy : IKyrolus
     {
         ArgumentNullException.ThrowIfNull(handlers);
 
-        using var throttle = new SemaphoreSlim(_maxDegreeOfParallelism, _maxDegreeOfParallelism);
+        var throttle = new SemaphoreSlim(_maxDegreeOfParallelism, _maxDegreeOfParallelism);
         var running = new List<Task>();
 
-        // Starting a handler costs a slot immediately, before it is awaited - the same "everyone
-        // starts as soon as it can" spirit as the unbounded strategy, just capped.
-        foreach (var handler in handlers)
+        try
         {
-            await throttle.WaitAsync(cancellationToken).ConfigureAwait(false);
-            running.Add(RunAsync(handler, throttle, cancellationToken));
+            // Starting a handler costs a slot immediately, before it is awaited - the same "everyone
+            // starts as soon as it can" spirit as the unbounded strategy, just capped.
+            foreach (var handler in handlers)
+            {
+                await throttle.WaitAsync(cancellationToken).ConfigureAwait(false);
+                running.Add(RunAsync(handler, throttle, cancellationToken));
+            }
         }
-
-        await Task.WhenAll(running).ConfigureAwait(false);
+        finally
+        {
+            try
+            {
+                await Task.WhenAll(running).ConfigureAwait(false);
+            }
+            finally
+            {
+                throttle.Dispose();
+            }
+        }
     }
 
     private static async Task RunAsync(Func<CancellationToken, Task> handler, SemaphoreSlim throttle, CancellationToken cancellationToken)
