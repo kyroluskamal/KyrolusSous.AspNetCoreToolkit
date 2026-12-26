@@ -241,6 +241,18 @@ public static partial class RepositoryRuntimeDiagnostics
                 "Tenant provider should reject blank purposes.",
                 ref checks);
 
+            var directFactory = new KyrolusDataProtectorFactory(provider.GetRequiredService<IDataProtectionProvider>());
+            var directProtector = directFactory.CreateProtector("direct-factory");
+            var directProtected = directProtector.Protect(payload);
+            Require(
+                Encoding.UTF8.GetString(directProtector.Unprotect(directProtected)) == "pipeline-payload",
+                "Direct data protector factory should round-trip payloads.",
+                ref checks);
+            ExpectThrows<ArgumentException>(
+                () => directFactory.CreateProtector(" "),
+                "Direct data protector factory should reject blank purposes.",
+                ref checks);
+
             await keyManager.RevokeKeyAsync(createdKey.KeyId, "manual", cancellationToken).ConfigureAwait(false);
             await keyManager.RevokeAllKeysAsync(DateTimeOffset.UtcNow.AddMinutes(1), "global", cancellationToken).ConfigureAwait(false);
             Require(notifier.PublishedSignals.Count >= 4, "Key mutations should publish refresh notifications.", ref checks);
@@ -456,18 +468,6 @@ public static partial class RepositoryRuntimeDiagnostics
             ExpectThrows<ArgumentNullException>(
                 () => _ = new KyrolusDataProtectorFactory(null!),
                 "Data protector factory should reject null providers.",
-                ref checks);
-
-            var directFactory = new KyrolusDataProtectorFactory(provider.GetRequiredService<IDataProtectionProvider>());
-            var directProtector = directFactory.CreateProtector("direct-factory");
-            var directProtected = directProtector.Protect(payload);
-            Require(
-                Encoding.UTF8.GetString(directProtector.Unprotect(directProtected)) == "pipeline-payload",
-                "Direct data protector factory should round-trip payloads.",
-                ref checks);
-            ExpectThrows<ArgumentException>(
-                () => directFactory.CreateProtector(" "),
-                "Direct data protector factory should reject blank purposes.",
                 ref checks);
 
             var cleanupLogger = provider.GetRequiredService<ILoggerFactory>().CreateLogger<KyrolusDataProtectionKeyCleanupService>();
