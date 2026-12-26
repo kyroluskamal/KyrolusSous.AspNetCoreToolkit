@@ -5,6 +5,9 @@ namespace KyrolusSous.Mapping.Runtime.Engine;
 /// </summary>
 public sealed class KyrolusExpressionMappingEngine
 {
+    private const int MaxMappingDepth = 64;
+    private const string MappingDepthContextKey = "__kyrolus_mapping_depth";
+
     private readonly KyrolusMappingConfiguration _configuration;
     private readonly ConcurrentDictionary<(Type Source, Type Target), TypeMappingPlan> _planCache = new();
 
@@ -42,13 +45,27 @@ public sealed class KyrolusExpressionMappingEngine
             return existing;
         }
 
-        if (TryMapCollection(sourceType, targetType, source, context, mapper, out var collectionResult))
+        var depth = context.GetItem<int>(MappingDepthContextKey);
+        if (depth >= MaxMappingDepth)
         {
-            return collectionResult;
+            throw new InvalidOperationException($"Maximum mapping depth ({MaxMappingDepth}) exceeded while mapping '{sourceType.Name}' to '{targetType.Name}'.");
         }
 
-        var plan = _planCache.GetOrAdd((sourceType, targetType), key => new TypeMappingPlan(key.Source, key.Target, _configuration));
-        return plan.Execute(source, context, mapper, this);
+        context.SetItem(MappingDepthContextKey, depth + 1);
+        try
+        {
+            if (TryMapCollection(sourceType, targetType, source, context, mapper, out var collectionResult))
+            {
+                return collectionResult;
+            }
+
+            var plan = _planCache.GetOrAdd((sourceType, targetType), key => new TypeMappingPlan(key.Source, key.Target, _configuration));
+            return plan.Execute(source, context, mapper, this);
+        }
+        finally
+        {
+            context.SetItem(MappingDepthContextKey, depth);
+        }
     }
 
     /// <summary>
@@ -457,6 +474,22 @@ public sealed class KyrolusExpressionMappingEngine
             IKyrolusObjectMapper mapper,
             KyrolusExpressionMappingEngine engine)
         {
+            var matchingTargetProp = _targetType.GetProperty(paramName, BindingFlags.Public | BindingFlags.Instance | BindingFlags.IgnoreCase);
+            var isIgnored =
+                (_rule?.IgnoredMembers.Contains(paramName) == true) ||
+                param.GetCustomAttribute<KyrolusIgnoreMapAttribute>() is not null ||
+                (matchingTargetProp is not null && matchingTargetProp.GetCustomAttribute<KyrolusIgnoreMapAttribute>() is not null);
+
+            if (isIgnored)
+            {
+                return GetDefaultParameterValue(param);
+            }
+
+            if (_rule?.MemberConditions.TryGetValue(paramName, out var condition) == true && !condition(src, ctx))
+            {
+                return GetDefaultParameterValue(param);
+            }
+
             if (_rule?.CustomMemberResolvers.TryGetValue(paramName, out var customResolver) == true)
             {
                 return customResolver(src, ctx);
@@ -464,6 +497,11 @@ public sealed class KyrolusExpressionMappingEngine
 
             if (_sourceProps.TryGetValue(paramName, out var matchedSourceProp))
             {
+                if (matchedSourceProp.GetCustomAttribute<KyrolusIgnoreMapAttribute>() is not null)
+                {
+                    return GetDefaultParameterValue(param);
+                }
+
                 var rawVal = matchedSourceProp.GetValue(src);
                 return engine.MapValue(rawVal, matchedSourceProp.PropertyType, param.ParameterType, ctx, mapper);
             }
@@ -475,6 +513,11 @@ public sealed class KyrolusExpressionMappingEngine
                 return engine.MapValue(rawVal, path.Last().PropertyType, param.ParameterType, ctx, mapper);
             }
 
+            return GetDefaultParameterValue(param);
+        }
+
+        private static object? GetDefaultParameterValue(ParameterInfo param)
+        {
             if (param.HasDefaultValue)
             {
                 return param.DefaultValue;
@@ -651,7 +694,7 @@ public sealed class KyrolusExpressionMappingEngine
         {
             if (_configuration.EnableCircularReferenceTracking && !_sourceType.IsValueType && !_targetType.IsValueType)
             {
-                ctx.RegisterMapped(src, targetInstance);
+                ctx.RegisterMapped(src, _targetType, targetInstance);
             }
         }
 

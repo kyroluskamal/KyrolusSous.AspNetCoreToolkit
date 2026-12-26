@@ -35,7 +35,9 @@ public static class KyrolusMemberFlatteningResolver
             return true;
         }
 
-        var properties = currentType.GetProperties(BindingFlags.Public | BindingFlags.Instance);
+        var properties = currentType.GetProperties(BindingFlags.Public | BindingFlags.Instance)
+            .Where(static p => p.CanRead && p.GetIndexParameters().Length == 0 && p.GetCustomAttribute<KyrolusIgnoreMapAttribute>() is null)
+            .ToArray();
 
         // First check for direct exact match
         var exact = properties.FirstOrDefault(p => p.Name.Equals(remainingName, StringComparison.OrdinalIgnoreCase));

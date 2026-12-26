@@ -19,7 +19,8 @@ public static class KyrolusQueryableProjectionExtensions
     {
         ArgumentNullException.ThrowIfNull(source);
 
-        var expr = GetOrCreateProjectionExpression<TSource, TTarget>();
+        var config = mapper is KyrolusObjectMapper objectMapper ? objectMapper.Configuration : null;
+        var expr = GetOrCreateProjectionExpression<TSource, TTarget>(config);
         return source.Select(expr);
     }
 
@@ -48,24 +49,39 @@ public static class KyrolusQueryableProjectionExtensions
     /// </summary>
     public static Expression<Func<TSource, TTarget>> GetOrCreateProjectionExpression<TSource, TTarget>()
     {
-        var lambda = _projectionCache.GetOrAdd((typeof(TSource), typeof(TTarget)), static key => BuildProjectionLambda(key.Source, key.Target));
+        var lambda = _projectionCache.GetOrAdd((typeof(TSource), typeof(TTarget)), static key => BuildProjectionLambda(key.Source, key.Target, rule: null));
         return (Expression<Func<TSource, TTarget>>)lambda;
     }
 
-    private static LambdaExpression BuildProjectionLambda(Type sourceType, Type targetType)
+    /// <summary>
+    /// Creates a LINQ <see cref="Expression{TDelegate}"/> projecting <typeparamref name="TSource"/> to <typeparamref name="TTarget"/>
+    /// honoring fluent mapping rules from <paramref name="configuration"/> when supplied.
+    /// </summary>
+    public static Expression<Func<TSource, TTarget>> GetOrCreateProjectionExpression<TSource, TTarget>(KyrolusMappingConfiguration? configuration)
+    {
+        if (configuration is null)
+        {
+            return GetOrCreateProjectionExpression<TSource, TTarget>();
+        }
+
+        var rule = configuration.FindRule(typeof(TSource), typeof(TTarget));
+        return (Expression<Func<TSource, TTarget>>)BuildProjectionLambda(typeof(TSource), typeof(TTarget), rule);
+    }
+
+    private static LambdaExpression BuildProjectionLambda(Type sourceType, Type targetType, KyrolusTypeMappingRule? rule)
     {
         var param = Expression.Parameter(sourceType, "src");
         var sourceProps = sourceType.GetProperties(BindingFlags.Public | BindingFlags.Instance)
-            .Where(p => p.CanRead)
+            .Where(static p => p.CanRead && p.GetIndexParameters().Length == 0)
             .ToDictionary(p => p.Name, p => p, StringComparer.OrdinalIgnoreCase);
 
         var targetProps = targetType.GetProperties(BindingFlags.Public | BindingFlags.Instance)
-            .Where(p => p.CanWrite);
+            .Where(static p => p.CanWrite && p.GetIndexParameters().Length == 0);
 
         var bindings = new List<MemberBinding>();
         foreach (var targetProp in targetProps)
         {
-            if (TryCreateMemberBinding(targetProp, sourceProps, param, out var binding))
+            if (TryCreateMemberBinding(targetProp, sourceProps, param, rule, out var binding))
             {
                 bindings.Add(binding);
             }
@@ -81,6 +97,7 @@ public static class KyrolusQueryableProjectionExtensions
         PropertyInfo targetProp,
         Dictionary<string, PropertyInfo> sourceProps,
         ParameterExpression param,
+        KyrolusTypeMappingRule? rule,
         [NotNullWhen(true)] out MemberBinding? binding)
     {
         binding = null;
@@ -90,8 +107,17 @@ public static class KyrolusQueryableProjectionExtensions
             return false;
         }
 
+        if (rule is not null &&
+            (rule.IgnoredMembers.Contains(targetProp.Name) ||
+             rule.MemberConditions.ContainsKey(targetProp.Name) ||
+             rule.CustomMemberResolvers.ContainsKey(targetProp.Name)))
+        {
+            return false;
+        }
+
         var mapAttr = targetProp.GetCustomAttribute<KyrolusMapPropertyAttribute>();
-        var sourcePropName = mapAttr?.SourceName ?? targetProp.Name;
+        var sourcePropName = mapAttr?.SourceName
+            ?? (rule?.PropertyNameMappings.TryGetValue(targetProp.Name, out var mappedName) == true ? mappedName : targetProp.Name);
 
         if (!sourceProps.TryGetValue(sourcePropName, out var sourceProp) ||
             sourceProp.GetCustomAttribute<KyrolusIgnoreMapAttribute>() is not null)

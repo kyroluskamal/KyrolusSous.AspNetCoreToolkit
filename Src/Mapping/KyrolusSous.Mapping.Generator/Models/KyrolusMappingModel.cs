@@ -14,6 +14,7 @@ internal sealed class KyrolusPropertyMappingModel : IEquatable<KyrolusPropertyMa
     public bool IsCollectionMapping { get; set; }
     public string? CollectionElementType { get; set; }
     public bool IsConstructorParameter { get; set; }
+    public bool IgnoreNull { get; set; }
 
     public bool Equals(KyrolusPropertyMappingModel other) =>
         other is not null &&

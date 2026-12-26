@@ -84,7 +84,7 @@ what the CI workflow builds its job matrix from - so a suite cannot silently dro
 | OpenApi - Integration | integration | 24 | none | yes |
 | Elasticsearch - Unit | unit | 25 | none | yes |
 | Resilience - Unit | unit | 30 | none | yes |
-| Mapping - Unit | unit | 61 | none | yes |
+| Mapping - Unit | unit | 66 | none | yes |
 | CQRS - Unit | unit | 231 | none | yes |
 | Auth - Unit<br><sub>Core runtime, principal factory, pbkdf2 hasher, external logins, and OpenIddict endpoints integration.</sub> | unit | 130 | none | yes |
 | Auth.ApiKey - Unit | unit | 11 | none | yes |
@@ -107,7 +107,7 @@ what the CI workflow builds its job matrix from - so a suite cannot silently dro
 | DataProtection - Unit | unit | 33 | none | yes |
 | Payments - Unit | unit | 57 | none | yes |
 | Localization - Unit | unit | 56 | none | yes |
-| **Total** | | **2829** | | |
+| **Total** | | **2834** | | |
 
 <!-- END:GENERATED:test-suites -->
 

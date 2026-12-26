@@ -8,6 +8,8 @@ public sealed class KyrolusObjectMapper : IKyrolusObjectMapper
     private readonly KyrolusMappingConfiguration _configuration;
     private readonly KyrolusExpressionMappingEngine _engine;
 
+    internal KyrolusMappingConfiguration Configuration => _configuration;
+
     /// <summary>
     /// Initializes a new instance of the <see cref="KyrolusObjectMapper"/> class with the specified configuration.
     /// </summary>
@@ -169,6 +171,6 @@ public sealed class KyrolusObjectMapper : IKyrolusObjectMapper
     /// <inheritdoc />
     public Expression<Func<TSource, TTarget>> GetProjection<TSource, TTarget>()
     {
-        return KyrolusQueryableProjectionExtensions.GetOrCreateProjectionExpression<TSource, TTarget>();
+        return KyrolusQueryableProjectionExtensions.GetOrCreateProjectionExpression<TSource, TTarget>(_configuration);
     }
 }

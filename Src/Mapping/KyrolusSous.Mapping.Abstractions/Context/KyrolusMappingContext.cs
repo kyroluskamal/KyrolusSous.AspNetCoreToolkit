@@ -109,9 +109,25 @@ public sealed class KyrolusMappingContext
     /// <param name="target">The newly constructed destination target object.</param>
     public void RegisterMapped(object source, object target)
     {
-        if (source is null || target is null)            return;
+        if (source is null || target is null)
+            return;
 
-        var key = new ReferenceKey(source, target.GetType());
+        RegisterMapped(source, target.GetType(), target);
+    }
+
+    /// <summary>
+    /// Registers a newly created destination instance under its declared <paramref name="targetType"/>
+    /// in the circular reference cache so lookups by declared type always match.
+    /// </summary>
+    /// <param name="source">The source object instance.</param>
+    /// <param name="targetType">The declared destination type used for lookup.</param>
+    /// <param name="target">The newly constructed destination target object.</param>
+    public void RegisterMapped(object source, Type targetType, object target)
+    {
+        if (source is null || targetType is null || target is null)
+            return;
+
+        var key = new ReferenceKey(source, targetType);
         _referenceMap[key] = target;
     }
 

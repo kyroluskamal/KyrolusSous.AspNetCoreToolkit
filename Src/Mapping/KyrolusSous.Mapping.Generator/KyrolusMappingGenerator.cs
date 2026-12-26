@@ -229,6 +229,14 @@ public sealed class KyrolusMappingGenerator : IIncrementalGenerator
             .Where(p => !p.IsStatic && p.DeclaredAccessibility == Accessibility.Public && p.GetMethod is not null)
             .ToDictionary(p => p.Name, p => p, System.StringComparer.OrdinalIgnoreCase);
 
+        var ignoreNullOnTypes =
+            HasAttribute(source, "KyrolusSous.Mapping.Abstractions.Attributes.KyrolusIgnoreNullAttribute", "KyrolusIgnoreNullAttribute", "KyrolusIgnoreNull") ||
+            HasAttribute(target, "KyrolusSous.Mapping.Abstractions.Attributes.KyrolusIgnoreNullAttribute", "KyrolusIgnoreNullAttribute", "KyrolusIgnoreNull");
+
+        var targetPropLookup = GetAllProperties(target)
+            .Where(p => !p.IsStatic)
+            .ToDictionary(p => p.Name, p => p, System.StringComparer.OrdinalIgnoreCase);
+
         // Check target primary constructor / positional record parameters
         var constructors = target.Constructors
             .Where(c => c.DeclaredAccessibility == Accessibility.Public && !c.IsStatic)
@@ -242,8 +250,24 @@ public sealed class KyrolusMappingGenerator : IIncrementalGenerator
             foreach (var param in primaryCtor.Parameters)
             {
                 var paramName = param.Name;
+                if (HasAttribute(param, IgnoreMapAttributeName, "KyrolusIgnoreMapAttribute", "KyrolusIgnoreMap"))
+                {
+                    continue;
+                }
+
+                if (targetPropLookup.TryGetValue(paramName, out var matchingTargetProp) &&
+                    HasAttribute(matchingTargetProp, IgnoreMapAttributeName, "KyrolusIgnoreMapAttribute", "KyrolusIgnoreMap"))
+                {
+                    continue;
+                }
+
                 if (sourceProps.TryGetValue(paramName, out var matchedSourceProp))
                 {
+                    if (HasAttribute(matchedSourceProp, IgnoreMapAttributeName, "KyrolusIgnoreMapAttribute", "KyrolusIgnoreMap"))
+                    {
+                        continue;
+                    }
+
                     model.ConstructorParameters.Add(new KyrolusPropertyMappingModel
                     {
                         TargetPropertyName = paramName,
@@ -276,13 +300,20 @@ public sealed class KyrolusMappingGenerator : IIncrementalGenerator
                     continue;
                 }
 
+                var ignoreNull = ignoreNullOnTypes ||
+                    HasAttribute(sourceProp, "KyrolusSous.Mapping.Abstractions.Attributes.KyrolusIgnoreNullAttribute", "KyrolusIgnoreNullAttribute", "KyrolusIgnoreNull") ||
+                    HasAttribute(targetProp, "KyrolusSous.Mapping.Abstractions.Attributes.KyrolusIgnoreNullAttribute", "KyrolusIgnoreNullAttribute", "KyrolusIgnoreNull");
+                var canBeNull = sourceProp.Type.IsReferenceType ||
+                    sourceProp.Type.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T;
+
                 model.Properties.Add(new KyrolusPropertyMappingModel
                 {
                     TargetPropertyName = targetProp.Name,
                     SourcePropertyName = sourceProp.Name,
                     TargetPropertyType = targetProp.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
                     SourcePropertyType = sourceProp.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
-                    IsDirectAssignment = SymbolEqualityComparer.Default.Equals(targetProp.Type, sourceProp.Type)
+                    IsDirectAssignment = SymbolEqualityComparer.Default.Equals(targetProp.Type, sourceProp.Type),
+                    IgnoreNull = ignoreNull && canBeNull
                 });
             }
         }
@@ -429,7 +460,17 @@ public sealed class KyrolusMappingGenerator : IIncrementalGenerator
                 sb.AppendLine($"{indent}        if (source is null || target is null) return;");
                 foreach (var prop in pair.Properties)
                 {
-                    sb.AppendLine($"{indent}        target.{prop.TargetPropertyName} = source.{prop.SourcePropertyName};");
+                    if (prop.IgnoreNull)
+                    {
+                        sb.AppendLine($"{indent}        if (source.{prop.SourcePropertyName} is not null)");
+                        sb.AppendLine($"{indent}        {{");
+                        sb.AppendLine($"{indent}            target.{prop.TargetPropertyName} = source.{prop.SourcePropertyName};");
+                        sb.AppendLine($"{indent}        }}");
+                    }
+                    else
+                    {
+                        sb.AppendLine($"{indent}        target.{prop.TargetPropertyName} = source.{prop.SourcePropertyName};");
+                    }
                 }
                 sb.AppendLine($"{indent}    }}");
             }
