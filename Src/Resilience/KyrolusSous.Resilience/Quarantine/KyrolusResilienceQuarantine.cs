@@ -18,12 +18,14 @@ public class KyrolusResilienceQuarantine : IKyrolusResilienceQuarantine
 
     private readonly ConcurrentDictionary<string, QuarantineRecord> _records = new(StringComparer.Ordinal);
     private readonly TimeSpan _defaultQuarantineDuration = TimeSpan.FromMinutes(1);
+    private int _pruning;
 
     public bool IsQuarantined(string requestKey)
     {
         if (string.IsNullOrWhiteSpace(requestKey)) return false;
 
-        if (_records.TryGetValue(requestKey, out var record) && record.QuarantinedUntilUtc.HasValue)
+        var key = ResilienceSecurityHelper.NormalizeBoundedKey(requestKey.Trim());
+        if (_records.TryGetValue(key, out var record) && record.QuarantinedUntilUtc.HasValue)
         {
             if (DateTimeOffset.UtcNow < record.QuarantinedUntilUtc.Value)
             {
@@ -32,7 +34,7 @@ public class KyrolusResilienceQuarantine : IKyrolusResilienceQuarantine
 
             // Quarantine expired
             record.QuarantinedUntilUtc = null;
-            record.ConsecutiveFailures = 0;
+            Interlocked.Exchange(ref record.ConsecutiveFailures, 0);
         }
 
         return false;
@@ -42,12 +44,21 @@ public class KyrolusResilienceQuarantine : IKyrolusResilienceQuarantine
     {
         if (string.IsNullOrWhiteSpace(requestKey)) return;
 
-        if (_records.Count >= MaxTrackedQuarantines && !_records.ContainsKey(requestKey))
+        var key = ResilienceSecurityHelper.NormalizeBoundedKey(requestKey.Trim());
+        if (!_records.TryGetValue(key, out var record))
         {
-            PruneExpiredRecords();
+            if (_records.Count >= MaxTrackedQuarantines)
+            {
+                PruneExpiredRecords();
+                if (_records.Count >= MaxTrackedQuarantines)
+                {
+                    return;
+                }
+            }
+
+            record = _records.GetOrAdd(key, _ => new QuarantineRecord());
         }
 
-        var record = _records.GetOrAdd(requestKey, _ => new QuarantineRecord());
         var failures = Interlocked.Increment(ref record.ConsecutiveFailures);
 
         if (failures >= failureThreshold)
@@ -61,7 +72,8 @@ public class KyrolusResilienceQuarantine : IKyrolusResilienceQuarantine
     {
         if (string.IsNullOrWhiteSpace(requestKey)) return;
 
-        if (_records.TryGetValue(requestKey, out var record))
+        var key = ResilienceSecurityHelper.NormalizeBoundedKey(requestKey.Trim());
+        if (_records.TryGetValue(key, out var record))
         {
             Interlocked.Exchange(ref record.ConsecutiveFailures, 0);
             record.QuarantinedUntilUtc = null;
@@ -70,13 +82,26 @@ public class KyrolusResilienceQuarantine : IKyrolusResilienceQuarantine
 
     private void PruneExpiredRecords()
     {
-        var now = DateTimeOffset.UtcNow;
-        foreach (var kvp in _records)
+        if (Interlocked.Exchange(ref _pruning, 1) != 0)
         {
-            if (!kvp.Value.QuarantinedUntilUtc.HasValue || kvp.Value.QuarantinedUntilUtc.Value < now)
+            return;
+        }
+
+        try
+        {
+            var now = DateTimeOffset.UtcNow;
+            foreach (var kvp in _records)
             {
-                _records.TryRemove(kvp.Key, out _);
+                // Only prune expired quarantined entries; preserve active sub-threshold failure counters.
+                if (kvp.Value.QuarantinedUntilUtc is { } until && until < now)
+                {
+                    _records.TryRemove(kvp.Key, out _);
+                }
             }
+        }
+        finally
+        {
+            Volatile.Write(ref _pruning, 0);
         }
     }
 }

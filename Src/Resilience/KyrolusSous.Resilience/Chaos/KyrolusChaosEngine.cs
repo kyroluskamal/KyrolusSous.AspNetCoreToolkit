@@ -39,7 +39,8 @@ public class KyrolusChaosEngine : IKyrolusChaosEngine
             return;
         }
 
-        _logger?.LogWarning("Chaos Engine injecting fault on pipeline '{Pipeline}' (Rate: {Rate}).", pipelineName, chaos.InjectionRate);
+        var safePipeline = ResilienceSecurityHelper.SanitizeForLog(pipelineName);
+        _logger?.LogWarning("Chaos Engine injecting fault on pipeline '{Pipeline}' (Rate: {Rate}).", safePipeline, chaos.InjectionRate);
 
         if (chaos.InjectedLatencyMs > 0)
         {
@@ -48,7 +49,7 @@ public class KyrolusChaosEngine : IKyrolusChaosEngine
 
         if (chaos.InjectTransientErrors)
         {
-            throw new HttpRequestException($"Simulated Chaos fault on pipeline '{pipelineName}'.", null, System.Net.HttpStatusCode.ServiceUnavailable);
+            throw new HttpRequestException($"Simulated Chaos fault on pipeline '{safePipeline}'.", null, System.Net.HttpStatusCode.ServiceUnavailable);
         }
     }
 }

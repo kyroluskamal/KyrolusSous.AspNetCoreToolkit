@@ -7,6 +7,8 @@ namespace KyrolusSous.Resilience;
 /// </summary>
 public class KyrolusAdaptiveTimeoutEstimator : IKyrolusAdaptiveTimeoutEstimator
 {
+    public const int MaxTrackedPipelines = 1_024;
+
     private sealed class PipelineStats
     {
         public double MeanMs = 500.0;
@@ -22,7 +24,11 @@ public class KyrolusAdaptiveTimeoutEstimator : IKyrolusAdaptiveTimeoutEstimator
 
     public TimeSpan GetDynamicTimeout(string pipelineName = "default")
     {
-        var stat = _stats.GetOrAdd(pipelineName, _ => new PipelineStats());
+        var key = NormalizePipelineName(pipelineName);
+        if (!_stats.TryGetValue(key, out var stat))
+        {
+            return ComputeTimeout(500.0, 10000.0);
+        }
 
         double mean, variance;
         lock (stat.Lock)
@@ -31,16 +37,22 @@ public class KyrolusAdaptiveTimeoutEstimator : IKyrolusAdaptiveTimeoutEstimator
             variance = stat.VarianceMs;
         }
 
-        var stdDev = Math.Sqrt(Math.Max(0, variance));
-        var timeoutMs = mean + (3.0 * stdDev);
-
-        var dynamicTimeSpan = TimeSpan.FromMilliseconds(timeoutMs);
-        return TimeSpan.FromMilliseconds(Math.Clamp(dynamicTimeSpan.TotalMilliseconds, MinTimeout.TotalMilliseconds, MaxTimeout.TotalMilliseconds));
+        return ComputeTimeout(mean, variance);
     }
 
     public void RecordDuration(string pipelineName, TimeSpan duration)
     {
-        var stat = _stats.GetOrAdd(pipelineName, _ => new PipelineStats());
+        var key = NormalizePipelineName(pipelineName);
+        if (!_stats.TryGetValue(key, out var stat))
+        {
+            if (_stats.Count >= MaxTrackedPipelines)
+            {
+                return;
+            }
+
+            stat = _stats.GetOrAdd(key, _ => new PipelineStats());
+        }
+
         var sampleMs = duration.TotalMilliseconds;
 
         lock (stat.Lock)
@@ -52,5 +64,22 @@ public class KyrolusAdaptiveTimeoutEstimator : IKyrolusAdaptiveTimeoutEstimator
             stat.MeanMs += alpha * diff;
             stat.VarianceMs = (1.0 - alpha) * (stat.VarianceMs + (alpha * diff * diff));
         }
+    }
+
+    private TimeSpan ComputeTimeout(double mean, double variance)
+    {
+        var stdDev = Math.Sqrt(Math.Max(0, variance));
+        var timeoutMs = mean + (3.0 * stdDev);
+        return TimeSpan.FromMilliseconds(Math.Clamp(timeoutMs, MinTimeout.TotalMilliseconds, MaxTimeout.TotalMilliseconds));
+    }
+
+    private static string NormalizePipelineName(string? pipelineName)
+    {
+        if (string.IsNullOrWhiteSpace(pipelineName))
+        {
+            return "default";
+        }
+
+        return ResilienceSecurityHelper.NormalizeBoundedKey(pipelineName.Trim());
     }
 }

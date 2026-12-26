@@ -8,6 +8,8 @@ namespace KyrolusSous.Resilience;
 /// </summary>
 public class KyrolusSingleFlight : IKyrolusSingleFlight
 {
+    public const int MaxConcurrentFlights = 10_000;
+
     private sealed class FlightCall<T>
     {
         public Task<T>? Task;
@@ -23,8 +25,15 @@ public class KyrolusSingleFlight : IKyrolusSingleFlight
         ArgumentException.ThrowIfNullOrWhiteSpace(key);
         ArgumentNullException.ThrowIfNull(factory);
 
-        var flightKey = (key, typeof(TResult));
-        var flight = (FlightCall<TResult>)_flights.GetOrAdd(flightKey, _ => new FlightCall<TResult>());
+        var boundedKey = ResilienceSecurityHelper.NormalizeBoundedKey(key, 512);
+        var flightKey = (boundedKey, typeof(TResult));
+
+        if (!_flights.TryGetValue(flightKey, out var existingFlight) && _flights.Count >= MaxConcurrentFlights)
+        {
+            return await factory(cancellationToken).ConfigureAwait(false);
+        }
+
+        var flight = (FlightCall<TResult>)(existingFlight ?? _flights.GetOrAdd(flightKey, _ => new FlightCall<TResult>()));
 
         Task<TResult> task;
         lock (flight)

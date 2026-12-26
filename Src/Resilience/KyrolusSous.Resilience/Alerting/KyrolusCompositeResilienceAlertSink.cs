@@ -23,7 +23,9 @@ public class KyrolusCompositeResilienceAlertSink : IKyrolusResilienceAlertSink
         ArgumentNullException.ThrowIfNull(alert);
 
         _logger?.LogWarning("Resilience Alert: Pipeline '{Pipeline}' transitioned to '{State}'. Message: {Message}",
-            alert.PipelineName, alert.NewState, alert.Message);
+            ResilienceSecurityHelper.SanitizeForLog(alert.PipelineName),
+            alert.NewState,
+            ResilienceSecurityHelper.SanitizeForLog(alert.Message, 512));
 
         foreach (var handler in _handlers)
         {

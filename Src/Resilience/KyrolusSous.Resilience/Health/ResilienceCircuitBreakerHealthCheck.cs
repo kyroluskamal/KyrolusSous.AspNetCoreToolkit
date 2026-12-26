@@ -23,17 +23,17 @@ public class KyrolusResilienceCircuitBreakerHealthCheck(
                 if (openCircuits.Count > 0)
                 {
                     return Task.FromResult(HealthCheckResult.Degraded(
-                        $"Circuit breaker open for pipelines: {string.Join(", ", openCircuits)}",
+                        $"Circuit breaker open for pipelines: {string.Join(", ", openCircuits.Select(p => ResilienceSecurityHelper.SanitizeForLog(p)))}",
                         data: states.ToDictionary(k => k.Key, v => (object)v.Value.ToString())));
                 }
             }
 
-            var defaultPipeline = pipelineProvider.GetPipeline("default");
+            _ = pipelineProvider.GetPipeline("default");
             return Task.FromResult(HealthCheckResult.Healthy("All resilience pipelines operational."));
         }
         catch (Exception ex)
         {
-            return Task.FromResult(HealthCheckResult.Degraded($"Resilience pipeline error: {ex.Message}"));
+            return Task.FromResult(HealthCheckResult.Degraded("Resilience pipeline check failed.", exception: ex));
         }
     }
 }

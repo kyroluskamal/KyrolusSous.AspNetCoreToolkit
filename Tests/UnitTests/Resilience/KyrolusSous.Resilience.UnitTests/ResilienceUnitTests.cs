@@ -639,12 +639,18 @@ public class ResilienceUnitTests
     }
 
     [Fact(DisplayName = "Resilience Alert Sink Publishes Alert On Circuit State Change")]
-    public void ResilienceAlertSink_PublishesAlertOnCircuitStateChange()
+    public async Task ResilienceAlertSink_PublishesAlertOnCircuitStateChange()
     {
         var alertSink = new MockResilienceAlertSink();
         var observer = new KyrolusCircuitBreakerObserver(alertSink: alertSink);
 
         observer.ForceOpen("payment_service");
+
+        var deadline = DateTimeOffset.UtcNow.AddSeconds(2);
+        while (alertSink.Alerts.Count == 0 && DateTimeOffset.UtcNow < deadline)
+        {
+            await Task.Delay(10);
+        }
 
         alertSink.Alerts.Count.ShouldBe(1);
         alertSink.Alerts[0].PipelineName.ShouldBe("payment_service");

@@ -15,6 +15,8 @@ namespace KyrolusSous.Resilience;
 
 public class KyrolusResiliencePipelineProvider : IKyrolusResiliencePipelineProvider, IDisposable
 {
+    public const int MaxCachedPipelines = 256;
+
     private static readonly ActivitySource ActivitySource = new("KyrolusSous.Resilience", "1.0.0");
 
     private readonly IOptionsMonitor<KyrolusResilienceOptions>? _optionsMonitor;
@@ -26,6 +28,8 @@ public class KyrolusResiliencePipelineProvider : IKyrolusResiliencePipelineProvi
     private readonly IKyrolusFallbackRegistry? _fallbackRegistry;
     private readonly IKyrolusAdaptiveConcurrencyLimiter? _adaptiveLimiter;
     private readonly ConcurrentDictionary<string, ResiliencePipeline> _pipelines = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<(string Name, Type ResultType), object> _typedPipelines = new();
+    private readonly ConcurrentDictionary<string, ConcurrentBag<CircuitBreakerManualControl>> _manualControls = new(StringComparer.OrdinalIgnoreCase);
     private readonly IDisposable? _changeSubscription;
 
     public KyrolusResiliencePipelineProvider(
@@ -50,6 +54,11 @@ public class KyrolusResiliencePipelineProvider : IKyrolusResiliencePipelineProvi
             .ToDictionary(c => c.Name, c => c, StringComparer.OrdinalIgnoreCase)
             ?? new Dictionary<string, IKyrolusCustomPipelineConfigurator>(StringComparer.OrdinalIgnoreCase);
 
+        if (_circuitObserver is not null)
+        {
+            _circuitObserver.OnCircuitStateChanged += OnObserverCircuitStateChanged;
+        }
+
         if (_optionsMonitor is not null)
         {
             _changeSubscription = _optionsMonitor.OnChange(OnOptionsChanged);
@@ -60,13 +69,44 @@ public class KyrolusResiliencePipelineProvider : IKyrolusResiliencePipelineProvi
 
     public ResiliencePipeline GetPipeline(string name = "default")
     {
-        return _pipelines.GetOrAdd(name, CreatePipeline);
+        var normalized = NormalizePipelineName(name);
+        if (_pipelines.TryGetValue(normalized, out var existing))
+        {
+            return existing;
+        }
+
+        if (_pipelines.Count >= MaxCachedPipelines)
+        {
+            return _pipelines.GetOrAdd("default", CreatePipeline);
+        }
+
+        return _pipelines.GetOrAdd(normalized, CreatePipeline);
     }
 
     public ResiliencePipeline<TResult> GetPipeline<TResult>(string name = "default")
     {
+        var normalized = NormalizePipelineName(name);
+        var key = (normalized.ToLowerInvariant(), typeof(TResult));
+        if (_typedPipelines.TryGetValue(key, out var existing))
+        {
+            return (ResiliencePipeline<TResult>)existing;
+        }
+
+        if (_typedPipelines.Count >= MaxCachedPipelines)
+        {
+            var defaultKey = ("default", typeof(TResult));
+            return (ResiliencePipeline<TResult>)_typedPipelines.GetOrAdd(defaultKey, _ => CreateTypedPipeline<TResult>("default"));
+        }
+
+        return (ResiliencePipeline<TResult>)_typedPipelines.GetOrAdd(key, _ => CreateTypedPipeline<TResult>(normalized));
+    }
+
+    private ResiliencePipeline<TResult> CreateTypedPipeline<TResult>(string name)
+    {
+        var safeName = ResilienceSecurityHelper.SanitizeForLog(name);
         var options = CurrentOptions;
         var builder = new ResiliencePipelineBuilder<TResult>();
+        var manualControl = RegisterManualControl(name);
 
         // 1. Fallback Strategy (if registered for this pipeline and result type)
         if (_fallbackRegistry is not null && _fallbackRegistry.TryGetFallback<TResult>(name, out var fallback))
@@ -76,9 +116,9 @@ public class KyrolusResiliencePipelineProvider : IKyrolusResiliencePipelineProvi
                 ShouldHandle = new PredicateBuilder<TResult>().Handle<Exception>(),
                 FallbackAction = async args =>
                 {
-                    _logger?.LogInformation("Executing fallback strategy for pipeline '{Pipeline}'.", name);
+                    _logger?.LogInformation("Executing fallback strategy for pipeline '{Pipeline}'.", safeName);
                     var ex = args.Outcome.Exception ?? new InvalidOperationException("Resilience failure");
-                    var res = await fallback!(ex, CancellationToken.None);
+                    var res = await fallback!(ex, args.Context.CancellationToken);
                     return Outcome.FromResult(res);
                 }
             });
@@ -95,7 +135,7 @@ public class KyrolusResiliencePipelineProvider : IKyrolusResiliencePipelineProvi
                     .Handle<Exception>(e => _transientEvaluator.IsTransient(e)),
                 OnHedging = _ =>
                 {
-                    KyrolusResilienceMetrics.HedgedAttemptsTotal.Add(1, new KeyValuePair<string, object?>("pipeline", name));
+                    KyrolusResilienceMetrics.HedgedAttemptsTotal.Add(1, new KeyValuePair<string, object?>("pipeline", safeName));
                     return ValueTask.CompletedTask;
                 }
             });
@@ -112,14 +152,14 @@ public class KyrolusResiliencePipelineProvider : IKyrolusResiliencePipelineProvi
             UseJitter = options.Retry.UseJitter,
             OnRetry = args =>
             {
-                KyrolusResilienceMetrics.RetriesTotal.Add(1, new KeyValuePair<string, object?>("pipeline", name));
+                KyrolusResilienceMetrics.RetriesTotal.Add(1, new KeyValuePair<string, object?>("pipeline", safeName));
 
                 using var activity = ActivitySource.StartActivity("Resilience.Retry");
-                activity?.SetTag("resilience.pipeline", name);
+                activity?.SetTag("resilience.pipeline", safeName);
                 activity?.SetTag("resilience.attempt", args.AttemptNumber);
 
-                _logger?.LogWarning("Resilience retry on '{Pipeline}' attempt {Attempt}. Error: {Error}",
-                    name, args.AttemptNumber, args.Outcome.Exception?.Message);
+                _logger?.LogWarning("Resilience retry on '{Pipeline}' attempt {Attempt}. ErrorType: {ErrorType}",
+                    safeName, args.AttemptNumber, args.Outcome.Exception?.GetType().Name ?? "Unknown");
                 return ValueTask.CompletedTask;
             }
         });
@@ -127,6 +167,7 @@ public class KyrolusResiliencePipelineProvider : IKyrolusResiliencePipelineProvi
         // 4. Circuit Breaker
         builder.AddCircuitBreaker(new CircuitBreakerStrategyOptions<TResult>
         {
+            ManualControl = manualControl,
             ShouldHandle = new PredicateBuilder<TResult>()
                 .Handle<Exception>(e => _transientEvaluator.IsTransient(e)),
             FailureRatio = options.CircuitBreaker.FailureRatio,
@@ -141,11 +182,11 @@ public class KyrolusResiliencePipelineProvider : IKyrolusResiliencePipelineProvi
                 }
 
                 using var activity = ActivitySource.StartActivity("Resilience.CircuitBreaker.Opened");
-                activity?.SetTag("resilience.pipeline", name);
+                activity?.SetTag("resilience.pipeline", safeName);
                 activity?.SetTag("resilience.break_duration", args.BreakDuration.TotalSeconds);
 
                 _logger?.LogError("Circuit breaker opened for '{Pipeline}'. Breaking for {BreakDuration}s.",
-                    name, args.BreakDuration.TotalSeconds);
+                    safeName, args.BreakDuration.TotalSeconds);
                 return ValueTask.CompletedTask;
             },
             OnClosed = _ =>
@@ -155,7 +196,7 @@ public class KyrolusResiliencePipelineProvider : IKyrolusResiliencePipelineProvi
                     observer.SetCircuitState(name, KyrolusCircuitState.Closed);
                 }
 
-                _logger?.LogInformation("Circuit breaker closed for '{Pipeline}'. Normal operation resumed.", name);
+                _logger?.LogInformation("Circuit breaker closed for '{Pipeline}'. Normal operation resumed.", safeName);
                 return ValueTask.CompletedTask;
             },
             OnHalfOpened = _ =>
@@ -165,7 +206,7 @@ public class KyrolusResiliencePipelineProvider : IKyrolusResiliencePipelineProvi
                     observer.SetCircuitState(name, KyrolusCircuitState.HalfOpen);
                 }
 
-                _logger?.LogInformation("Circuit breaker half-opened for '{Pipeline}'. Trialing requests.", name);
+                _logger?.LogInformation("Circuit breaker half-opened for '{Pipeline}'. Trialing requests.", safeName);
                 return ValueTask.CompletedTask;
             }
         });
@@ -200,8 +241,10 @@ public class KyrolusResiliencePipelineProvider : IKyrolusResiliencePipelineProvi
 
     private ResiliencePipeline CreateDefaultPipeline(string name)
     {
+        var safeName = ResilienceSecurityHelper.SanitizeForLog(name);
         var options = CurrentOptions;
         var builder = new ResiliencePipelineBuilder();
+        var manualControl = RegisterManualControl(name);
 
         // 1. Retry
         builder.AddRetry(new RetryStrategyOptions
@@ -213,14 +256,14 @@ public class KyrolusResiliencePipelineProvider : IKyrolusResiliencePipelineProvi
             UseJitter = options.Retry.UseJitter,
             OnRetry = args =>
             {
-                KyrolusResilienceMetrics.RetriesTotal.Add(1, new KeyValuePair<string, object?>("pipeline", name));
+                KyrolusResilienceMetrics.RetriesTotal.Add(1, new KeyValuePair<string, object?>("pipeline", safeName));
 
                 using var activity = ActivitySource.StartActivity("Resilience.Retry");
-                activity?.SetTag("resilience.pipeline", name);
+                activity?.SetTag("resilience.pipeline", safeName);
                 activity?.SetTag("resilience.attempt", args.AttemptNumber);
 
-                _logger?.LogWarning("Resilience retry on '{Pipeline}' attempt {Attempt}. Error: {Error}",
-                    name, args.AttemptNumber, args.Outcome.Exception?.Message);
+                _logger?.LogWarning("Resilience retry on '{Pipeline}' attempt {Attempt}. ErrorType: {ErrorType}",
+                    safeName, args.AttemptNumber, args.Outcome.Exception?.GetType().Name ?? "Unknown");
                 return ValueTask.CompletedTask;
             }
         });
@@ -228,6 +271,7 @@ public class KyrolusResiliencePipelineProvider : IKyrolusResiliencePipelineProvi
         // 2. Circuit Breaker
         builder.AddCircuitBreaker(new CircuitBreakerStrategyOptions
         {
+            ManualControl = manualControl,
             ShouldHandle = new PredicateBuilder().Handle<Exception>(e => _transientEvaluator.IsTransient(e)),
             FailureRatio = options.CircuitBreaker.FailureRatio,
             MinimumThroughput = options.CircuitBreaker.MinimumThroughput,
@@ -241,10 +285,10 @@ public class KyrolusResiliencePipelineProvider : IKyrolusResiliencePipelineProvi
                 }
 
                 using var activity = ActivitySource.StartActivity("Resilience.CircuitBreaker.Opened");
-                activity?.SetTag("resilience.pipeline", name);
+                activity?.SetTag("resilience.pipeline", safeName);
 
                 _logger?.LogError("Circuit breaker opened for '{Pipeline}'. Breaking for {BreakDuration}s.",
-                    name, args.BreakDuration.TotalSeconds);
+                    safeName, args.BreakDuration.TotalSeconds);
                 return ValueTask.CompletedTask;
             },
             OnClosed = _ =>
@@ -254,7 +298,7 @@ public class KyrolusResiliencePipelineProvider : IKyrolusResiliencePipelineProvi
                     observer.SetCircuitState(name, KyrolusCircuitState.Closed);
                 }
 
-                _logger?.LogInformation("Circuit breaker closed for '{Pipeline}'. Normal operation resumed.", name);
+                _logger?.LogInformation("Circuit breaker closed for '{Pipeline}'. Normal operation resumed.", safeName);
                 return ValueTask.CompletedTask;
             },
             OnHalfOpened = _ =>
@@ -264,7 +308,7 @@ public class KyrolusResiliencePipelineProvider : IKyrolusResiliencePipelineProvi
                     observer.SetCircuitState(name, KyrolusCircuitState.HalfOpen);
                 }
 
-                _logger?.LogInformation("Circuit breaker half-opened for '{Pipeline}'. Trialing requests.", name);
+                _logger?.LogInformation("Circuit breaker half-opened for '{Pipeline}'. Trialing requests.", safeName);
                 return ValueTask.CompletedTask;
             }
         });
@@ -309,6 +353,7 @@ public class KyrolusResiliencePipelineProvider : IKyrolusResiliencePipelineProvi
             })
             .AddCircuitBreaker(new CircuitBreakerStrategyOptions
             {
+                ManualControl = RegisterManualControl("external_service"),
                 ShouldHandle = new PredicateBuilder().Handle<Exception>(e => _transientEvaluator.IsTransient(e)),
                 FailureRatio = 0.5,
                 MinimumThroughput = 5,
@@ -364,14 +409,76 @@ public class KyrolusResiliencePipelineProvider : IKyrolusResiliencePipelineProvi
             .Build();
     }
 
+    private CircuitBreakerManualControl RegisterManualControl(string name)
+    {
+        var control = new CircuitBreakerManualControl();
+        var bag = _manualControls.GetOrAdd(name, _ => []);
+        bag.Add(control);
+
+        if (_circuitObserver?.GetCircuitState(name) == KyrolusCircuitState.Open)
+        {
+            _ = control.IsolateAsync().ContinueWith(
+                t => _logger?.LogError(t.Exception, "Failed to apply initial isolated state for pipeline '{Pipeline}'.", ResilienceSecurityHelper.SanitizeForLog(name)),
+                CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted,
+                TaskScheduler.Default);
+        }
+
+        return control;
+    }
+
+    private void OnObserverCircuitStateChanged(string pipelineName, KyrolusCircuitState newState)
+    {
+        if (!_manualControls.TryGetValue(pipelineName, out var controls))
+        {
+            return;
+        }
+
+        foreach (var control in controls)
+        {
+            Task op = newState switch
+            {
+                KyrolusCircuitState.Open => control.IsolateAsync(),
+                KyrolusCircuitState.Closed => control.CloseAsync(),
+                _ => Task.CompletedTask
+            };
+
+            if (!op.IsCompletedSuccessfully)
+            {
+                _ = op.ContinueWith(
+                    t => _logger?.LogError(t.Exception, "Failed to synchronize manual circuit state for pipeline '{Pipeline}'.", ResilienceSecurityHelper.SanitizeForLog(pipelineName)),
+                    CancellationToken.None,
+                    TaskContinuationOptions.OnlyOnFaulted,
+                    TaskScheduler.Default);
+            }
+        }
+    }
+
+    private static string NormalizePipelineName(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            return "default";
+        }
+
+        return ResilienceSecurityHelper.NormalizeBoundedKey(name.Trim());
+    }
+
     private void OnOptionsChanged(KyrolusResilienceOptions newOptions)
     {
         _logger?.LogInformation("Resilience configuration changed in real-time. Invalidating pipeline cache for zero-downtime reload.");
         _pipelines.Clear();
+        _typedPipelines.Clear();
+        _manualControls.Clear();
     }
 
     public void Dispose()
     {
+        if (_circuitObserver is not null)
+        {
+            _circuitObserver.OnCircuitStateChanged -= OnObserverCircuitStateChanged;
+        }
+
         _changeSubscription?.Dispose();
         GC.SuppressFinalize(this);
     }
