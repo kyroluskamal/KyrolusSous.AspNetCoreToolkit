@@ -1,8 +1,12 @@
 using KyrolusSous.FeatureManagement.Abstractions;
 using KyrolusSous.FeatureManagement.Core;
+using KyrolusSous.FeatureManagement.Redis;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
+using NSubstitute;
 using Shouldly;
+using StackExchange.Redis;
 using Xunit;
 
 namespace KyrolusSous.FeatureManagement.UnitTests;
@@ -228,5 +232,192 @@ public sealed class FeatureManagementTests
         await middleware.InvokeAsync(httpContext, manager);
         called.ShouldBeFalse();
         httpContext.Response.StatusCode.ShouldBe(403);
+    }
+
+    [Fact(DisplayName = "FeatureGateMiddleware extracts X-App-Version header for AppVersion filter")]
+    public async Task FeatureGateMiddleware_ExtractsAppVersionHeader()
+    {
+        var options = new KyrolusFeatureOptions
+        {
+            Features =
+            {
+                ["MobileV2"] = new KyrolusFeatureDefinition
+                {
+                    Enabled = true,
+                    FilterName = "AppVersion",
+                    Parameters = { ["MinVersion"] = "2.0.0" }
+                }
+            }
+        };
+        var manager = new KyrolusFeatureManager(Options.Create(options), [new KyrolusAppVersionFeatureFilter()]);
+
+        var called = false;
+        var middleware = new KyrolusFeatureGateMiddleware(_ =>
+        {
+            called = true;
+            return Task.CompletedTask;
+        });
+
+        var httpContext = new DefaultHttpContext();
+        httpContext.Request.Headers["X-App-Version"] = "2.1.0";
+        httpContext.SetEndpoint(new Endpoint(
+            _ => Task.CompletedTask,
+            new EndpointMetadataCollection(new KyrolusFeatureGateAttribute("MobileV2", 404)),
+            "mobile-v2"));
+
+        await middleware.InvokeAsync(httpContext, manager);
+        called.ShouldBeTrue();
+    }
+
+    [Fact(DisplayName = "AddKyrolusFeatureManagement is idempotent when registered twice")]
+    public async Task AddKyrolusFeatureManagement_DoubleRegistration_DoesNotThrow()
+    {
+        var services = new ServiceCollection();
+        services.AddKyrolusFeatureManagement(o => o.Features["F1"] = new KyrolusFeatureDefinition { Enabled = true });
+        services.AddKyrolusFeatureManagement();
+
+        using var provider = services.BuildServiceProvider();
+        var filters = provider.GetServices<IKyrolusFeatureFilter>().ToList();
+        filters.Count.ShouldBe(6);
+
+        var manager = provider.GetRequiredService<IKyrolusFeatureManager>();
+        (await manager.IsEnabledAsync("F1")).ShouldBeTrue();
+    }
+
+    [Fact(DisplayName = "FeatureManager evaluates multiple filters with All and Any requirements")]
+    public async Task FeatureManager_MultipleFilters_AllAndAny()
+    {
+        var options = new KyrolusFeatureOptions
+        {
+            Features =
+            {
+                ["AllMatch"] = new KyrolusFeatureDefinition
+                {
+                    Enabled = true,
+                    RequirementType = KyrolusFeatureRequirementType.All,
+                    Filters =
+                    [
+                        new() { Name = "Tenant", Parameters = { ["AllowedTenants"] = "t1" } },
+                        new() { Name = "Role", Parameters = { ["AllowedRoles"] = "Admin" } }
+                    ]
+                },
+                ["AnyMatch"] = new KyrolusFeatureDefinition
+                {
+                    Enabled = true,
+                    RequirementType = KyrolusFeatureRequirementType.Any,
+                    Filters =
+                    [
+                        new() { Name = "Tenant", Parameters = { ["AllowedTenants"] = "t1" } },
+                        new() { Name = "Role", Parameters = { ["AllowedRoles"] = "Admin" } }
+                    ]
+                }
+            }
+        };
+
+        var manager = new KyrolusFeatureManager(
+            Options.Create(options),
+            [new KyrolusTenantFeatureFilter(), new KyrolusRoleFeatureFilter()]);
+
+        var onlyTenant = new KyrolusFeatureContext { TenantId = "t1", Roles = ["User"] };
+        var both = new KyrolusFeatureContext { TenantId = "t1", Roles = ["Admin"] };
+
+        (await manager.IsEnabledAsync("AllMatch", onlyTenant)).ShouldBeFalse();
+        (await manager.IsEnabledAsync("AllMatch", both)).ShouldBeTrue();
+        (await manager.IsEnabledAsync("AnyMatch", onlyTenant)).ShouldBeTrue();
+    }
+
+    [Fact(DisplayName = "RemoveFeatureStateAsync resets override back to static options")]
+    public async Task InMemoryStore_RemoveFeatureStateAsync_FallsBackToOptions()
+    {
+        var options = new KyrolusFeatureOptions
+        {
+            Features =
+            {
+                ["Gradual"] = new KyrolusFeatureDefinition { Enabled = false }
+            }
+        };
+        var store = new KyrolusInMemoryFeatureStore();
+        var manager = new KyrolusFeatureManager(Options.Create(options), [], store);
+
+        await store.SetFeatureStateAsync("Gradual", true);
+        (await manager.IsEnabledAsync("Gradual")).ShouldBeTrue();
+
+        await store.RemoveFeatureStateAsync("Gradual");
+        (await manager.IsEnabledAsync("Gradual")).ShouldBeFalse();
+    }
+
+    [Fact(DisplayName = "GetFeatureNamesAsync includes names from both options and store")]
+    public async Task GetFeatureNamesAsync_IncludesStoreNames()
+    {
+        var options = new KyrolusFeatureOptions
+        {
+            Features =
+            {
+                ["StaticOne"] = new KyrolusFeatureDefinition { Enabled = true },
+                ["Shared"] = new KyrolusFeatureDefinition { Enabled = false }
+            }
+        };
+        var store = new KyrolusInMemoryFeatureStore();
+        await store.SetFeatureStateAsync("shared", true);
+        await store.SetFeatureStateAsync("DynamicOnly", true);
+
+        var manager = new KyrolusFeatureManager(Options.Create(options), [], store);
+        var names = new List<string>();
+        await foreach (var name in manager.GetFeatureNamesAsync())
+        {
+            names.Add(name);
+        }
+
+        names.Count.ShouldBe(3);
+        names.ShouldContain("StaticOne");
+        names.ShouldContain("Shared");
+        names.ShouldContain("DynamicOnly");
+    }
+
+    [Fact(DisplayName = "FeatureManager reads updated options from IOptionsMonitor")]
+    public async Task FeatureManager_UsesOptionsMonitor_ForHotReload()
+    {
+        var current = new KyrolusFeatureOptions
+        {
+            Features = { ["Reloadable"] = new KyrolusFeatureDefinition { Enabled = false } }
+        };
+        var monitor = Substitute.For<IOptionsMonitor<KyrolusFeatureOptions>>();
+        monitor.CurrentValue.Returns(_ => current);
+
+        var manager = new KyrolusFeatureManager(monitor, []);
+        (await manager.IsEnabledAsync("Reloadable")).ShouldBeFalse();
+
+        current = new KyrolusFeatureOptions
+        {
+            Features = { ["Reloadable"] = new KyrolusFeatureDefinition { Enabled = true } }
+        };
+        (await manager.IsEnabledAsync("Reloadable")).ShouldBeTrue();
+    }
+
+    [Fact(DisplayName = "RedisFeatureStore caches reads and removes cache entry on delete")]
+    public async Task RedisFeatureStore_CachesAndInvalidates()
+    {
+        var db = Substitute.For<IDatabase>();
+        var mux = Substitute.For<IConnectionMultiplexer>();
+        mux.GetDatabase(Arg.Any<int>(), Arg.Any<object>()).Returns(db);
+        db.HashGetAsync(Arg.Any<RedisKey>(), Arg.Any<RedisValue>(), Arg.Any<CommandFlags>())
+            .Returns((RedisValue)"True");
+
+        var store = new KyrolusRedisFeatureStore(mux, new KyrolusRedisFeatureStoreOptions
+        {
+            CacheDuration = TimeSpan.FromMinutes(1)
+        });
+
+        (await store.GetFeatureStateAsync("FlagA")).ShouldBe(true);
+        (await store.GetFeatureStateAsync("FlagA")).ShouldBe(true);
+        await db.Received(1).HashGetAsync(Arg.Any<RedisKey>(), "flaga", Arg.Any<CommandFlags>());
+
+        await store.RemoveFeatureStateAsync("FlagA");
+        await db.Received(1).HashDeleteAsync(Arg.Any<RedisKey>(), "flaga", Arg.Any<CommandFlags>());
+
+        db.HashGetAsync(Arg.Any<RedisKey>(), Arg.Any<RedisValue>(), Arg.Any<CommandFlags>())
+            .Returns((RedisValue)RedisValue.Null);
+        (await store.GetFeatureStateAsync("FlagA")).ShouldBeNull();
+        await db.Received(2).HashGetAsync(Arg.Any<RedisKey>(), "flaga", Arg.Any<CommandFlags>());
     }
 }

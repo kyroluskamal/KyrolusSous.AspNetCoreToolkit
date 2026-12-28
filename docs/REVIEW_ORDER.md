@@ -159,6 +159,12 @@ Zero ORM coupling in core. 105 iterative security and logic audit rounds complet
 | 94  | `RabbitMQ.Runtime`      | ✅     | Enterprise runtime with typed background consumers, RPC client, batch publisher confirms, DLX routing, OpenTelemetry tracing, and health checks |
 | 95  | `Elasticsearch`         | ✅     | Modern Elasticsearch client (v8.17) with repository, fluent search, auto-index lifecycle, and health checks                                     |
 | 96  | `Resilience`            | ✅     | Enterprise Polly v8 & Microsoft.Extensions.Resilience with smart IsTransient evaluation, circuit breaker, and HttpClient extensions             |
+| 97  | `Audit.Abstractions`    | ✅     | Clean one-type-per-file contracts, XML docs, `IKyrolusAuditStore`, `IKyrolusAuditWriter`, `KyrolusAuditAccessAttribute`, query/pagination models |
+| 98  | `Audit.Core`            | ✅     | Storage-agnostic `KyrolusAuditWriter`, EF interceptor, `KyrolusHttpAuditContextProvider`, hash chain, composite/background stores, access middleware/filter |
+| 99  | `Audit.EntityFramework` | ✅     | Persistent EF Core audit store, `KyrolusAuditDbContext`, `ApplyKyrolusAuditModel()`, query/pagination, and `PurgeOlderThanAsync`                |
+| 100 | `Audit.Marten`          | ✅     | Persistent Marten document audit store, `ConfigureKyrolusAudit()`, query/purge, and `KyrolusMartenAuditSessionListener` auto-capture            |
+| 101 | `Audit.Logger`          | ✅     | Structured `ILogger` audit sink with full metadata, correlation/trace IDs, reason, hash, and changes payload                                    |
+| 102 | `FeatureManagement`     | ✅     | Abstractions, Core (multi-filter `All`/`Any`, `IOptionsMonitor` hot reload, `X-App-Version`, idempotent DI), and Redis L1-cached store (17 tests) |
 
 ---
 

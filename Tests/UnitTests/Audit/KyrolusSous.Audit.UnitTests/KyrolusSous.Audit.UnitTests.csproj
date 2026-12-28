@@ -12,6 +12,9 @@
   <ItemGroup>
     <ProjectReference Include="..\..\..\..\Src\Audit\KyrolusSous.Audit.Abstractions\KyrolusSous.Audit.Abstractions.csproj" />
     <ProjectReference Include="..\..\..\..\Src\Audit\KyrolusSous.Audit.Core\KyrolusSous.Audit.Core.csproj" />
+    <ProjectReference Include="..\..\..\..\Src\Audit\KyrolusSous.Audit.EntityFramework\KyrolusSous.Audit.EntityFramework.csproj" />
+    <ProjectReference Include="..\..\..\..\Src\Audit\KyrolusSous.Audit.Logger\KyrolusSous.Audit.Logger.csproj" />
+    <ProjectReference Include="..\..\..\..\Src\Audit\KyrolusSous.Audit.Marten\KyrolusSous.Audit.Marten.csproj" />
   </ItemGroup>
 
   <ItemGroup>

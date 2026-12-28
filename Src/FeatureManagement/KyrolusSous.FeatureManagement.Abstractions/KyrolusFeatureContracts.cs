@@ -26,6 +26,7 @@ public interface IKyrolusFeatureStore
 {
     Task<bool?> GetFeatureStateAsync(string featureName, CancellationToken cancellationToken = default);
     Task SetFeatureStateAsync(string featureName, bool enabled, CancellationToken cancellationToken = default);
+    Task RemoveFeatureStateAsync(string featureName, CancellationToken cancellationToken = default);
     Task<IReadOnlyDictionary<string, bool>> GetAllStatesAsync(CancellationToken cancellationToken = default);
 }
 

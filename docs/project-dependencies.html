@@ -1,0 +1,397 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>KyrolusSous.AspNetCoreToolkit — Dependency Explorer</title>
+<style>
+  :root {
+    --bg: #0f172a;
+    --panel: #1e293b;
+    --panel2: #0b1220;
+    --border: #334155;
+    --text: #e2e8f0;
+    --muted: #94a3b8;
+    --accent: #38bdf8;
+    --dep: #f59e0b;
+    --used: #22c55e;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: var(--bg); color: var(--text); height: 100vh; display: flex; flex-direction: column;
+  }
+  header {
+    padding: 12px 18px; background: var(--panel); border-bottom: 1px solid var(--border);
+    display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between;
+  }
+  header h1 { margin: 0; font-size: 16px; font-weight: 600; }
+  .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  button, select, input {
+    background: var(--panel2); color: var(--text); border: 1px solid var(--border);
+    border-radius: 6px; padding: 6px 10px; font-size: 13px;
+  }
+  button { cursor: pointer; }
+  button.active { background: var(--accent); color: #0f172a; border-color: var(--accent); font-weight: 600; }
+  .main { flex: 1; display: grid; grid-template-columns: 1fr 340px; min-height: 0; }
+  #canvasWrap { position: relative; overflow: auto; background: var(--bg); }
+  svg { display: block; min-width: 100%; min-height: 100%; }
+  aside {
+    background: var(--panel); border-left: 1px solid var(--border); padding: 14px;
+    overflow-y: auto; display: flex; flex-direction: column; gap: 12px;
+  }
+  .card {
+    background: var(--panel2); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px;
+  }
+  .card h3 { margin: 0 0 8px; font-size: 13px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+  .chip-list { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip {
+    font-size: 12px; padding: 3px 8px; border-radius: 999px; background: #1e293b;
+    border: 1px solid var(--border); cursor: pointer;
+  }
+  .chip.dep { border-color: var(--dep); color: #fde68a; }
+  .chip.used { border-color: var(--used); color: #bbf7d0; }
+  .chip.proj { border-color: var(--accent); color: #bae6fd; }
+  .legend { display: flex; gap: 12px; font-size: 12px; color: var(--muted); }
+  .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 4px; vertical-align: middle; }
+  code {
+    display: block; background: #020617; border: 1px solid var(--border); border-radius: 6px;
+    padding: 8px; font-size: 12px; color: #7dd3fc; word-break: break-all; white-space: pre-wrap;
+  }
+  .node-rect { cursor: pointer; transition: opacity .15s, stroke-width .15s; }
+  .node-text { pointer-events: none; font-size: 12px; fill: var(--text); font-weight: 500; }
+  .node-sub { pointer-events: none; font-size: 10px; fill: var(--muted); }
+  .edge { fill: none; stroke: #475569; stroke-width: 1.4; opacity: 0.45; transition: opacity .15s, stroke .15s, stroke-width .15s; }
+  .dim { opacity: 0.14 !important; }
+  .edge.dep-hl { stroke: var(--dep); stroke-width: 2.3; opacity: 1 !important; }
+  .edge.used-hl { stroke: var(--used); stroke-width: 2.3; opacity: 1 !important; }
+  .small-btn { font-size: 11px; padding: 3px 7px; margin-top: 6px; }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>KyrolusSous.AspNetCoreToolkit — Dependency Explorer</h1>
+    <div class="legend">
+      <span><span class="dot" style="background:var(--accent)"></span>Selected</span>
+      <span><span class="dot" style="background:var(--dep)"></span>Depends on (upstream)</span>
+      <span><span class="dot" style="background:var(--used)"></span>Used by (downstream)</span>
+    </div>
+  </div>
+  <div class="controls">
+    <button id="btnModules" class="active">Modules (26)</button>
+    <button id="btnProjects">Projects (143)</button>
+    <select id="moduleFilter"><option value="">All modules</option></select>
+    <input id="search" type="search" placeholder="Search module or project..." />
+    <button id="btnReset">Reset</button>
+  </div>
+</header>
+<div class="main">
+  <div id="canvasWrap">
+    <svg id="graph">
+      <defs>
+        <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 0 L 10 5 L 0 10 z" fill="#64748b" />
+        </marker>
+        <marker id="arrow-dep" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 0 L 10 5 L 0 10 z" fill="#f59e0b" />
+        </marker>
+        <marker id="arrow-used" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 0 L 10 5 L 0 10 z" fill="#22c55e" />
+        </marker>
+      </defs>
+      <g id="edges"></g>
+      <g id="nodes"></g>
+    </svg>
+  </div>
+  <aside id="sidebar">
+    <div class="card">
+      <h3>Selection</h3>
+      <div id="selInfo" style="font-size:13px; color:var(--muted);">Click any node to highlight what it depends on and what depends on it.</div>
+    </div>
+    <div id="details"></div>
+  </aside>
+</div>
+
+<script>
+const DATA = {"modules": [{"name": "Audit", "projects": ["KyrolusSous.Audit.Abstractions", "KyrolusSous.Audit.Core", "KyrolusSous.Audit.EntityFramework", "KyrolusSous.Audit.Logger", "KyrolusSous.Audit.Marten"], "refs": [], "usedBy": [], "edgeWeights": {}, "layer": 0}, {"name": "Auth", "projects": ["KyrolusSous.Auth.Abstractions", "KyrolusSous.Auth.ApiKey", "KyrolusSous.Auth.Apple", "KyrolusSous.Auth.Discord", "KyrolusSous.Auth.EntityFramework", "KyrolusSous.Auth.Events", "KyrolusSous.Auth.Facebook", "KyrolusSous.Auth.GitHub", "KyrolusSous.Auth.Google", "KyrolusSous.Auth.Impersonation", "KyrolusSous.Auth.Jwt", "KyrolusSous.Auth.LinkedIn", "KyrolusSous.Auth.MagicLink", "KyrolusSous.Auth.Marten", "KyrolusSous.Auth.Mfa", "KyrolusSous.Auth.MicrosoftAccount", "KyrolusSous.Auth.MultiTenancy", "KyrolusSous.Auth.OpenIddict", "KyrolusSous.Auth.Passkeys", "KyrolusSous.Auth.Permissions", "KyrolusSous.Auth.Runtime", "KyrolusSous.Auth.Security", "KyrolusSous.Auth.Sessions", "KyrolusSous.Auth.TokenRevocation", "KyrolusSous.Auth.Tokens", "KyrolusSous.Auth.X"], "refs": ["Caching", "ExceptionHandling"], "usedBy": ["Gateway"], "edgeWeights": {"Caching": 3, "ExceptionHandling": 1}, "layer": 2}, {"name": "CQRS", "projects": ["KyrolusSous.CQRS.Abstractions", "KyrolusSous.CQRS.Caching", "KyrolusSous.CQRS.EF", "KyrolusSous.CQRS.Elasticsearch", "KyrolusSous.CQRS.ExceptionHandling", "KyrolusSous.CQRS.Mapping", "KyrolusSous.CQRS.Marten", "KyrolusSous.CQRS.Saga", "KyrolusSous.CQRS.Validation"], "refs": ["Caching", "Elasticsearch", "Localization", "Mapping", "Mediator", "Repositories", "Validation"], "usedBy": ["EndpointKit"], "edgeWeights": {"Caching": 2, "Elasticsearch": 2, "Localization": 1, "Mapping": 1, "Mediator": 8, "Repositories": 2, "Validation": 2}, "layer": 4}, {"name": "Caching", "projects": ["KyrolusSous.Caching.Abstractions", "KyrolusSous.Caching.MessagePack", "KyrolusSous.Caching.Redis"], "refs": ["Compression"], "usedBy": ["Auth", "CQRS", "Elasticsearch", "EndpointKit", "Payments", "Repositories", "Validation"], "edgeWeights": {"Compression": 1}, "layer": 1}, {"name": "Compression", "projects": ["KyrolusSous.Compression.Abstractions", "KyrolusSous.Compression.Brotli", "KyrolusSous.Compression.Core", "KyrolusSous.Compression.Deflate", "KyrolusSous.Compression.Gzip", "KyrolusSous.Compression.Lz4", "KyrolusSous.Compression.Snappy", "KyrolusSous.Compression.Zstd"], "refs": [], "usedBy": ["Caching", "Elasticsearch", "RabbitMQ", "Storage"], "edgeWeights": {}, "layer": 0}, {"name": "DataProtection", "projects": ["KyrolusSous.DataProtection.Abstractions", "KyrolusSous.DataProtection.AwsKms", "KyrolusSous.DataProtection.AzureKeyVault", "KyrolusSous.DataProtection.AzureStorage", "KyrolusSous.DataProtection.Cli", "KyrolusSous.DataProtection.CustomXml", "KyrolusSous.DataProtection.EntityFramework", "KyrolusSous.DataProtection.Ephemeral", "KyrolusSous.DataProtection.FileSystem", "KyrolusSous.DataProtection.GoogleKms", "KyrolusSous.DataProtection.Marten", "KyrolusSous.DataProtection.Redis", "KyrolusSous.DataProtection.Runtime", "KyrolusSous.DataProtection.Vault"], "refs": [], "usedBy": [], "edgeWeights": {}, "layer": 0}, {"name": "Elasticsearch", "projects": ["KyrolusSous.Elasticsearch", "KyrolusSous.Elasticsearch.Abstractions"], "refs": ["Caching", "Compression", "Resilience"], "usedBy": ["CQRS"], "edgeWeights": {"Caching": 1, "Compression": 1, "Resilience": 1}, "layer": 3}, {"name": "EndpointKit", "projects": ["KyrolusSous.EndpointKit.Core", "KyrolusSous.EndpointKit.EF", "KyrolusSous.EndpointKit.Generator", "KyrolusSous.EndpointKit.Marten"], "refs": ["CQRS", "Caching", "ExceptionHandling", "Mediator", "Repositories", "Validation"], "usedBy": [], "edgeWeights": {"CQRS": 3, "Caching": 3, "ExceptionHandling": 4, "Mediator": 1, "Repositories": 1, "Validation": 3}, "layer": 5}, {"name": "ExceptionHandling", "projects": ["KyrolusSous.ExceptionHandling.Abstractions", "KyrolusSous.ExceptionHandling.EntityFramework", "KyrolusSous.ExceptionHandling.FluentValidation", "KyrolusSous.ExceptionHandling.Marten", "KyrolusSous.ExceptionHandling.ProblemDetails", "KyrolusSous.ExceptionHandling.Redis", "KyrolusSous.ExceptionHandling.Runtime"], "refs": ["Localization"], "usedBy": ["Auth", "EndpointKit", "Payments", "Repositories", "Resilience"], "edgeWeights": {"Localization": 2}, "layer": 1}, {"name": "FeatureManagement", "projects": ["KyrolusSous.FeatureManagement.Abstractions", "KyrolusSous.FeatureManagement.Core", "KyrolusSous.FeatureManagement.Redis"], "refs": [], "usedBy": [], "edgeWeights": {}, "layer": 0}, {"name": "Gateway", "projects": ["KyrolusSous.Gateway.Abstractions", "KyrolusSous.Gateway.Yarp"], "refs": ["Auth", "RateLimiting"], "usedBy": [], "edgeWeights": {"Auth": 2, "RateLimiting": 1}, "layer": 3}, {"name": "Http", "projects": ["KyrolusSous.Http.Abstractions", "KyrolusSous.Http.Core"], "refs": ["Resilience"], "usedBy": [], "edgeWeights": {"Resilience": 1}, "layer": 3}, {"name": "Localization", "projects": ["KyrolusSous.Localization.Abstractions", "KyrolusSous.Localization.Json", "KyrolusSous.Localization.StringLocalizer"], "refs": [], "usedBy": ["CQRS", "ExceptionHandling", "Validation"], "edgeWeights": {}, "layer": 0}, {"name": "Logging", "projects": ["KyrolusSous.Logging.Abstractions", "KyrolusSous.Logging.Core", "KyrolusSous.Logging.Serilog"], "refs": [], "usedBy": [], "edgeWeights": {}, "layer": 0}, {"name": "Mapping", "projects": ["KyrolusSous.Mapping.Abstractions", "KyrolusSous.Mapping.Generator", "KyrolusSous.Mapping.Runtime"], "refs": [], "usedBy": ["CQRS"], "edgeWeights": {}, "layer": 0}, {"name": "Mediator", "projects": ["KyrolusSous.Mediator.Abstractions", "KyrolusSous.Mediator.Generator", "KyrolusSous.Mediator.Reflection", "KyrolusSous.Mediator.Runtime"], "refs": [], "usedBy": ["CQRS", "EndpointKit", "Payments", "Resilience"], "edgeWeights": {}, "layer": 0}, {"name": "Notifications", "projects": ["KyrolusSous.Notifications.Abstractions", "KyrolusSous.Notifications.Core", "KyrolusSous.Notifications.Smtp"], "refs": ["Resilience"], "usedBy": [], "edgeWeights": {"Resilience": 1}, "layer": 3}, {"name": "OpenApi", "projects": ["KyrolusSous.OpenApi", "KyrolusSous.OpenApi.SwaggerUI"], "refs": [], "usedBy": [], "edgeWeights": {}, "layer": 0}, {"name": "Payments", "projects": ["KyrolusSous.Payments.Abstractions", "KyrolusSous.Payments.Adyen", "KyrolusSous.Payments.Checkout", "KyrolusSous.Payments.Core", "KyrolusSous.Payments.Fawry", "KyrolusSous.Payments.Klarna", "KyrolusSous.Payments.Mollie", "KyrolusSous.Payments.PayPal", "KyrolusSous.Payments.Paymob", "KyrolusSous.Payments.Square", "KyrolusSous.Payments.Stripe", "KyrolusSous.Payments.Tap"], "refs": ["Caching", "ExceptionHandling", "Mediator"], "usedBy": [], "edgeWeights": {"Caching": 2, "ExceptionHandling": 1, "Mediator": 2}, "layer": 2}, {"name": "RabbitMQ", "projects": ["KyrolusSous.RabbitMQ.Abstractions", "KyrolusSous.RabbitMQ.Runtime"], "refs": ["Compression", "Resilience"], "usedBy": [], "edgeWeights": {"Compression": 1, "Resilience": 1}, "layer": 3}, {"name": "RateLimiting", "projects": ["KyrolusSous.RateLimiting", "KyrolusSous.RateLimiting.Abstractions"], "refs": [], "usedBy": ["Gateway"], "edgeWeights": {}, "layer": 0}, {"name": "Repositories", "projects": ["KyrolusSous.Repositories.EF.Abstractions", "KyrolusSous.Repositories.EF.Cache.Distributed", "KyrolusSous.Repositories.EF.Generator", "KyrolusSous.Repositories.EF.Runtime", "KyrolusSous.Repositories.Marten.Abstractions", "KyrolusSous.Repositories.Marten.Generator", "KyrolusSous.Repositories.Marten.Runtime"], "refs": ["Caching", "ExceptionHandling"], "usedBy": ["CQRS", "EndpointKit"], "edgeWeights": {"Caching": 3, "ExceptionHandling": 1}, "layer": 2}, {"name": "Resilience", "projects": ["KyrolusSous.Resilience", "KyrolusSous.Resilience.Abstractions"], "refs": ["ExceptionHandling", "Mediator"], "usedBy": ["Elasticsearch", "Http", "Notifications", "RabbitMQ"], "edgeWeights": {"ExceptionHandling": 1, "Mediator": 1}, "layer": 2}, {"name": "Scheduling", "projects": ["KyrolusSous.Scheduling.Abstractions", "KyrolusSous.Scheduling.Core", "KyrolusSous.Scheduling.Redis"], "refs": [], "usedBy": [], "edgeWeights": {}, "layer": 0}, {"name": "Storage", "projects": ["KyrolusSous.Storage.Abstractions", "KyrolusSous.Storage.FileSystem", "KyrolusSous.Storage.S3"], "refs": ["Compression"], "usedBy": [], "edgeWeights": {"Compression": 1}, "layer": 1}, {"name": "Validation", "projects": ["KyrolusSous.Validation.Abstractions", "KyrolusSous.Validation.Caching", "KyrolusSous.Validation.DataAnnotations", "KyrolusSous.Validation.DataAnnotations.Generator", "KyrolusSous.Validation.Fluent", "KyrolusSous.Validation.FluentValidation", "KyrolusSous.Validation.FluentValidation.Scanning", "KyrolusSous.Validation.Generator", "KyrolusSous.Validation.Runtime"], "refs": ["Caching", "Localization"], "usedBy": ["CQRS", "EndpointKit"], "edgeWeights": {"Caching": 1, "Localization": 2}, "layer": 2}], "projects": [{"name": "KyrolusSous.Audit.Abstractions", "module": "Audit", "path": "Src/Audit/KyrolusSous.Audit.Abstractions/KyrolusSous.Audit.Abstractions.csproj", "dir": "Src/Audit/KyrolusSous.Audit.Abstractions", "refs": [], "usedBy": ["KyrolusSous.Audit.Core", "KyrolusSous.Audit.EntityFramework", "KyrolusSous.Audit.Logger", "KyrolusSous.Audit.Marten"], "moduleLayer": 0}, {"name": "KyrolusSous.Audit.Core", "module": "Audit", "path": "Src/Audit/KyrolusSous.Audit.Core/KyrolusSous.Audit.Core.csproj", "dir": "Src/Audit/KyrolusSous.Audit.Core", "refs": ["KyrolusSous.Audit.Abstractions"], "usedBy": [], "moduleLayer": 0}, {"name": "KyrolusSous.Audit.EntityFramework", "module": "Audit", "path": "Src/Audit/KyrolusSous.Audit.EntityFramework/KyrolusSous.Audit.EntityFramework.csproj", "dir": "Src/Audit/KyrolusSous.Audit.EntityFramework", "refs": ["KyrolusSous.Audit.Abstractions"], "usedBy": [], "moduleLayer": 0}, {"name": "KyrolusSous.Audit.Logger", "module": "Audit", "path": "Src/Audit/KyrolusSous.Audit.Logger/KyrolusSous.Audit.Logger.csproj", "dir": "Src/Audit/KyrolusSous.Audit.Logger", "refs": ["KyrolusSous.Audit.Abstractions"], "usedBy": [], "moduleLayer": 0}, {"name": "KyrolusSous.Audit.Marten", "module": "Audit", "path": "Src/Audit/KyrolusSous.Audit.Marten/KyrolusSous.Audit.Marten.csproj", "dir": "Src/Audit/KyrolusSous.Audit.Marten", "refs": ["KyrolusSous.Audit.Abstractions"], "usedBy": [], "moduleLayer": 0}, {"name": "KyrolusSous.Auth.Abstractions", "module": "Auth", "path": "Src/Auth/KyrolusSous.Auth.Abstractions/KyrolusSous.Auth.Abstractions.csproj", "dir": "Src/Auth/KyrolusSous.Auth.Abstractions", "refs": [], "usedBy": ["KyrolusSous.Auth.ApiKey", "KyrolusSous.Auth.Apple", "KyrolusSous.Auth.Discord", "KyrolusSous.Auth.EntityFramework", "KyrolusSous.Auth.Events", "KyrolusSous.Auth.Facebook", "KyrolusSous.Auth.GitHub", "KyrolusSous.Auth.Google", "KyrolusSous.Auth.Impersonation", "KyrolusSous.Auth.Jwt", "KyrolusSous.Auth.LinkedIn", "KyrolusSous.Auth.MagicLink", "KyrolusSous.Auth.Marten", "KyrolusSous.Auth.Mfa", "KyrolusSous.Auth.MicrosoftAccount", "KyrolusSous.Auth.MultiTenancy", "KyrolusSous.Auth.Passkeys", "KyrolusSous.Auth.Permissions", "KyrolusSous.Auth.Runtime", "KyrolusSous.Auth.Security", "KyrolusSous.Auth.Sessions", "KyrolusSous.Auth.TokenRevocation", "KyrolusSous.Auth.Tokens", "KyrolusSous.Auth.X"], "moduleLayer": 2}, {"name": "KyrolusSous.Auth.ApiKey", "module": "Auth", "path": "Src/Auth/KyrolusSous.Auth.ApiKey/KyrolusSous.Auth.ApiKey.csproj", "dir": "Src/Auth/KyrolusSous.Auth.ApiKey", "refs": ["KyrolusSous.Auth.Abstractions"], "usedBy": [], "moduleLayer": 2}, {"name": "KyrolusSous.Auth.Apple", "module": "Auth", "path": "Src/Auth/KyrolusSous.Auth.Apple/KyrolusSous.Auth.Apple.csproj", "dir": "Src/Auth/KyrolusSous.Auth.Apple", "refs": ["KyrolusSous.Auth.Abstractions"], "usedBy": [], "moduleLayer": 2}, {"name": "KyrolusSous.Auth.Discord", "module": "Auth", "path": "Src/Auth/KyrolusSous.Auth.Discord/KyrolusSous.Auth.Discord.csproj", "dir": "Src/Auth/KyrolusSous.Auth.Discord", "refs": ["KyrolusSous.Auth.Abstractions"], "usedBy": [], "moduleLayer": 2}, {"name": "KyrolusSous.Auth.EntityFramework", "module": "Auth", "path": "Src/Auth/KyrolusSous.Auth.EntityFramework/KyrolusSous.Auth.EntityFramework.csproj", "dir": "Src/Auth/KyrolusSous.Auth.EntityFramework", "refs": ["KyrolusSous.Auth.Abstractions", "KyrolusSous.Auth.MagicLink", "KyrolusSous.Auth.Sessions", "KyrolusSous.Auth.TokenRevocation"], "usedBy": [], "moduleLayer": 2}, {"name": "KyrolusSous.Auth.Events", "module": "Auth", "path": "Src/Auth/KyrolusSous.Auth.Events/KyrolusSous.Auth.Events.csproj", "dir": "Src/Auth/KyrolusSous.Auth.Events", "refs": ["KyrolusSous.Auth.Abstractions"], "usedBy": [], "moduleLayer": 2}, {"name": "KyrolusSous.Auth.Facebook", "module": "Auth", "path": "Src/Auth/KyrolusSous.Auth.Facebook/KyrolusSous.Auth.Facebook.csproj", "dir": "Src/Auth/KyrolusSous.Auth.Facebook", "refs": ["KyrolusSous.Auth.Abstractions"], "usedBy": [], "moduleLayer": 2}, {"name": "KyrolusSous.Auth.GitHub", "module": "Auth", "path": "Src/Auth/KyrolusSous.Auth.GitHub/KyrolusSous.Auth.GitHub.csproj", "dir": "Src/Auth/KyrolusSous.Auth.GitHub", "refs": ["KyrolusSous.Auth.Abstractions"], "usedBy": [], "moduleLayer": 2}, {"name": "KyrolusSous.Auth.Google", "module": "Auth", "path": "Src/Auth/KyrolusSous.Auth.Google/KyrolusSous.Auth.Google.csproj", "dir": "Src/Auth/KyrolusSous.Auth.Google", "refs": ["KyrolusSous.Auth.Abstractions"], "usedBy": [], "moduleLayer": 2}, {"name": "KyrolusSous.Auth.Impersonation", "module": "Auth", "path": "Src/Auth/KyrolusSous.Auth.Impersonation/KyrolusSous.Auth.Impersonation.csproj", "dir": "Src/Auth/KyrolusSous.Auth.Impersonation", "refs": ["KyrolusSous.Auth.Abstractions"], "usedBy": [], "moduleLayer": 2}, {"name": "KyrolusSous.Auth.Jwt", "module": "Auth", "path": "Src/Auth/KyrolusSous.Auth.Jwt/KyrolusSous.Auth.Jwt.csproj", "dir": "Src/Auth/KyrolusSous.Auth.Jwt", "refs": ["KyrolusSous.Auth.Abstractions"], "usedBy": [], "moduleLayer": 2}, {"name": "KyrolusSous.Auth.LinkedIn", "module": "Auth", "path": "Src/Auth/KyrolusSous.Auth.LinkedIn/KyrolusSous.Auth.LinkedIn.csproj", "dir": "Src/Auth/KyrolusSous.Auth.LinkedIn", "refs": ["KyrolusSous.Auth.Abstractions"], "usedBy": [], "moduleLayer": 2}, {"name": "KyrolusSous.Auth.MagicLink", "module": "Auth", "path": "Src/Auth/KyrolusSous.Auth.MagicLink/KyrolusSous.Auth.MagicLink.csproj", "dir": "Src/Auth/KyrolusSous.Auth.MagicLink", "refs": ["KyrolusSous.Auth.Abstractions", "KyrolusSous.Caching.Abstractions"], "usedBy": ["KyrolusSous.Auth.EntityFramework", "KyrolusSous.Auth.Marten"], "moduleLayer": 2}, {"name": "KyrolusSous.Auth.Marten", "module": "Auth", "path": "Src/Auth/KyrolusSous.Auth.Marten/KyrolusSous.Auth.Marten.csproj", "dir": "Src/Auth/KyrolusSous.Auth.Marten", "refs": ["KyrolusSous.Auth.Abstractions", "KyrolusSous.Auth.MagicLink", "KyrolusSous.Auth.Sessions", "KyrolusSous.Auth.TokenRevocation"], "usedBy": [], "moduleLayer": 2}, {"name": "KyrolusSous.Auth.Mfa", "module": "Auth", "path": "Src/Auth/KyrolusSous.Auth.Mfa/KyrolusSous.Auth.Mfa.csproj", "dir": "Src/Auth/KyrolusSous.Auth.Mfa", "refs": ["KyrolusSous.Auth.Abstractions"], "usedBy": [], "moduleLayer": 2}, {"name": "KyrolusSous.Auth.MicrosoftAccount", "module": "Auth", "path": "Src/Auth/KyrolusSous.Auth.MicrosoftAccount/KyrolusSous.Auth.MicrosoftAccount.csproj", "dir": "Src/Auth/KyrolusSous.Auth.MicrosoftAccount", "refs": ["KyrolusSous.Auth.Abstractions"], "usedBy": [], "moduleLayer": 2}, {"name": "KyrolusSous.Auth.MultiTenancy", "module": "Auth", "path": "Src/Auth/KyrolusSous.Auth.MultiTenancy/KyrolusSous.Auth.MultiTenancy.csproj", "dir": "Src/Auth/KyrolusSous.Auth.MultiTenancy", "refs": ["KyrolusSous.Auth.Abstractions"], "usedBy": ["KyrolusSous.Gateway.Yarp"], "moduleLayer": 2}, {"name": "KyrolusSous.Auth.OpenIddict", "module": "Auth", "path": "Src/Auth/KyrolusSous.Auth.OpenIddict/KyrolusSous.Auth.OpenIddict.csproj", "dir": "Src/Auth/KyrolusSous.Auth.OpenIddict", "refs": ["KyrolusSous.Auth.Runtime", "KyrolusSous.ExceptionHandling.Abstractions"], "usedBy": [], "moduleLayer": 2}, {"name": "KyrolusSous.Auth.Passkeys", "module": "Auth", "path": "Src/Auth/KyrolusSous.Auth.Passkeys/KyrolusSous.Auth.Passkeys.csproj", "dir": "Src/Auth/KyrolusSous.Auth.Passkeys", "refs": ["KyrolusSous.Auth.Abstractions"], "usedBy": [], "moduleLayer": 2}, {"name": "KyrolusSous.Auth.Permissions", "module": "Auth", "path": "Src/Auth/KyrolusSous.Auth.Permissions/KyrolusSous.Auth.Permissions.csproj", "dir": "Src/Auth/KyrolusSous.Auth.Permissions", "refs": ["KyrolusSous.Auth.Abstractions"], "usedBy": [], "moduleLayer": 2}, {"name": "KyrolusSous.Auth.Runtime", "module": "Auth", "path": "Src/Auth/KyrolusSous.Auth.Runtime/KyrolusSous.Auth.Runtime.csproj", "dir": "Src/Auth/KyrolusSous.Auth.Runtime", "refs": ["KyrolusSous.Auth.Abstractions"], "usedBy": ["KyrolusSous.Auth.OpenIddict"], "moduleLayer": 2}, {"name": "KyrolusSous.Auth.Security", "module": "Auth", "path": "Src/Auth/KyrolusSous.Auth.Security/KyrolusSous.Auth.Security.csproj", "dir": "Src/Auth/KyrolusSous.Auth.Security", "refs": ["KyrolusSous.Auth.Abstractions"], "usedBy": [], "moduleLayer": 2}, {"name": "KyrolusSous.Auth.Sessions", "module": "Auth", "path": "Src/Auth/KyrolusSous.Auth.Sessions/KyrolusSous.Auth.Sessions.csproj", "dir": "Src/Auth/KyrolusSous.Auth.Sessions", "refs": ["KyrolusSous.Auth.Abstractions", "KyrolusSous.Caching.Abstractions"], "usedBy": ["KyrolusSous.Auth.EntityFramework", "KyrolusSous.Auth.Marten"], "moduleLayer": 2}, {"name": "KyrolusSous.Auth.TokenRevocation", "module": "Auth", "path": "Src/Auth/KyrolusSous.Auth.TokenRevocation/KyrolusSous.Auth.TokenRevocation.csproj", "dir": "Src/Auth/KyrolusSous.Auth.TokenRevocation", "refs": ["KyrolusSous.Auth.Abstractions", "KyrolusSous.Caching.Abstractions"], "usedBy": ["KyrolusSous.Auth.EntityFramework", "KyrolusSous.Auth.Marten", "KyrolusSous.Gateway.Yarp"], "moduleLayer": 2}, {"name": "KyrolusSous.Auth.Tokens", "module": "Auth", "path": "Src/Auth/KyrolusSous.Auth.Tokens/KyrolusSous.Auth.Tokens.csproj", "dir": "Src/Auth/KyrolusSous.Auth.Tokens", "refs": ["KyrolusSous.Auth.Abstractions"], "usedBy": [], "moduleLayer": 2}, {"name": "KyrolusSous.Auth.X", "module": "Auth", "path": "Src/Auth/KyrolusSous.Auth.X/KyrolusSous.Auth.X.csproj", "dir": "Src/Auth/KyrolusSous.Auth.X", "refs": ["KyrolusSous.Auth.Abstractions"], "usedBy": [], "moduleLayer": 2}, {"name": "KyrolusSous.CQRS.Abstractions", "module": "CQRS", "path": "Src/CQRS/KyrolusSous.CQRS.Abstractions/KyrolusSous.CQRS.Abstractions.csproj", "dir": "Src/CQRS/KyrolusSous.CQRS.Abstractions", "refs": ["KyrolusSous.Localization.Abstractions", "KyrolusSous.Mediator.Abstractions"], "usedBy": ["KyrolusSous.CQRS.Caching", "KyrolusSous.CQRS.EF", "KyrolusSous.CQRS.Elasticsearch", "KyrolusSous.CQRS.ExceptionHandling", "KyrolusSous.CQRS.Mapping", "KyrolusSous.CQRS.Marten", "KyrolusSous.CQRS.Validation", "KyrolusSous.EndpointKit.Core"], "moduleLayer": 4}, {"name": "KyrolusSous.CQRS.Caching", "module": "CQRS", "path": "Src/CQRS/KyrolusSous.CQRS.Caching/KyrolusSous.CQRS.Caching.csproj", "dir": "Src/CQRS/KyrolusSous.CQRS.Caching", "refs": ["KyrolusSous.CQRS.Abstractions", "KyrolusSous.Caching.Abstractions", "KyrolusSous.Mediator.Abstractions"], "usedBy": ["KyrolusSous.CQRS.ExceptionHandling"], "moduleLayer": 4}, {"name": "KyrolusSous.CQRS.EF", "module": "CQRS", "path": "Src/CQRS/KyrolusSous.CQRS.EF/KyrolusSous.CQRS.EF.csproj", "dir": "Src/CQRS/KyrolusSous.CQRS.EF", "refs": ["KyrolusSous.CQRS.Abstractions", "KyrolusSous.CQRS.Saga", "KyrolusSous.Mediator.Abstractions", "KyrolusSous.Repositories.EF.Abstractions"], "usedBy": ["KyrolusSous.EndpointKit.EF"], "moduleLayer": 4}, {"name": "KyrolusSous.CQRS.Elasticsearch", "module": "CQRS", "path": "Src/CQRS/KyrolusSous.CQRS.Elasticsearch/KyrolusSous.CQRS.Elasticsearch.csproj", "dir": "Src/CQRS/KyrolusSous.CQRS.Elasticsearch", "refs": ["KyrolusSous.CQRS.Abstractions", "KyrolusSous.Caching.Abstractions", "KyrolusSous.Elasticsearch", "KyrolusSous.Elasticsearch.Abstractions", "KyrolusSous.Mediator.Abstractions"], "usedBy": [], "moduleLayer": 4}, {"name": "KyrolusSous.CQRS.ExceptionHandling", "module": "CQRS", "path": "Src/CQRS/KyrolusSous.CQRS.ExceptionHandling/KyrolusSous.CQRS.ExceptionHandling.csproj", "dir": "Src/CQRS/KyrolusSous.CQRS.ExceptionHandling", "refs": ["KyrolusSous.CQRS.Abstractions", "KyrolusSous.CQRS.Caching", "KyrolusSous.Mediator.Abstractions", "KyrolusSous.Validation.Abstractions"], "usedBy": [], "moduleLayer": 4}, {"name": "KyrolusSous.CQRS.Mapping", "module": "CQRS", "path": "Src/CQRS/KyrolusSous.CQRS.Mapping/KyrolusSous.CQRS.Mapping.csproj", "dir": "Src/CQRS/KyrolusSous.CQRS.Mapping", "refs": ["KyrolusSous.CQRS.Abstractions", "KyrolusSous.Mapping.Abstractions"], "usedBy": [], "moduleLayer": 4}, {"name": "KyrolusSous.CQRS.Marten", "module": "CQRS", "path": "Src/CQRS/KyrolusSous.CQRS.Marten/KyrolusSous.CQRS.Marten.csproj", "dir": "Src/CQRS/KyrolusSous.CQRS.Marten", "refs": ["KyrolusSous.CQRS.Abstractions", "KyrolusSous.CQRS.Saga", "KyrolusSous.Mediator.Abstractions", "KyrolusSous.Repositories.Marten.Abstractions"], "usedBy": ["KyrolusSous.EndpointKit.Marten"], "moduleLayer": 4}, {"name": "KyrolusSous.CQRS.Saga", "module": "CQRS", "path": "Src/CQRS/KyrolusSous.CQRS.Saga/KyrolusSous.CQRS.Saga.csproj", "dir": "Src/CQRS/KyrolusSous.CQRS.Saga", "refs": ["KyrolusSous.Mediator.Abstractions"], "usedBy": ["KyrolusSous.CQRS.EF", "KyrolusSous.CQRS.Marten"], "moduleLayer": 4}, {"name": "KyrolusSous.CQRS.Validation", "module": "CQRS", "path": "Src/CQRS/KyrolusSous.CQRS.Validation/KyrolusSous.CQRS.Validation.csproj", "dir": "Src/CQRS/KyrolusSous.CQRS.Validation", "refs": ["KyrolusSous.CQRS.Abstractions", "KyrolusSous.Mediator.Abstractions", "KyrolusSous.Validation.Abstractions"], "usedBy": [], "moduleLayer": 4}, {"name": "KyrolusSous.Caching.Abstractions", "module": "Caching", "path": "Src/Caching/KyrolusSous.Caching.Abstractions/KyrolusSous.Caching.Abstractions.csproj", "dir": "Src/Caching/KyrolusSous.Caching.Abstractions", "refs": ["KyrolusSous.Compression.Abstractions"], "usedBy": ["KyrolusSous.Auth.MagicLink", "KyrolusSous.Auth.Sessions", "KyrolusSous.Auth.TokenRevocation", "KyrolusSous.CQRS.Caching", "KyrolusSous.CQRS.Elasticsearch", "KyrolusSous.Caching.MessagePack", "KyrolusSous.Caching.Redis", "KyrolusSous.Elasticsearch", "KyrolusSous.EndpointKit.Core", "KyrolusSous.EndpointKit.EF", "KyrolusSous.EndpointKit.Marten", "KyrolusSous.Payments.Abstractions", "KyrolusSous.Payments.Core", "KyrolusSous.Repositories.EF.Abstractions", "KyrolusSous.Repositories.EF.Cache.Distributed", "KyrolusSous.Repositories.Marten.Abstractions", "KyrolusSous.Validation.Caching"], "moduleLayer": 1}, {"name": "KyrolusSous.Caching.MessagePack", "module": "Caching", "path": "Src/Caching/KyrolusSous.Caching.MessagePack/KyrolusSous.Caching.MessagePack.csproj", "dir": "Src/Caching/KyrolusSous.Caching.MessagePack", "refs": ["KyrolusSous.Caching.Abstractions"], "usedBy": [], "moduleLayer": 1}, {"name": "KyrolusSous.Caching.Redis", "module": "Caching", "path": "Src/Caching/KyrolusSous.Caching.Redis/KyrolusSous.Caching.Redis.csproj", "dir": "Src/Caching/KyrolusSous.Caching.Redis", "refs": ["KyrolusSous.Caching.Abstractions"], "usedBy": [], "moduleLayer": 1}, {"name": "KyrolusSous.Compression.Abstractions", "module": "Compression", "path": "Src/Compression/KyrolusSous.Compression.Abstractions/KyrolusSous.Compression.Abstractions.csproj", "dir": "Src/Compression/KyrolusSous.Compression.Abstractions", "refs": [], "usedBy": ["KyrolusSous.Caching.Abstractions", "KyrolusSous.Compression.Brotli", "KyrolusSous.Compression.Core", "KyrolusSous.Compression.Deflate", "KyrolusSous.Compression.Gzip", "KyrolusSous.Compression.Lz4", "KyrolusSous.Compression.Snappy", "KyrolusSous.Compression.Zstd", "KyrolusSous.Elasticsearch", "KyrolusSous.RabbitMQ.Runtime", "KyrolusSous.Storage.Abstractions"], "moduleLayer": 0}, {"name": "KyrolusSous.Compression.Brotli", "module": "Compression", "path": "Src/Compression/KyrolusSous.Compression.Brotli/KyrolusSous.Compression.Brotli.csproj", "dir": "Src/Compression/KyrolusSous.Compression.Brotli", "refs": ["KyrolusSous.Compression.Abstractions", "KyrolusSous.Compression.Core"], "usedBy": [], "moduleLayer": 0}, {"name": "KyrolusSous.Compression.Core", "module": "Compression", "path": "Src/Compression/KyrolusSous.Compression.Core/KyrolusSous.Compression.Core.csproj", "dir": "Src/Compression/KyrolusSous.Compression.Core", "refs": ["KyrolusSous.Compression.Abstractions"], "usedBy": ["KyrolusSous.Compression.Brotli", "KyrolusSous.Compression.Deflate", "KyrolusSous.Compression.Gzip", "KyrolusSous.Compression.Lz4", "KyrolusSous.Compression.Snappy", "KyrolusSous.Compression.Zstd"], "moduleLayer": 0}, {"name": "KyrolusSous.Compression.Deflate", "module": "Compression", "path": "Src/Compression/KyrolusSous.Compression.Deflate/KyrolusSous.Compression.Deflate.csproj", "dir": "Src/Compression/KyrolusSous.Compression.Deflate", "refs": ["KyrolusSous.Compression.Abstractions", "KyrolusSous.Compression.Core"], "usedBy": [], "moduleLayer": 0}, {"name": "KyrolusSous.Compression.Gzip", "module": "Compression", "path": "Src/Compression/KyrolusSous.Compression.Gzip/KyrolusSous.Compression.Gzip.csproj", "dir": "Src/Compression/KyrolusSous.Compression.Gzip", "refs": ["KyrolusSous.Compression.Abstractions", "KyrolusSous.Compression.Core"], "usedBy": [], "moduleLayer": 0}, {"name": "KyrolusSous.Compression.Lz4", "module": "Compression", "path": "Src/Compression/KyrolusSous.Compression.Lz4/KyrolusSous.Compression.Lz4.csproj", "dir": "Src/Compression/KyrolusSous.Compression.Lz4", "refs": ["KyrolusSous.Compression.Abstractions", "KyrolusSous.Compression.Core"], "usedBy": [], "moduleLayer": 0}, {"name": "KyrolusSous.Compression.Snappy", "module": "Compression", "path": "Src/Compression/KyrolusSous.Compression.Snappy/KyrolusSous.Compression.Snappy.csproj", "dir": "Src/Compression/KyrolusSous.Compression.Snappy", "refs": ["KyrolusSous.Compression.Abstractions", "KyrolusSous.Compression.Core"], "usedBy": [], "moduleLayer": 0}, {"name": "KyrolusSous.Compression.Zstd", "module": "Compression", "path": "Src/Compression/KyrolusSous.Compression.Zstd/KyrolusSous.Compression.Zstd.csproj", "dir": "Src/Compression/KyrolusSous.Compression.Zstd", "refs": ["KyrolusSous.Compression.Abstractions", "KyrolusSous.Compression.Core"], "usedBy": [], "moduleLayer": 0}, {"name": "KyrolusSous.DataProtection.Abstractions", "module": "DataProtection", "path": "Src/DataProtection/KyrolusSous.DataProtection.Abstractions/KyrolusSous.DataProtection.Abstractions.csproj", "dir": "Src/DataProtection/KyrolusSous.DataProtection.Abstractions", "refs": [], "usedBy": ["KyrolusSous.DataProtection.AwsKms", "KyrolusSous.DataProtection.AzureKeyVault", "KyrolusSous.DataProtection.AzureStorage", "KyrolusSous.DataProtection.CustomXml", "KyrolusSous.DataProtection.EntityFramework", "KyrolusSous.DataProtection.Ephemeral", "KyrolusSous.DataProtection.FileSystem", "KyrolusSous.DataProtection.GoogleKms", "KyrolusSous.DataProtection.Marten", "KyrolusSous.DataProtection.Redis", "KyrolusSous.DataProtection.Runtime", "KyrolusSous.DataProtection.Vault"], "moduleLayer": 0}, {"name": "KyrolusSous.DataProtection.AwsKms", "module": "DataProtection", "path": "Src/DataProtection/KyrolusSous.DataProtection.AwsKms/KyrolusSous.DataProtection.AwsKms.csproj", "dir": "Src/DataProtection/KyrolusSous.DataProtection.AwsKms", "refs": ["KyrolusSous.DataProtection.Abstractions"], "usedBy": ["KyrolusSous.DataProtection.Cli"], "moduleLayer": 0}, {"name": "KyrolusSous.DataProtection.AzureKeyVault", "module": "DataProtection", "path": "Src/DataProtection/KyrolusSous.DataProtection.AzureKeyVault/KyrolusSous.DataProtection.AzureKeyVault.csproj", "dir": "Src/DataProtection/KyrolusSous.DataProtection.AzureKeyVault", "refs": ["KyrolusSous.DataProtection.Abstractions"], "usedBy": ["KyrolusSous.DataProtection.Cli"], "moduleLayer": 0}, {"name": "KyrolusSous.DataProtection.AzureStorage", "module": "DataProtection", "path": "Src/DataProtection/KyrolusSous.DataProtection.AzureStorage/KyrolusSous.DataProtection.AzureStorage.csproj", "dir": "Src/DataProtection/KyrolusSous.DataProtection.AzureStorage", "refs": ["KyrolusSous.DataProtection.Abstractions"], "usedBy": ["KyrolusSous.DataProtection.Cli"], "moduleLayer": 0}, {"name": "KyrolusSous.DataProtection.Cli", "module": "DataProtection", "path": "Src/DataProtection/KyrolusSous.DataProtection.Cli/KyrolusSous.DataProtection.Cli.csproj", "dir": "Src/DataProtection/KyrolusSous.DataProtection.Cli", "refs": ["KyrolusSous.DataProtection.AwsKms", "KyrolusSous.DataProtection.AzureKeyVault", "KyrolusSous.DataProtection.AzureStorage", "KyrolusSous.DataProtection.CustomXml", "KyrolusSous.DataProtection.EntityFramework", "KyrolusSous.DataProtection.Ephemeral", "KyrolusSous.DataProtection.FileSystem", "KyrolusSous.DataProtection.GoogleKms", "KyrolusSous.DataProtection.Marten", "KyrolusSous.DataProtection.Redis", "KyrolusSous.DataProtection.Runtime", "KyrolusSous.DataProtection.Vault"], "usedBy": [], "moduleLayer": 0}, {"name": "KyrolusSous.DataProtection.CustomXml", "module": "DataProtection", "path": "Src/DataProtection/KyrolusSous.DataProtection.CustomXml/KyrolusSous.DataProtection.CustomXml.csproj", "dir": "Src/DataProtection/KyrolusSous.DataProtection.CustomXml", "refs": ["KyrolusSous.DataProtection.Abstractions"], "usedBy": ["KyrolusSous.DataProtection.Cli"], "moduleLayer": 0}, {"name": "KyrolusSous.DataProtection.EntityFramework", "module": "DataProtection", "path": "Src/DataProtection/KyrolusSous.DataProtection.EntityFramework/KyrolusSous.DataProtection.EntityFramework.csproj", "dir": "Src/DataProtection/KyrolusSous.DataProtection.EntityFramework", "refs": ["KyrolusSous.DataProtection.Abstractions"], "usedBy": ["KyrolusSous.DataProtection.Cli"], "moduleLayer": 0}, {"name": "KyrolusSous.DataProtection.Ephemeral", "module": "DataProtection", "path": "Src/DataProtection/KyrolusSous.DataProtection.Ephemeral/KyrolusSous.DataProtection.Ephemeral.csproj", "dir": "Src/DataProtection/KyrolusSous.DataProtection.Ephemeral", "refs": ["KyrolusSous.DataProtection.Abstractions"], "usedBy": ["KyrolusSous.DataProtection.Cli"], "moduleLayer": 0}, {"name": "KyrolusSous.DataProtection.FileSystem", "module": "DataProtection", "path": "Src/DataProtection/KyrolusSous.DataProtection.FileSystem/KyrolusSous.DataProtection.FileSystem.csproj", "dir": "Src/DataProtection/KyrolusSous.DataProtection.FileSystem", "refs": ["KyrolusSous.DataProtection.Abstractions"], "usedBy": ["KyrolusSous.DataProtection.Cli"], "moduleLayer": 0}, {"name": "KyrolusSous.DataProtection.GoogleKms", "module": "DataProtection", "path": "Src/DataProtection/KyrolusSous.DataProtection.GoogleKms/KyrolusSous.DataProtection.GoogleKms.csproj", "dir": "Src/DataProtection/KyrolusSous.DataProtection.GoogleKms", "refs": ["KyrolusSous.DataProtection.Abstractions"], "usedBy": ["KyrolusSous.DataProtection.Cli"], "moduleLayer": 0}, {"name": "KyrolusSous.DataProtection.Marten", "module": "DataProtection", "path": "Src/DataProtection/KyrolusSous.DataProtection.Marten/KyrolusSous.DataProtection.Marten.csproj", "dir": "Src/DataProtection/KyrolusSous.DataProtection.Marten", "refs": ["KyrolusSous.DataProtection.Abstractions"], "usedBy": ["KyrolusSous.DataProtection.Cli"], "moduleLayer": 0}, {"name": "KyrolusSous.DataProtection.Redis", "module": "DataProtection", "path": "Src/DataProtection/KyrolusSous.DataProtection.Redis/KyrolusSous.DataProtection.Redis.csproj", "dir": "Src/DataProtection/KyrolusSous.DataProtection.Redis", "refs": ["KyrolusSous.DataProtection.Abstractions"], "usedBy": ["KyrolusSous.DataProtection.Cli"], "moduleLayer": 0}, {"name": "KyrolusSous.DataProtection.Runtime", "module": "DataProtection", "path": "Src/DataProtection/KyrolusSous.DataProtection.Runtime/KyrolusSous.DataProtection.Runtime.csproj", "dir": "Src/DataProtection/KyrolusSous.DataProtection.Runtime", "refs": ["KyrolusSous.DataProtection.Abstractions"], "usedBy": ["KyrolusSous.DataProtection.Cli"], "moduleLayer": 0}, {"name": "KyrolusSous.DataProtection.Vault", "module": "DataProtection", "path": "Src/DataProtection/KyrolusSous.DataProtection.Vault/KyrolusSous.DataProtection.Vault.csproj", "dir": "Src/DataProtection/KyrolusSous.DataProtection.Vault", "refs": ["KyrolusSous.DataProtection.Abstractions"], "usedBy": ["KyrolusSous.DataProtection.Cli"], "moduleLayer": 0}, {"name": "KyrolusSous.Elasticsearch", "module": "Elasticsearch", "path": "Src/Elasticsearch/KyrolusSous.Elasticsearch/KyrolusSous.Elasticsearch.csproj", "dir": "Src/Elasticsearch/KyrolusSous.Elasticsearch", "refs": ["KyrolusSous.Caching.Abstractions", "KyrolusSous.Compression.Abstractions", "KyrolusSous.Elasticsearch.Abstractions", "KyrolusSous.Resilience.Abstractions"], "usedBy": ["KyrolusSous.CQRS.Elasticsearch"], "moduleLayer": 3}, {"name": "KyrolusSous.Elasticsearch.Abstractions", "module": "Elasticsearch", "path": "Src/Elasticsearch/KyrolusSous.Elasticsearch.Abstractions/KyrolusSous.Elasticsearch.Abstractions.csproj", "dir": "Src/Elasticsearch/KyrolusSous.Elasticsearch.Abstractions", "refs": [], "usedBy": ["KyrolusSous.CQRS.Elasticsearch", "KyrolusSous.Elasticsearch"], "moduleLayer": 3}, {"name": "KyrolusSous.EndpointKit.Core", "module": "EndpointKit", "path": "Src/EndpointKit/KyrolusSous.EndpointKit.Core/KyrolusSous.EndpointKit.Core.csproj", "dir": "Src/EndpointKit/KyrolusSous.EndpointKit.Core", "refs": ["KyrolusSous.CQRS.Abstractions", "KyrolusSous.Caching.Abstractions", "KyrolusSous.Mediator.Abstractions", "KyrolusSous.Validation.Abstractions"], "usedBy": ["KyrolusSous.EndpointKit.EF", "KyrolusSous.EndpointKit.Marten"], "moduleLayer": 5}, {"name": "KyrolusSous.EndpointKit.EF", "module": "EndpointKit", "path": "Src/EndpointKit/KyrolusSous.EndpointKit.EF/KyrolusSous.EndpointKit.EF.csproj", "dir": "Src/EndpointKit/KyrolusSous.EndpointKit.EF", "refs": ["KyrolusSous.CQRS.EF", "KyrolusSous.Caching.Abstractions", "KyrolusSous.EndpointKit.Core", "KyrolusSous.ExceptionHandling.ProblemDetails", "KyrolusSous.ExceptionHandling.Runtime", "KyrolusSous.Validation.Abstractions"], "usedBy": [], "moduleLayer": 5}, {"name": "KyrolusSous.EndpointKit.Generator", "module": "EndpointKit", "path": "Src/EndpointKit/KyrolusSous.EndpointKit.Generator/KyrolusSous.EndpointKit.Generator.csproj", "dir": "Src/EndpointKit/KyrolusSous.EndpointKit.Generator", "refs": [], "usedBy": [], "moduleLayer": 5}, {"name": "KyrolusSous.EndpointKit.Marten", "module": "EndpointKit", "path": "Src/EndpointKit/KyrolusSous.EndpointKit.Marten/KyrolusSous.EndpointKit.Marten.csproj", "dir": "Src/EndpointKit/KyrolusSous.EndpointKit.Marten", "refs": ["KyrolusSous.CQRS.Marten", "KyrolusSous.Caching.Abstractions", "KyrolusSous.EndpointKit.Core", "KyrolusSous.ExceptionHandling.ProblemDetails", "KyrolusSous.ExceptionHandling.Runtime", "KyrolusSous.Repositories.Marten.Abstractions", "KyrolusSous.Validation.Abstractions"], "usedBy": [], "moduleLayer": 5}, {"name": "KyrolusSous.ExceptionHandling.Abstractions", "module": "ExceptionHandling", "path": "Src/ExceptionHandling/KyrolusSous.ExceptionHandling.Abstractions/KyrolusSous.ExceptionHandling.Abstractions.csproj", "dir": "Src/ExceptionHandling/KyrolusSous.ExceptionHandling.Abstractions", "refs": ["KyrolusSous.Localization.Abstractions"], "usedBy": ["KyrolusSous.Auth.OpenIddict", "KyrolusSous.ExceptionHandling.EntityFramework", "KyrolusSous.ExceptionHandling.FluentValidation", "KyrolusSous.ExceptionHandling.Marten", "KyrolusSous.ExceptionHandling.Redis", "KyrolusSous.ExceptionHandling.Runtime", "KyrolusSous.Payments.Abstractions", "KyrolusSous.Resilience"], "moduleLayer": 1}, {"name": "KyrolusSous.ExceptionHandling.EntityFramework", "module": "ExceptionHandling", "path": "Src/ExceptionHandling/KyrolusSous.ExceptionHandling.EntityFramework/KyrolusSous.ExceptionHandling.EntityFramework.csproj", "dir": "Src/ExceptionHandling/KyrolusSous.ExceptionHandling.EntityFramework", "refs": ["KyrolusSous.ExceptionHandling.Abstractions"], "usedBy": [], "moduleLayer": 1}, {"name": "KyrolusSous.ExceptionHandling.FluentValidation", "module": "ExceptionHandling", "path": "Src/ExceptionHandling/KyrolusSous.ExceptionHandling.FluentValidation/KyrolusSous.ExceptionHandling.FluentValidation.csproj", "dir": "Src/ExceptionHandling/KyrolusSous.ExceptionHandling.FluentValidation", "refs": ["KyrolusSous.ExceptionHandling.Abstractions"], "usedBy": [], "moduleLayer": 1}, {"name": "KyrolusSous.ExceptionHandling.Marten", "module": "ExceptionHandling", "path": "Src/ExceptionHandling/KyrolusSous.ExceptionHandling.Marten/KyrolusSous.ExceptionHandling.Marten.csproj", "dir": "Src/ExceptionHandling/KyrolusSous.ExceptionHandling.Marten", "refs": ["KyrolusSous.ExceptionHandling.Abstractions"], "usedBy": [], "moduleLayer": 1}, {"name": "KyrolusSous.ExceptionHandling.ProblemDetails", "module": "ExceptionHandling", "path": "Src/ExceptionHandling/KyrolusSous.ExceptionHandling.ProblemDetails/KyrolusSous.ExceptionHandling.ProblemDetails.csproj", "dir": "Src/ExceptionHandling/KyrolusSous.ExceptionHandling.ProblemDetails", "refs": ["KyrolusSous.ExceptionHandling.Runtime"], "usedBy": ["KyrolusSous.EndpointKit.EF", "KyrolusSous.EndpointKit.Marten"], "moduleLayer": 1}, {"name": "KyrolusSous.ExceptionHandling.Redis", "module": "ExceptionHandling", "path": "Src/ExceptionHandling/KyrolusSous.ExceptionHandling.Redis/KyrolusSous.ExceptionHandling.Redis.csproj", "dir": "Src/ExceptionHandling/KyrolusSous.ExceptionHandling.Redis", "refs": ["KyrolusSous.ExceptionHandling.Abstractions"], "usedBy": [], "moduleLayer": 1}, {"name": "KyrolusSous.ExceptionHandling.Runtime", "module": "ExceptionHandling", "path": "Src/ExceptionHandling/KyrolusSous.ExceptionHandling.Runtime/KyrolusSous.ExceptionHandling.Runtime.csproj", "dir": "Src/ExceptionHandling/KyrolusSous.ExceptionHandling.Runtime", "refs": ["KyrolusSous.ExceptionHandling.Abstractions", "KyrolusSous.Localization.Abstractions"], "usedBy": ["KyrolusSous.EndpointKit.EF", "KyrolusSous.EndpointKit.Marten", "KyrolusSous.ExceptionHandling.ProblemDetails", "KyrolusSous.Repositories.Marten.Runtime"], "moduleLayer": 1}, {"name": "KyrolusSous.FeatureManagement.Abstractions", "module": "FeatureManagement", "path": "Src/FeatureManagement/KyrolusSous.FeatureManagement.Abstractions/KyrolusSous.FeatureManagement.Abstractions.csproj", "dir": "Src/FeatureManagement/KyrolusSous.FeatureManagement.Abstractions", "refs": [], "usedBy": ["KyrolusSous.FeatureManagement.Core", "KyrolusSous.FeatureManagement.Redis"], "moduleLayer": 0}, {"name": "KyrolusSous.FeatureManagement.Core", "module": "FeatureManagement", "path": "Src/FeatureManagement/KyrolusSous.FeatureManagement.Core/KyrolusSous.FeatureManagement.Core.csproj", "dir": "Src/FeatureManagement/KyrolusSous.FeatureManagement.Core", "refs": ["KyrolusSous.FeatureManagement.Abstractions"], "usedBy": [], "moduleLayer": 0}, {"name": "KyrolusSous.FeatureManagement.Redis", "module": "FeatureManagement", "path": "Src/FeatureManagement/KyrolusSous.FeatureManagement.Redis/KyrolusSous.FeatureManagement.Redis.csproj", "dir": "Src/FeatureManagement/KyrolusSous.FeatureManagement.Redis", "refs": ["KyrolusSous.FeatureManagement.Abstractions"], "usedBy": [], "moduleLayer": 0}, {"name": "KyrolusSous.Gateway.Abstractions", "module": "Gateway", "path": "Src/Gateway/KyrolusSous.Gateway.Abstractions/KyrolusSous.Gateway.Abstractions.csproj", "dir": "Src/Gateway/KyrolusSous.Gateway.Abstractions", "refs": ["KyrolusSous.RateLimiting.Abstractions"], "usedBy": ["KyrolusSous.Gateway.Yarp"], "moduleLayer": 3}, {"name": "KyrolusSous.Gateway.Yarp", "module": "Gateway", "path": "Src/Gateway/KyrolusSous.Gateway.Yarp/KyrolusSous.Gateway.Yarp.csproj", "dir": "Src/Gateway/KyrolusSous.Gateway.Yarp", "refs": ["KyrolusSous.Auth.MultiTenancy", "KyrolusSous.Auth.TokenRevocation", "KyrolusSous.Gateway.Abstractions"], "usedBy": [], "moduleLayer": 3}, {"name": "KyrolusSous.Http.Abstractions", "module": "Http", "path": "Src/Http/KyrolusSous.Http.Abstractions/KyrolusSous.Http.Abstractions.csproj", "dir": "Src/Http/KyrolusSous.Http.Abstractions", "refs": [], "usedBy": ["KyrolusSous.Http.Core"], "moduleLayer": 3}, {"name": "KyrolusSous.Http.Core", "module": "Http", "path": "Src/Http/KyrolusSous.Http.Core/KyrolusSous.Http.Core.csproj", "dir": "Src/Http/KyrolusSous.Http.Core", "refs": ["KyrolusSous.Http.Abstractions", "KyrolusSous.Resilience.Abstractions"], "usedBy": [], "moduleLayer": 3}, {"name": "KyrolusSous.Localization.Abstractions", "module": "Localization", "path": "Src/Localization/KyrolusSous.Localization.Abstractions/KyrolusSous.Localization.Abstractions.csproj", "dir": "Src/Localization/KyrolusSous.Localization.Abstractions", "refs": [], "usedBy": ["KyrolusSous.CQRS.Abstractions", "KyrolusSous.ExceptionHandling.Abstractions", "KyrolusSous.ExceptionHandling.Runtime", "KyrolusSous.Localization.Json", "KyrolusSous.Localization.StringLocalizer", "KyrolusSous.Validation.Abstractions", "KyrolusSous.Validation.Runtime"], "moduleLayer": 0}, {"name": "KyrolusSous.Localization.Json", "module": "Localization", "path": "Src/Localization/KyrolusSous.Localization.Json/KyrolusSous.Localization.Json.csproj", "dir": "Src/Localization/KyrolusSous.Localization.Json", "refs": ["KyrolusSous.Localization.Abstractions"], "usedBy": [], "moduleLayer": 0}, {"name": "KyrolusSous.Localization.StringLocalizer", "module": "Localization", "path": "Src/Localization/KyrolusSous.Localization.StringLocalizer/KyrolusSous.Localization.StringLocalizer.csproj", "dir": "Src/Localization/KyrolusSous.Localization.StringLocalizer", "refs": ["KyrolusSous.Localization.Abstractions"], "usedBy": [], "moduleLayer": 0}, {"name": "KyrolusSous.Logging.Abstractions", "module": "Logging", "path": "Src/Logging/KyrolusSous.Logging.Abstractions/KyrolusSous.Logging.Abstractions.csproj", "dir": "Src/Logging/KyrolusSous.Logging.Abstractions", "refs": [], "usedBy": ["KyrolusSous.Logging.Core", "KyrolusSous.Logging.Serilog"], "moduleLayer": 0}, {"name": "KyrolusSous.Logging.Core", "module": "Logging", "path": "Src/Logging/KyrolusSous.Logging.Core/KyrolusSous.Logging.Core.csproj", "dir": "Src/Logging/KyrolusSous.Logging.Core", "refs": ["KyrolusSous.Logging.Abstractions"], "usedBy": ["KyrolusSous.Logging.Serilog"], "moduleLayer": 0}, {"name": "KyrolusSous.Logging.Serilog", "module": "Logging", "path": "Src/Logging/KyrolusSous.Logging.Serilog/KyrolusSous.Logging.Serilog.csproj", "dir": "Src/Logging/KyrolusSous.Logging.Serilog", "refs": ["KyrolusSous.Logging.Abstractions", "KyrolusSous.Logging.Core"], "usedBy": [], "moduleLayer": 0}, {"name": "KyrolusSous.Mapping.Abstractions", "module": "Mapping", "path": "Src/Mapping/KyrolusSous.Mapping.Abstractions/KyrolusSous.Mapping.Abstractions.csproj", "dir": "Src/Mapping/KyrolusSous.Mapping.Abstractions", "refs": [], "usedBy": ["KyrolusSous.CQRS.Mapping", "KyrolusSous.Mapping.Runtime"], "moduleLayer": 0}, {"name": "KyrolusSous.Mapping.Generator", "module": "Mapping", "path": "Src/Mapping/KyrolusSous.Mapping.Generator/KyrolusSous.Mapping.Generator.csproj", "dir": "Src/Mapping/KyrolusSous.Mapping.Generator", "refs": [], "usedBy": [], "moduleLayer": 0}, {"name": "KyrolusSous.Mapping.Runtime", "module": "Mapping", "path": "Src/Mapping/KyrolusSous.Mapping.Runtime/KyrolusSous.Mapping.Runtime.csproj", "dir": "Src/Mapping/KyrolusSous.Mapping.Runtime", "refs": ["KyrolusSous.Mapping.Abstractions"], "usedBy": [], "moduleLayer": 0}, {"name": "KyrolusSous.Mediator.Abstractions", "module": "Mediator", "path": "Src/Mediator/KyrolusSous.Mediator.Abstractions/KyrolusSous.Mediator.Abstractions.csproj", "dir": "Src/Mediator/KyrolusSous.Mediator.Abstractions", "refs": [], "usedBy": ["KyrolusSous.CQRS.Abstractions", "KyrolusSous.CQRS.Caching", "KyrolusSous.CQRS.EF", "KyrolusSous.CQRS.Elasticsearch", "KyrolusSous.CQRS.ExceptionHandling", "KyrolusSous.CQRS.Marten", "KyrolusSous.CQRS.Saga", "KyrolusSous.CQRS.Validation", "KyrolusSous.EndpointKit.Core", "KyrolusSous.Mediator.Reflection", "KyrolusSous.Mediator.Runtime", "KyrolusSous.Payments.Abstractions", "KyrolusSous.Payments.Core", "KyrolusSous.Resilience"], "moduleLayer": 0}, {"name": "KyrolusSous.Mediator.Generator", "module": "Mediator", "path": "Src/Mediator/KyrolusSous.Mediator.Generator/KyrolusSous.Mediator.Generator.csproj", "dir": "Src/Mediator/KyrolusSous.Mediator.Generator", "refs": [], "usedBy": [], "moduleLayer": 0}, {"name": "KyrolusSous.Mediator.Reflection", "module": "Mediator", "path": "Src/Mediator/KyrolusSous.Mediator.Reflection/KyrolusSous.Mediator.Reflection.csproj", "dir": "Src/Mediator/KyrolusSous.Mediator.Reflection", "refs": ["KyrolusSous.Mediator.Abstractions", "KyrolusSous.Mediator.Runtime"], "usedBy": [], "moduleLayer": 0}, {"name": "KyrolusSous.Mediator.Runtime", "module": "Mediator", "path": "Src/Mediator/KyrolusSous.Mediator.Runtime/KyrolusSous.Mediator.Runtime.csproj", "dir": "Src/Mediator/KyrolusSous.Mediator.Runtime", "refs": ["KyrolusSous.Mediator.Abstractions"], "usedBy": ["KyrolusSous.Mediator.Reflection"], "moduleLayer": 0}, {"name": "KyrolusSous.Notifications.Abstractions", "module": "Notifications", "path": "Src/Notifications/KyrolusSous.Notifications.Abstractions/KyrolusSous.Notifications.Abstractions.csproj", "dir": "Src/Notifications/KyrolusSous.Notifications.Abstractions", "refs": [], "usedBy": ["KyrolusSous.Notifications.Core", "KyrolusSous.Notifications.Smtp"], "moduleLayer": 3}, {"name": "KyrolusSous.Notifications.Core", "module": "Notifications", "path": "Src/Notifications/KyrolusSous.Notifications.Core/KyrolusSous.Notifications.Core.csproj", "dir": "Src/Notifications/KyrolusSous.Notifications.Core", "refs": ["KyrolusSous.Notifications.Abstractions", "KyrolusSous.Resilience.Abstractions"], "usedBy": [], "moduleLayer": 3}, {"name": "KyrolusSous.Notifications.Smtp", "module": "Notifications", "path": "Src/Notifications/KyrolusSous.Notifications.Smtp/KyrolusSous.Notifications.Smtp.csproj", "dir": "Src/Notifications/KyrolusSous.Notifications.Smtp", "refs": ["KyrolusSous.Notifications.Abstractions"], "usedBy": [], "moduleLayer": 3}, {"name": "KyrolusSous.OpenApi", "module": "OpenApi", "path": "Src/OpenApi/KyrolusSous.OpenApi/KyrolusSous.OpenApi.csproj", "dir": "Src/OpenApi/KyrolusSous.OpenApi", "refs": [], "usedBy": ["KyrolusSous.OpenApi.SwaggerUI"], "moduleLayer": 0}, {"name": "KyrolusSous.OpenApi.SwaggerUI", "module": "OpenApi", "path": "Src/OpenApi/KyrolusSous.OpenApi.SwaggerUI/KyrolusSous.OpenApi.SwaggerUI.csproj", "dir": "Src/OpenApi/KyrolusSous.OpenApi.SwaggerUI", "refs": ["KyrolusSous.OpenApi"], "usedBy": [], "moduleLayer": 0}, {"name": "KyrolusSous.Payments.Abstractions", "module": "Payments", "path": "Src/Payments/KyrolusSous.Payments.Abstractions/KyrolusSous.Payments.Abstractions.csproj", "dir": "Src/Payments/KyrolusSous.Payments.Abstractions", "refs": ["KyrolusSous.Caching.Abstractions", "KyrolusSous.ExceptionHandling.Abstractions", "KyrolusSous.Mediator.Abstractions"], "usedBy": ["KyrolusSous.Payments.Adyen", "KyrolusSous.Payments.Checkout", "KyrolusSous.Payments.Core", "KyrolusSous.Payments.Fawry", "KyrolusSous.Payments.Klarna", "KyrolusSous.Payments.Mollie", "KyrolusSous.Payments.PayPal", "KyrolusSous.Payments.Paymob", "KyrolusSous.Payments.Square", "KyrolusSous.Payments.Stripe", "KyrolusSous.Payments.Tap"], "moduleLayer": 2}, {"name": "KyrolusSous.Payments.Adyen", "module": "Payments", "path": "Src/Payments/KyrolusSous.Payments.Adyen/KyrolusSous.Payments.Adyen.csproj", "dir": "Src/Payments/KyrolusSous.Payments.Adyen", "refs": ["KyrolusSous.Payments.Abstractions"], "usedBy": [], "moduleLayer": 2}, {"name": "KyrolusSous.Payments.Checkout", "module": "Payments", "path": "Src/Payments/KyrolusSous.Payments.Checkout/KyrolusSous.Payments.Checkout.csproj", "dir": "Src/Payments/KyrolusSous.Payments.Checkout", "refs": ["KyrolusSous.Payments.Abstractions"], "usedBy": [], "moduleLayer": 2}, {"name": "KyrolusSous.Payments.Core", "module": "Payments", "path": "Src/Payments/KyrolusSous.Payments.Core/KyrolusSous.Payments.Core.csproj", "dir": "Src/Payments/KyrolusSous.Payments.Core", "refs": ["KyrolusSous.Caching.Abstractions", "KyrolusSous.Mediator.Abstractions", "KyrolusSous.Payments.Abstractions"], "usedBy": [], "moduleLayer": 2}, {"name": "KyrolusSous.Payments.Fawry", "module": "Payments", "path": "Src/Payments/KyrolusSous.Payments.Fawry/KyrolusSous.Payments.Fawry.csproj", "dir": "Src/Payments/KyrolusSous.Payments.Fawry", "refs": ["KyrolusSous.Payments.Abstractions"], "usedBy": [], "moduleLayer": 2}, {"name": "KyrolusSous.Payments.Klarna", "module": "Payments", "path": "Src/Payments/KyrolusSous.Payments.Klarna/KyrolusSous.Payments.Klarna.csproj", "dir": "Src/Payments/KyrolusSous.Payments.Klarna", "refs": ["KyrolusSous.Payments.Abstractions"], "usedBy": [], "moduleLayer": 2}, {"name": "KyrolusSous.Payments.Mollie", "module": "Payments", "path": "Src/Payments/KyrolusSous.Payments.Mollie/KyrolusSous.Payments.Mollie.csproj", "dir": "Src/Payments/KyrolusSous.Payments.Mollie", "refs": ["KyrolusSous.Payments.Abstractions"], "usedBy": [], "moduleLayer": 2}, {"name": "KyrolusSous.Payments.PayPal", "module": "Payments", "path": "Src/Payments/KyrolusSous.Payments.PayPal/KyrolusSous.Payments.PayPal.csproj", "dir": "Src/Payments/KyrolusSous.Payments.PayPal", "refs": ["KyrolusSous.Payments.Abstractions"], "usedBy": [], "moduleLayer": 2}, {"name": "KyrolusSous.Payments.Paymob", "module": "Payments", "path": "Src/Payments/KyrolusSous.Payments.Paymob/KyrolusSous.Payments.Paymob.csproj", "dir": "Src/Payments/KyrolusSous.Payments.Paymob", "refs": ["KyrolusSous.Payments.Abstractions"], "usedBy": [], "moduleLayer": 2}, {"name": "KyrolusSous.Payments.Square", "module": "Payments", "path": "Src/Payments/KyrolusSous.Payments.Square/KyrolusSous.Payments.Square.csproj", "dir": "Src/Payments/KyrolusSous.Payments.Square", "refs": ["KyrolusSous.Payments.Abstractions"], "usedBy": [], "moduleLayer": 2}, {"name": "KyrolusSous.Payments.Stripe", "module": "Payments", "path": "Src/Payments/KyrolusSous.Payments.Stripe/KyrolusSous.Payments.Stripe.csproj", "dir": "Src/Payments/KyrolusSous.Payments.Stripe", "refs": ["KyrolusSous.Payments.Abstractions"], "usedBy": [], "moduleLayer": 2}, {"name": "KyrolusSous.Payments.Tap", "module": "Payments", "path": "Src/Payments/KyrolusSous.Payments.Tap/KyrolusSous.Payments.Tap.csproj", "dir": "Src/Payments/KyrolusSous.Payments.Tap", "refs": ["KyrolusSous.Payments.Abstractions"], "usedBy": [], "moduleLayer": 2}, {"name": "KyrolusSous.RabbitMQ.Abstractions", "module": "RabbitMQ", "path": "Src/RabbitMQ/KyrolusSous.RabbitMQ.Abstractions/KyrolusSous.RabbitMQ.Abstractions.csproj", "dir": "Src/RabbitMQ/KyrolusSous.RabbitMQ.Abstractions", "refs": [], "usedBy": ["KyrolusSous.RabbitMQ.Runtime"], "moduleLayer": 3}, {"name": "KyrolusSous.RabbitMQ.Runtime", "module": "RabbitMQ", "path": "Src/RabbitMQ/KyrolusSous.RabbitMQ.Runtime/KyrolusSous.RabbitMQ.Runtime.csproj", "dir": "Src/RabbitMQ/KyrolusSous.RabbitMQ.Runtime", "refs": ["KyrolusSous.Compression.Abstractions", "KyrolusSous.RabbitMQ.Abstractions", "KyrolusSous.Resilience.Abstractions"], "usedBy": [], "moduleLayer": 3}, {"name": "KyrolusSous.RateLimiting", "module": "RateLimiting", "path": "Src/RateLimiting/KyrolusSous.RateLimiting/KyrolusSous.RateLimiting.csproj", "dir": "Src/RateLimiting/KyrolusSous.RateLimiting", "refs": ["KyrolusSous.RateLimiting.Abstractions"], "usedBy": [], "moduleLayer": 0}, {"name": "KyrolusSous.RateLimiting.Abstractions", "module": "RateLimiting", "path": "Src/RateLimiting/KyrolusSous.RateLimiting.Abstractions/KyrolusSous.RateLimiting.Abstractions.csproj", "dir": "Src/RateLimiting/KyrolusSous.RateLimiting.Abstractions", "refs": [], "usedBy": ["KyrolusSous.Gateway.Abstractions", "KyrolusSous.RateLimiting"], "moduleLayer": 0}, {"name": "KyrolusSous.Repositories.EF.Abstractions", "module": "Repositories", "path": "Src/Repositories/KyrolusSous.Repositories.EF.Abstractions/KyrolusSous.Repositories.EF.Abstractions.csproj", "dir": "Src/Repositories/KyrolusSous.Repositories.EF.Abstractions", "refs": ["KyrolusSous.Caching.Abstractions"], "usedBy": ["KyrolusSous.CQRS.EF", "KyrolusSous.Repositories.EF.Runtime"], "moduleLayer": 2}, {"name": "KyrolusSous.Repositories.EF.Cache.Distributed", "module": "Repositories", "path": "Src/Repositories/KyrolusSous.Repositories.EF.Cache.Distributed/KyrolusSous.Repositories.EF.Cache.Distributed.csproj", "dir": "Src/Repositories/KyrolusSous.Repositories.EF.Cache.Distributed", "refs": ["KyrolusSous.Caching.Abstractions"], "usedBy": [], "moduleLayer": 2}, {"name": "KyrolusSous.Repositories.EF.Generator", "module": "Repositories", "path": "Src/Repositories/KyrolusSous.Repositories.EF.Generator/KyrolusSous.Repositories.EF.Generator.csproj", "dir": "Src/Repositories/KyrolusSous.Repositories.EF.Generator", "refs": [], "usedBy": [], "moduleLayer": 2}, {"name": "KyrolusSous.Repositories.EF.Runtime", "module": "Repositories", "path": "Src/Repositories/KyrolusSous.Repositories.EF.Runtime/KyrolusSous.Repositories.EF.Runtime.csproj", "dir": "Src/Repositories/KyrolusSous.Repositories.EF.Runtime", "refs": ["KyrolusSous.Repositories.EF.Abstractions"], "usedBy": [], "moduleLayer": 2}, {"name": "KyrolusSous.Repositories.Marten.Abstractions", "module": "Repositories", "path": "Src/Repositories/KyrolusSous.Repositories.Marten.Abstractions/KyrolusSous.Repositories.Marten.Abstractions.csproj", "dir": "Src/Repositories/KyrolusSous.Repositories.Marten.Abstractions", "refs": ["KyrolusSous.Caching.Abstractions"], "usedBy": ["KyrolusSous.CQRS.Marten", "KyrolusSous.EndpointKit.Marten", "KyrolusSous.Repositories.Marten.Runtime"], "moduleLayer": 2}, {"name": "KyrolusSous.Repositories.Marten.Generator", "module": "Repositories", "path": "Src/Repositories/KyrolusSous.Repositories.Marten.Generator/KyrolusSous.Repositories.Marten.Generator.csproj", "dir": "Src/Repositories/KyrolusSous.Repositories.Marten.Generator", "refs": [], "usedBy": [], "moduleLayer": 2}, {"name": "KyrolusSous.Repositories.Marten.Runtime", "module": "Repositories", "path": "Src/Repositories/KyrolusSous.Repositories.Marten.Runtime/KyrolusSous.Repositories.Marten.Runtime.csproj", "dir": "Src/Repositories/KyrolusSous.Repositories.Marten.Runtime", "refs": ["KyrolusSous.ExceptionHandling.Runtime", "KyrolusSous.Repositories.Marten.Abstractions"], "usedBy": [], "moduleLayer": 2}, {"name": "KyrolusSous.Resilience", "module": "Resilience", "path": "Src/Resilience/KyrolusSous.Resilience/KyrolusSous.Resilience.csproj", "dir": "Src/Resilience/KyrolusSous.Resilience", "refs": ["KyrolusSous.ExceptionHandling.Abstractions", "KyrolusSous.Mediator.Abstractions", "KyrolusSous.Resilience.Abstractions"], "usedBy": [], "moduleLayer": 2}, {"name": "KyrolusSous.Resilience.Abstractions", "module": "Resilience", "path": "Src/Resilience/KyrolusSous.Resilience.Abstractions/KyrolusSous.Resilience.Abstractions.csproj", "dir": "Src/Resilience/KyrolusSous.Resilience.Abstractions", "refs": [], "usedBy": ["KyrolusSous.Elasticsearch", "KyrolusSous.Http.Core", "KyrolusSous.Notifications.Core", "KyrolusSous.RabbitMQ.Runtime", "KyrolusSous.Resilience"], "moduleLayer": 2}, {"name": "KyrolusSous.Scheduling.Abstractions", "module": "Scheduling", "path": "Src/Scheduling/KyrolusSous.Scheduling.Abstractions/KyrolusSous.Scheduling.Abstractions.csproj", "dir": "Src/Scheduling/KyrolusSous.Scheduling.Abstractions", "refs": [], "usedBy": ["KyrolusSous.Scheduling.Core", "KyrolusSous.Scheduling.Redis"], "moduleLayer": 0}, {"name": "KyrolusSous.Scheduling.Core", "module": "Scheduling", "path": "Src/Scheduling/KyrolusSous.Scheduling.Core/KyrolusSous.Scheduling.Core.csproj", "dir": "Src/Scheduling/KyrolusSous.Scheduling.Core", "refs": ["KyrolusSous.Scheduling.Abstractions"], "usedBy": [], "moduleLayer": 0}, {"name": "KyrolusSous.Scheduling.Redis", "module": "Scheduling", "path": "Src/Scheduling/KyrolusSous.Scheduling.Redis/KyrolusSous.Scheduling.Redis.csproj", "dir": "Src/Scheduling/KyrolusSous.Scheduling.Redis", "refs": ["KyrolusSous.Scheduling.Abstractions"], "usedBy": [], "moduleLayer": 0}, {"name": "KyrolusSous.Storage.Abstractions", "module": "Storage", "path": "Src/Storage/KyrolusSous.Storage.Abstractions/KyrolusSous.Storage.Abstractions.csproj", "dir": "Src/Storage/KyrolusSous.Storage.Abstractions", "refs": ["KyrolusSous.Compression.Abstractions"], "usedBy": ["KyrolusSous.Storage.FileSystem", "KyrolusSous.Storage.S3"], "moduleLayer": 1}, {"name": "KyrolusSous.Storage.FileSystem", "module": "Storage", "path": "Src/Storage/KyrolusSous.Storage.FileSystem/KyrolusSous.Storage.FileSystem.csproj", "dir": "Src/Storage/KyrolusSous.Storage.FileSystem", "refs": ["KyrolusSous.Storage.Abstractions"], "usedBy": [], "moduleLayer": 1}, {"name": "KyrolusSous.Storage.S3", "module": "Storage", "path": "Src/Storage/KyrolusSous.Storage.S3/KyrolusSous.Storage.S3.csproj", "dir": "Src/Storage/KyrolusSous.Storage.S3", "refs": ["KyrolusSous.Storage.Abstractions"], "usedBy": [], "moduleLayer": 1}, {"name": "KyrolusSous.Validation.Abstractions", "module": "Validation", "path": "Src/Validation/KyrolusSous.Validation.Abstractions/KyrolusSous.Validation.Abstractions.csproj", "dir": "Src/Validation/KyrolusSous.Validation.Abstractions", "refs": ["KyrolusSous.Localization.Abstractions"], "usedBy": ["KyrolusSous.CQRS.ExceptionHandling", "KyrolusSous.CQRS.Validation", "KyrolusSous.EndpointKit.Core", "KyrolusSous.EndpointKit.EF", "KyrolusSous.EndpointKit.Marten", "KyrolusSous.Validation.Caching", "KyrolusSous.Validation.DataAnnotations", "KyrolusSous.Validation.Fluent", "KyrolusSous.Validation.FluentValidation", "KyrolusSous.Validation.Runtime"], "moduleLayer": 2}, {"name": "KyrolusSous.Validation.Caching", "module": "Validation", "path": "Src/Validation/KyrolusSous.Validation.Caching/KyrolusSous.Validation.Caching.csproj", "dir": "Src/Validation/KyrolusSous.Validation.Caching", "refs": ["KyrolusSous.Caching.Abstractions", "KyrolusSous.Validation.Abstractions"], "usedBy": [], "moduleLayer": 2}, {"name": "KyrolusSous.Validation.DataAnnotations", "module": "Validation", "path": "Src/Validation/KyrolusSous.Validation.DataAnnotations/KyrolusSous.Validation.DataAnnotations.csproj", "dir": "Src/Validation/KyrolusSous.Validation.DataAnnotations", "refs": ["KyrolusSous.Validation.Abstractions"], "usedBy": [], "moduleLayer": 2}, {"name": "KyrolusSous.Validation.DataAnnotations.Generator", "module": "Validation", "path": "Src/Validation/KyrolusSous.Validation.DataAnnotations.Generator/KyrolusSous.Validation.DataAnnotations.Generator.csproj", "dir": "Src/Validation/KyrolusSous.Validation.DataAnnotations.Generator", "refs": [], "usedBy": [], "moduleLayer": 2}, {"name": "KyrolusSous.Validation.Fluent", "module": "Validation", "path": "Src/Validation/KyrolusSous.Validation.Fluent/KyrolusSous.Validation.Fluent.csproj", "dir": "Src/Validation/KyrolusSous.Validation.Fluent", "refs": ["KyrolusSous.Validation.Abstractions"], "usedBy": ["KyrolusSous.Validation.FluentValidation"], "moduleLayer": 2}, {"name": "KyrolusSous.Validation.FluentValidation", "module": "Validation", "path": "Src/Validation/KyrolusSous.Validation.FluentValidation/KyrolusSous.Validation.FluentValidation.csproj", "dir": "Src/Validation/KyrolusSous.Validation.FluentValidation", "refs": ["KyrolusSous.Validation.Abstractions", "KyrolusSous.Validation.Fluent"], "usedBy": ["KyrolusSous.Validation.FluentValidation.Scanning"], "moduleLayer": 2}, {"name": "KyrolusSous.Validation.FluentValidation.Scanning", "module": "Validation", "path": "Src/Validation/KyrolusSous.Validation.FluentValidation.Scanning/KyrolusSous.Validation.FluentValidation.Scanning.csproj", "dir": "Src/Validation/KyrolusSous.Validation.FluentValidation.Scanning", "refs": ["KyrolusSous.Validation.FluentValidation"], "usedBy": [], "moduleLayer": 2}, {"name": "KyrolusSous.Validation.Generator", "module": "Validation", "path": "Src/Validation/KyrolusSous.Validation.Generator/KyrolusSous.Validation.Generator.csproj", "dir": "Src/Validation/KyrolusSous.Validation.Generator", "refs": [], "usedBy": [], "moduleLayer": 2}, {"name": "KyrolusSous.Validation.Runtime", "module": "Validation", "path": "Src/Validation/KyrolusSous.Validation.Runtime/KyrolusSous.Validation.Runtime.csproj", "dir": "Src/Validation/KyrolusSous.Validation.Runtime", "refs": ["KyrolusSous.Localization.Abstractions", "KyrolusSous.Validation.Abstractions"], "usedBy": [], "moduleLayer": 2}]};
+let mode = "modules";
+let selected = null;
+let filterModule = "";
+let searchTerm = "";
+
+const btnModules = document.getElementById("btnModules");
+const btnProjects = document.getElementById("btnProjects");
+const moduleFilter = document.getElementById("moduleFilter");
+const searchInput = document.getElementById("search");
+const btnReset = document.getElementById("btnReset");
+const svg = document.getElementById("graph");
+const edgesG = document.getElementById("edges");
+const nodesG = document.getElementById("nodes");
+const selInfo = document.getElementById("selInfo");
+const details = document.getElementById("details");
+
+DATA.modules.forEach(m => {
+  const opt = document.createElement("option");
+  opt.value = m.name;
+  opt.textContent = `${m.name} (${m.projects.length})`;
+  moduleFilter.appendChild(opt);
+});
+
+btnModules.onclick = () => { mode = "modules"; selected = null; btnModules.classList.add("active"); btnProjects.classList.remove("active"); render(); };
+btnProjects.onclick = () => { mode = "projects"; selected = null; btnProjects.classList.add("active"); btnModules.classList.remove("active"); render(); };
+moduleFilter.onchange = () => {
+  filterModule = moduleFilter.value;
+  if (filterModule && mode === "modules") {
+    mode = "projects";
+    btnProjects.classList.add("active");
+    btnModules.classList.remove("active");
+  }
+  selected = null;
+  render();
+};
+searchInput.oninput = () => { searchTerm = searchInput.value.trim().toLowerCase(); render(); };
+btnReset.onclick = () => { selected = null; filterModule = ""; searchTerm = ""; moduleFilter.value = ""; searchInput.value = ""; render(); };
+
+function buildGraphItems() {
+  if (mode === "modules") {
+    let items = DATA.modules;
+    if (searchTerm) items = items.filter(m => m.name.toLowerCase().includes(searchTerm));
+    return items.map(m => ({
+      id: m.name,
+      label: m.name,
+      sub: `${m.projects.length} proj · L${m.layer}`,
+      layer: m.layer,
+      refs: m.refs,
+      usedBy: m.usedBy,
+      raw: m,
+    }));
+  } else {
+    let items = DATA.projects;
+    if (filterModule) {
+      const inMod = new Set(items.filter(p => p.module === filterModule).map(p => p.name));
+      const neighbors = new Set();
+      items.forEach(p => {
+        if (inMod.has(p.name)) {
+          p.refs.forEach(r => neighbors.add(r));
+          p.usedBy.forEach(u => neighbors.add(u));
+        }
+      });
+      items = items.filter(p => inMod.has(p.name) || neighbors.has(p.name));
+    }
+    if (searchTerm) items = items.filter(p => p.name.toLowerCase().includes(searchTerm) || p.module.toLowerCase().includes(searchTerm));
+    return items.map(p => ({
+      id: p.name,
+      label: p.name.replace("KyrolusSous.", ""),
+      sub: p.module,
+      layer: p.moduleLayer,
+      refs: p.refs,
+      usedBy: p.usedBy,
+      raw: p,
+    }));
+  }
+}
+
+function computeLevels(items) {
+  const ids = new Set(items.map(i => i.id));
+  const rem = new Set(ids);
+  const levels = {};
+  let lvl = 0;
+  while (rem.size) {
+    const ready = items.filter(i => rem.has(i.id) && i.refs.every(r => !rem.has(r))).map(i => i.id).sort();
+    if (!ready.length) {
+      rem.forEach(id => levels[id] = lvl);
+      break;
+    }
+    ready.forEach(id => { levels[id] = lvl; rem.delete(id); });
+    lvl++;
+  }
+  return levels;
+}
+
+function render() {
+  const items = buildGraphItems();
+  const idMap = new Map(items.map(i => [i.id, i]));
+  const levels = computeLevels(items);
+  const cols = new Map();
+  items.forEach(i => {
+    const l = levels[i.id] ?? 0;
+    if (!cols.has(l)) cols.set(l, []);
+    cols.get(l).push(i);
+  });
+  const sortedCols = [...cols.keys()].sort((a,b) => a-b);
+  sortedCols.forEach(l => cols.get(l).sort((a,b) => a.label.localeCompare(b.label)));
+
+  const nodeW = mode === "modules" ? 185 : 235;
+  const nodeH = 44;
+  const colGap = 78;
+  const rowGap = 14;
+  const padX = 28, padY = 28;
+
+  const pos = new Map();
+  let maxRows = 1;
+  sortedCols.forEach((l, ci) => {
+    const list = cols.get(l);
+    maxRows = Math.max(maxRows, list.length);
+    const x = padX + ci * (nodeW + colGap);
+    list.forEach((it, ri) => {
+      const y = padY + ri * (nodeH + rowGap);
+      pos.set(it.id, {x, y});
+    });
+  });
+
+  const width = Math.max(900, padX * 2 + sortedCols.length * (nodeW + colGap) - colGap);
+  const height = Math.max(500, padY * 2 + maxRows * (nodeH + rowGap));
+  svg.setAttribute("width", width);
+  svg.setAttribute("height", height);
+  svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
+
+  edgesG.innerHTML = "";
+  nodesG.innerHTML = "";
+
+  const selItem = selected ? idMap.get(selected) : null;
+  const selDeps = new Set(selItem ? selItem.refs : []);
+  const selUsed = new Set(selItem ? selItem.usedBy : []);
+
+  // Draw edges
+  items.forEach(src => {
+    const p1 = pos.get(src.id);
+    src.refs.forEach(tid => {
+      if (!pos.has(tid)) return;
+      const p2 = pos.get(tid);
+      const x1 = p1.x, y1 = p1.y + nodeH / 2;
+      const x2 = p2.x + nodeW, y2 = p2.y + nodeH / 2;
+      const sameDir = p2.x > p1.x;
+      const sx = sameDir ? p1.x + nodeW : p1.x;
+      const ex = sameDir ? p2.x : p2.x + nodeW;
+      const dx = Math.max(36, Math.abs(ex - sx) * 0.45);
+      const c1x = sameDir ? sx + dx : sx - dx;
+      const c2x = sameDir ? ex - dx : ex + dx;
+      const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      path.setAttribute("d", `M ${sx} ${y1} C ${c1x} ${y1}, ${c2x} ${y2}, ${ex} ${y2}`);
+      let cls = "edge";
+      let marker = "url(#arrow)";
+      if (selItem) {
+        if (src.id === selItem.id) { cls += " dep-hl"; marker = "url(#arrow-dep)"; }
+        else if (tid === selItem.id) { cls += " used-hl"; marker = "url(#arrow-used)"; }
+        else { cls += " dim"; }
+      }
+      path.setAttribute("class", cls);
+      path.setAttribute("marker-end", marker);
+      edgesG.appendChild(path);
+    });
+  });
+
+  // Draw nodes
+  items.forEach(it => {
+    const p = pos.get(it.id);
+    const g = document.createElementNS("http://www.w3.org/2000/svg", "g");
+    const isSel = selItem && selItem.id === it.id;
+    const isDep = selDeps.has(it.id);
+    const isUsed = selUsed.has(it.id);
+    const isDim = selItem && !isSel && !isDep && !isUsed;
+    if (isDim) g.setAttribute("class", "dim");
+
+    const rect = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+    rect.setAttribute("x", p.x);
+    rect.setAttribute("y", p.y);
+    rect.setAttribute("width", nodeW);
+    rect.setAttribute("height", nodeH);
+    rect.setAttribute("rx", 8);
+    rect.setAttribute("class", "node-rect");
+    rect.setAttribute("fill", isSel ? "#0c4a6e" : "#1e293b");
+    rect.setAttribute("stroke", isSel ? "#38bdf8" : isDep ? "#f59e0b" : isUsed ? "#22c55e" : "#334155");
+    rect.setAttribute("stroke-width", (isSel || isDep || isUsed) ? 2.2 : 1.2);
+    rect.onclick = () => { selected = (selected === it.id) ? null : it.id; render(); };
+    g.appendChild(rect);
+
+    const t1 = document.createElementNS("http://www.w3.org/2000/svg", "text");
+    t1.setAttribute("x", p.x + 10);
+    t1.setAttribute("y", p.y + 18);
+    t1.setAttribute("class", "node-text");
+    t1.textContent = it.label.length > 29 ? it.label.slice(0, 27) + "…" : it.label;
+    g.appendChild(t1);
+
+    const t2 = document.createElementNS("http://www.w3.org/2000/svg", "text");
+    t2.setAttribute("x", p.x + 10);
+    t2.setAttribute("y", p.y + 34);
+    t2.setAttribute("class", "node-sub");
+    t2.textContent = it.sub;
+    g.appendChild(t2);
+
+    nodesG.appendChild(g);
+  });
+
+  renderSidebar(selItem);
+}
+
+function chip(label, cls, onClick) {
+  const span = document.createElement("span");
+  span.className = "chip " + cls;
+  span.textContent = label;
+  span.onclick = onClick;
+  return span;
+}
+
+function renderSidebar(selItem) {
+  details.innerHTML = "";
+  if (!selItem) {
+    selInfo.textContent = `Showing ${mode} view. Click any node to inspect upstream dependencies, downstream dependents, and Graphify commands.`;
+    return;
+  }
+  selInfo.innerHTML = `<strong>${selItem.id}</strong><br><span style="color:var(--muted)">${selItem.raw.path || ("Src/" + selItem.id)}</span>`;
+
+  const makeCard = (title, list, cls, handler) => {
+    const card = document.createElement("div");
+    card.className = "card";
+    const h = document.createElement("h3");
+    h.textContent = `${title} (${list.length})`;
+    card.appendChild(h);
+    if (!list.length) {
+      const p = document.createElement("div");
+      p.style.fontSize = "12px";
+      p.style.color = "var(--muted)";
+      p.textContent = "None";
+      card.appendChild(p);
+    } else {
+      const wrap = document.createElement("div");
+      wrap.className = "chip-list";
+      list.forEach(x => wrap.appendChild(chip(x.replace("KyrolusSous.", ""), cls, () => handler(x))));
+      card.appendChild(wrap);
+    }
+    details.appendChild(card);
+  };
+
+  const jumpTo = id => { selected = id; render(); };
+  makeCard("Depends on", selItem.refs, "dep", jumpTo);
+  makeCard("Used by", selItem.usedBy, "used", jumpTo);
+
+  if (mode === "modules") {
+    makeCard("Projects in module", selItem.raw.projects, "proj", pName => {
+      filterModule = selItem.id;
+      moduleFilter.value = selItem.id;
+      mode = "projects";
+      btnProjects.classList.add("active");
+      btnModules.classList.remove("active");
+      selected = pName;
+      render();
+    });
+  }
+
+  const cmdCard = document.createElement("div");
+  cmdCard.className = "card";
+  const targetDir = mode === "modules" ? `Src/${selItem.id}` : selItem.raw.dir;
+  const cmdText = `graphify update "${targetDir}"`;
+  cmdCard.innerHTML = `<h3>Graphify (single library)</h3><code>${cmdText}</code>`;
+  const btn = document.createElement("button");
+  btn.className = "small-btn";
+  btn.textContent = "Copy command";
+  btn.onclick = () => { navigator.clipboard.writeText(cmdText); btn.textContent = "Copied!"; setTimeout(() => btn.textContent = "Copy command", 1200); };
+  cmdCard.appendChild(btn);
+  details.appendChild(cmdCard);
+}
+
+render();
+</script>
+</body>
+</html>

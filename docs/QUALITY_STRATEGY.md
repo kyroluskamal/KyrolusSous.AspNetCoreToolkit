@@ -107,7 +107,9 @@ what the CI workflow builds its job matrix from - so a suite cannot silently dro
 | DataProtection - Unit | unit | 33 | none | yes |
 | Payments - Unit | unit | 57 | none | yes |
 | Localization - Unit | unit | 56 | none | yes |
-| **Total** | | **2837** | | |
+| Audit - Unit | unit | 21 | none | yes |
+| FeatureManagement - Unit | unit | 17 | none | yes |
+| **Total** | | **2875** | | |
 
 <!-- END:GENERATED:test-suites -->
 

@@ -373,6 +373,20 @@
       "kind": "unit",
       "services": [],
       "ci": true
+    },
+    {
+      "name": "Audit - Unit",
+      "project": "Tests/UnitTests/Audit/KyrolusSous.Audit.UnitTests/KyrolusSous.Audit.UnitTests.csproj",
+      "kind": "unit",
+      "services": [],
+      "ci": true
+    },
+    {
+      "name": "FeatureManagement - Unit",
+      "project": "Tests/UnitTests/FeatureManagement/KyrolusSous.FeatureManagement.UnitTests/KyrolusSous.FeatureManagement.UnitTests.csproj",
+      "kind": "unit",
+      "services": [],
+      "ci": true
     }
   ],
 
@@ -396,7 +410,9 @@
       { "prefix": "Elasticsearch", "title": "Search & Elasticsearch" },
       { "prefix": "Resilience", "title": "Resilience & Fault Tolerance" },
       { "prefix": "RabbitMQ", "title": "RabbitMQ Messaging" },
-      { "prefix": "Payments", "title": "Payments & Gateways" }
+      { "prefix": "Payments", "title": "Payments & Gateways" },
+      { "prefix": "Audit", "title": "Audit" },
+      { "prefix": "FeatureManagement", "title": "Feature Management" }
     ]
   }
 }

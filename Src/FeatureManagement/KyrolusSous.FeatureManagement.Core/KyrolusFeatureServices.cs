@@ -11,11 +11,25 @@ using Microsoft.Extensions.Options;
 
 namespace KyrolusSous.FeatureManagement.Core;
 
+public enum KyrolusFeatureRequirementType
+{
+    All = 0,
+    Any = 1
+}
+
+public sealed class KyrolusFeatureFilterConfiguration
+{
+    public string Name { get; set; } = string.Empty;
+    public Dictionary<string, string> Parameters { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+}
+
 public sealed class KyrolusFeatureDefinition
 {
     public bool Enabled { get; set; } = true;
     public string? FilterName { get; set; }
     public Dictionary<string, string> Parameters { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public List<KyrolusFeatureFilterConfiguration> Filters { get; set; } = [];
+    public KyrolusFeatureRequirementType RequirementType { get; set; } = KyrolusFeatureRequirementType.All;
 }
 
 public sealed class KyrolusFeatureOptions
@@ -196,6 +210,12 @@ public sealed class KyrolusInMemoryFeatureStore : IKyrolusFeatureStore
         return Task.CompletedTask;
     }
 
+    public Task RemoveFeatureStateAsync(string featureName, CancellationToken cancellationToken = default)
+    {
+        _states.TryRemove(featureName, out _);
+        return Task.CompletedTask;
+    }
+
     public Task<IReadOnlyDictionary<string, bool>> GetAllStatesAsync(CancellationToken cancellationToken = default)
     {
         return Task.FromResult<IReadOnlyDictionary<string, bool>>(
@@ -205,7 +225,7 @@ public sealed class KyrolusInMemoryFeatureStore : IKyrolusFeatureStore
 
 public sealed class KyrolusFeatureManager : IKyrolusFeatureManager
 {
-    private readonly KyrolusFeatureOptions _options;
+    private readonly Func<KyrolusFeatureOptions> _optionsAccessor;
     private readonly Dictionary<string, IKyrolusFeatureFilter> _filters;
     private readonly IKyrolusFeatureStore? _featureStore;
 
@@ -213,10 +233,40 @@ public sealed class KyrolusFeatureManager : IKyrolusFeatureManager
         IOptions<KyrolusFeatureOptions> options,
         IEnumerable<IKyrolusFeatureFilter> filters,
         IKyrolusFeatureStore? featureStore = null)
+        : this(() => options?.Value ?? new KyrolusFeatureOptions(), filters, featureStore)
     {
-        _options = options?.Value ?? new KyrolusFeatureOptions();
-        _filters = filters.ToDictionary(f => f.Name, f => f, StringComparer.OrdinalIgnoreCase);
+    }
+
+    [ActivatorUtilitiesConstructor]
+    public KyrolusFeatureManager(
+        IOptionsMonitor<KyrolusFeatureOptions> optionsMonitor,
+        IEnumerable<IKyrolusFeatureFilter> filters,
+        IKyrolusFeatureStore? featureStore = null)
+        : this(() => optionsMonitor?.CurrentValue ?? new KyrolusFeatureOptions(), filters, featureStore)
+    {
+    }
+
+    private KyrolusFeatureManager(
+        Func<KyrolusFeatureOptions> optionsAccessor,
+        IEnumerable<IKyrolusFeatureFilter> filters,
+        IKyrolusFeatureStore? featureStore)
+    {
+        _optionsAccessor = optionsAccessor;
+        _filters = BuildFilterMap(filters);
         _featureStore = featureStore;
+    }
+
+    private static Dictionary<string, IKyrolusFeatureFilter> BuildFilterMap(IEnumerable<IKyrolusFeatureFilter> filters)
+    {
+        var map = new Dictionary<string, IKyrolusFeatureFilter>(StringComparer.OrdinalIgnoreCase);
+        foreach (var filter in filters)
+        {
+            if (filter is not null && !string.IsNullOrWhiteSpace(filter.Name))
+            {
+                map[filter.Name] = filter;
+            }
+        }
+        return map;
     }
 
     public ValueTask<bool> IsEnabledAsync(string featureName, CancellationToken cancellationToken = default)
@@ -235,36 +285,88 @@ public sealed class KyrolusFeatureManager : IKyrolusFeatureManager
             }
         }
 
-        if (!_options.Features.TryGetValue(featureName, out var definition) || !definition.Enabled)
+        var options = _optionsAccessor();
+        if (!options.Features.TryGetValue(featureName, out var definition) || !definition.Enabled)
         {
             return false;
         }
 
-        if (string.IsNullOrEmpty(definition.FilterName))
+        var configuredFilters = new List<(string Name, IDictionary<string, string> Parameters)>();
+        if (!string.IsNullOrWhiteSpace(definition.FilterName))
+        {
+            configuredFilters.Add((definition.FilterName, definition.Parameters));
+        }
+
+        if (definition.Filters is { Count: > 0 })
+        {
+            foreach (var filterConfig in definition.Filters)
+            {
+                if (!string.IsNullOrWhiteSpace(filterConfig.Name))
+                {
+                    configuredFilters.Add((filterConfig.Name, filterConfig.Parameters));
+                }
+            }
+        }
+
+        if (configuredFilters.Count == 0)
         {
             return true;
         }
 
-        if (_filters.TryGetValue(definition.FilterName, out var filter))
+        var requireAll = definition.RequirementType == KyrolusFeatureRequirementType.All;
+        foreach (var (name, parameters) in configuredFilters)
         {
-            return await filter.EvaluateAsync(featureName, context, definition.Parameters, cancellationToken).ConfigureAwait(false);
+            var matched = false;
+            if (_filters.TryGetValue(name, out var filter))
+            {
+                matched = await filter.EvaluateAsync(featureName, context, parameters, cancellationToken).ConfigureAwait(false);
+            }
+
+            if (requireAll && !matched)
+            {
+                return false;
+            }
+
+            if (!requireAll && matched)
+            {
+                return true;
+            }
         }
 
-        return false;
+        return requireAll;
     }
 
     public async IAsyncEnumerable<string> GetFeatureNamesAsync([System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
-        foreach (var key in _options.Features.Keys)
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var options = _optionsAccessor();
+
+        foreach (var key in options.Features.Keys)
         {
-            yield return key;
+            if (seen.Add(key))
+            {
+                yield return key;
+            }
         }
-        await Task.CompletedTask;
+
+        if (_featureStore is not null)
+        {
+            var dynamicStates = await _featureStore.GetAllStatesAsync(cancellationToken).ConfigureAwait(false);
+            foreach (var key in dynamicStates.Keys)
+            {
+                if (seen.Add(key))
+                {
+                    yield return key;
+                }
+            }
+        }
     }
 }
 
 internal static class KyrolusHttpFeatureContextBuilder
 {
+    public const string AppVersionHeaderName = "X-App-Version";
+
     public static KyrolusFeatureContext FromHttpContext(HttpContext httpContext)
     {
         ArgumentNullException.ThrowIfNull(httpContext);
@@ -281,12 +383,23 @@ internal static class KyrolusHttpFeatureContextBuilder
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToArray();
 
+        var properties = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+        if (httpContext.Request.Headers.TryGetValue(AppVersionHeaderName, out var appVersionValues))
+        {
+            var appVersion = appVersionValues.ToString();
+            if (!string.IsNullOrWhiteSpace(appVersion))
+            {
+                properties["AppVersion"] = appVersion.Trim();
+            }
+        }
+
         return new KyrolusFeatureContext
         {
             UserId = string.IsNullOrWhiteSpace(userId) ? null : userId,
             TenantId = string.IsNullOrWhiteSpace(tenantId) ? null : tenantId,
             IpAddress = httpContext.Connection.RemoteIpAddress?.ToString(),
-            Roles = roles is { Length: > 0 } ? roles : null
+            Roles = roles is { Length: > 0 } ? roles : null,
+            Properties = properties
         };
     }
 }
@@ -365,14 +478,17 @@ public static class ServiceCollectionExtensions
             services.Configure(configure);
         }
 
-        services.AddSingleton<IKyrolusFeatureFilter, KyrolusPercentageFeatureFilter>();
-        services.AddSingleton<IKyrolusFeatureFilter, KyrolusTenantFeatureFilter>();
-        services.AddSingleton<IKyrolusFeatureFilter, KyrolusTimeWindowFeatureFilter>();
-        services.AddSingleton<IKyrolusFeatureFilter, KyrolusRoleFeatureFilter>();
-        services.AddSingleton<IKyrolusFeatureFilter, KyrolusAppVersionFeatureFilter>();
-        services.AddSingleton<IKyrolusFeatureFilter, KyrolusIpAddressFeatureFilter>();
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IKyrolusFeatureFilter, KyrolusPercentageFeatureFilter>());
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IKyrolusFeatureFilter, KyrolusTenantFeatureFilter>());
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IKyrolusFeatureFilter, KyrolusTimeWindowFeatureFilter>());
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IKyrolusFeatureFilter, KyrolusRoleFeatureFilter>());
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IKyrolusFeatureFilter, KyrolusAppVersionFeatureFilter>());
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IKyrolusFeatureFilter, KyrolusIpAddressFeatureFilter>());
         services.TryAddSingleton<IKyrolusFeatureStore, KyrolusInMemoryFeatureStore>();
-        services.TryAddSingleton<IKyrolusFeatureManager, KyrolusFeatureManager>();
+        services.TryAddSingleton<IKyrolusFeatureManager>(sp => new KyrolusFeatureManager(
+            sp.GetRequiredService<IOptionsMonitor<KyrolusFeatureOptions>>(),
+            sp.GetServices<IKyrolusFeatureFilter>(),
+            sp.GetService<IKyrolusFeatureStore>()));
         return services;
     }
 }

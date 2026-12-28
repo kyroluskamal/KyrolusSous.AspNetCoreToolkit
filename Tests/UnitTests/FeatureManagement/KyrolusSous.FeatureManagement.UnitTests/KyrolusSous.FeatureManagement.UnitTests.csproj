@@ -18,6 +18,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\..\..\Src\FeatureManagement\KyrolusSous.FeatureManagement.Abstractions\KyrolusSous.FeatureManagement.Abstractions.csproj" />
     <ProjectReference Include="..\..\..\..\Src\FeatureManagement\KyrolusSous.FeatureManagement.Core\KyrolusSous.FeatureManagement.Core.csproj" />
+    <ProjectReference Include="..\..\..\..\Src\FeatureManagement\KyrolusSous.FeatureManagement.Redis\KyrolusSous.FeatureManagement.Redis.csproj" />
   </ItemGroup>
 
 </Project>

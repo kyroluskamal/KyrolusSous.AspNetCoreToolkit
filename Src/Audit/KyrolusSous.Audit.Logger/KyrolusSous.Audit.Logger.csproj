@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>13.0</LangVersion>
+    <RootNamespace>KyrolusSous.Audit.Logger</RootNamespace>
+    <Description>Structured ILogger-based audit store for KyrolusSous.Audit.</Description>
+    <PackageTags>audit;auditing;logging;ilogger;compliance</PackageTags>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\KyrolusSous.Audit.Abstractions\KyrolusSous.Audit.Abstractions.csproj" />
+  </ItemGroup>
+
+</Project>

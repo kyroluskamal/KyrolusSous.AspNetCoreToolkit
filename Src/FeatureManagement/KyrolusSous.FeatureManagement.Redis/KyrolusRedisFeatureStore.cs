@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using KyrolusSous.FeatureManagement.Abstractions;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
@@ -12,12 +13,17 @@ public sealed class KyrolusRedisFeatureStoreOptions
     public string KeyPrefix { get; set; } = DefaultKeyPrefix;
     public string? ApplicationName { get; set; }
     public string? TenantId { get; set; }
+    public TimeSpan CacheDuration { get; set; } = TimeSpan.FromSeconds(30);
 }
 
 public sealed class KyrolusRedisFeatureStore : IKyrolusFeatureStore
 {
+    private readonly record struct CacheEntry(bool? Value, DateTimeOffset ExpiresAtUtc);
+
     private readonly IDatabase _db;
     private readonly string _hashKey;
+    private readonly TimeSpan _cacheDuration;
+    private readonly ConcurrentDictionary<string, CacheEntry> _cache = new(StringComparer.OrdinalIgnoreCase);
 
     public KyrolusRedisFeatureStore(
         IConnectionMultiplexer redis,
@@ -33,35 +39,64 @@ public sealed class KyrolusRedisFeatureStore : IKyrolusFeatureStore
         _db = (redis ?? throw new ArgumentNullException(nameof(redis))).GetDatabase();
         var resolved = options ?? new KyrolusRedisFeatureStoreOptions();
         _hashKey = BuildHashKey(resolved);
+        _cacheDuration = resolved.CacheDuration > TimeSpan.Zero ? resolved.CacheDuration : TimeSpan.Zero;
     }
 
     public async Task<bool?> GetFeatureStateAsync(string featureName, CancellationToken cancellationToken = default)
     {
         var normalized = NormalizeFeatureName(featureName);
-        var val = await _db.HashGetAsync(_hashKey, normalized).ConfigureAwait(false);
-        if (val.HasValue && bool.TryParse(val, out var enabled))
+        if (_cacheDuration > TimeSpan.Zero &&
+            _cache.TryGetValue(normalized, out var entry) &&
+            entry.ExpiresAtUtc > DateTimeOffset.UtcNow)
         {
-            return enabled;
+            return entry.Value;
         }
-        return null;
+
+        var val = await _db.HashGetAsync(_hashKey, normalized).ConfigureAwait(false);
+        bool? result = val.HasValue && bool.TryParse(val, out var enabled) ? enabled : null;
+
+        if (_cacheDuration > TimeSpan.Zero)
+        {
+            _cache[normalized] = new CacheEntry(result, DateTimeOffset.UtcNow.Add(_cacheDuration));
+        }
+
+        return result;
     }
 
     public async Task SetFeatureStateAsync(string featureName, bool enabled, CancellationToken cancellationToken = default)
     {
         var normalized = NormalizeFeatureName(featureName);
         await _db.HashSetAsync(_hashKey, normalized, enabled.ToString()).ConfigureAwait(false);
+
+        if (_cacheDuration > TimeSpan.Zero)
+        {
+            _cache[normalized] = new CacheEntry(enabled, DateTimeOffset.UtcNow.Add(_cacheDuration));
+        }
+    }
+
+    public async Task RemoveFeatureStateAsync(string featureName, CancellationToken cancellationToken = default)
+    {
+        var normalized = NormalizeFeatureName(featureName);
+        await _db.HashDeleteAsync(_hashKey, normalized).ConfigureAwait(false);
+        _cache.TryRemove(normalized, out _);
     }
 
     public async Task<IReadOnlyDictionary<string, bool>> GetAllStatesAsync(CancellationToken cancellationToken = default)
     {
         var entries = await _db.HashGetAllAsync(_hashKey).ConfigureAwait(false);
         var result = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        var expiresAt = _cacheDuration > TimeSpan.Zero ? DateTimeOffset.UtcNow.Add(_cacheDuration) : DateTimeOffset.MinValue;
 
         foreach (var entry in entries)
         {
             if (entry.Name.HasValue && entry.Value.HasValue && bool.TryParse(entry.Value, out var enabled))
             {
-                result[entry.Name!.ToString().ToLowerInvariant()] = enabled;
+                var key = entry.Name!.ToString().ToLowerInvariant();
+                result[key] = enabled;
+                if (_cacheDuration > TimeSpan.Zero)
+                {
+                    _cache[key] = new CacheEntry(enabled, expiresAt);
+                }
             }
         }
 
