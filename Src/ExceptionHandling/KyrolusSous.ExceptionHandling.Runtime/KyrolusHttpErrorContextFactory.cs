@@ -31,22 +31,50 @@ public sealed class KyrolusHttpErrorContextFactory(
         var userId = ResolveClaim(context.User, options.UserIdClaimType);
         var tenantId = ResolveClaim(context.User, options.TenantIdClaimType);
 
+        var path = SanitizeContextValue(context.Request.Path.Value, MaxPathLength);
+        var method = SanitizeContextValue(context.Request.Method, MaxMethodLength);
+
         return new KyrolusErrorContext(
             traceId,
             correlationId,
             userId,
             tenantId,
-            context.Request.Path.Value,
-            context.Request.Method,
+            path,
+            method,
             culture);
     }
+
+    private const int MaxCorrelationIdLength = 128;
+    private const int MaxPathLength = 512;
+    private const int MaxMethodLength = 32;
 
     private static string? ResolveCorrelationId(HttpContext context, string headerName)
     {
         if (context.Request.Headers.TryGetValue(headerName, out var header) && !string.IsNullOrWhiteSpace(header))
-            return header.ToString();
+        {
+            var sanitized = SanitizeContextValue(header.ToString(), MaxCorrelationIdLength);
+            if (!string.IsNullOrWhiteSpace(sanitized))
+                return sanitized;
+        }
 
         return context.TraceIdentifier;
+    }
+
+    private static string? SanitizeContextValue(string? value, int maxLength)
+    {
+        if (string.IsNullOrEmpty(value))
+            return value;
+
+        var length = Math.Min(value.Length, maxLength);
+        var sb = new System.Text.StringBuilder(length);
+        for (var i = 0; i < value.Length && sb.Length < maxLength; i++)
+        {
+            var ch = value[i];
+            if (!char.IsControl(ch))
+                sb.Append(ch);
+        }
+
+        return sb.ToString();
     }
 
     private static readonly HashSet<string> PredefinedCultureNames = new(

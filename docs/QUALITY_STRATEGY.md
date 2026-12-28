@@ -73,7 +73,7 @@ what the CI workflow builds its job matrix from - so a suite cannot silently dro
 | Validation.Generator - Unit | unit | 10 | none | yes |
 | Validation.DataAnnotations - Unit | unit | 13 | none | yes |
 | Validation.DataAnnotations.Generator - Unit | unit | 8 | none | yes |
-| ExceptionHandling.Runtime - Unit | unit | 140 | none | yes |
+| ExceptionHandling.Runtime - Unit | unit | 144 | none | yes |
 | ExceptionHandling.ProblemDetails - Unit | unit | 5 | none | yes |
 | ExceptionHandling.EntityFramework - Unit | unit | 9 | none | yes |
 | ExceptionHandling.FluentValidation - Unit | unit | 6 | none | yes |
@@ -109,7 +109,7 @@ what the CI workflow builds its job matrix from - so a suite cannot silently dro
 | Localization - Unit | unit | 56 | none | yes |
 | Audit - Unit | unit | 27 | none | yes |
 | FeatureManagement - Unit | unit | 17 | none | yes |
-| **Total** | | **2886** | | |
+| **Total** | | **2890** | | |
 
 <!-- END:GENERATED:test-suites -->
 

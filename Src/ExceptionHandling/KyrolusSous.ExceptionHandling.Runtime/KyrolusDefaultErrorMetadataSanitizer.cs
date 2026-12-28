@@ -28,21 +28,58 @@ public sealed class KyrolusDefaultErrorMetadataSanitizer(IOptions<KyrolusExcepti
         return sanitized;
     }
 
+    private const int MaxSanitizeDepth = 16;
+
     /// <summary>
-    /// Recurses into nested dictionary values (e.g. a complex object stashed in <see cref="Exception.Data"/>) and
-    /// scrubs sensitive keys there too. Only dictionary-shaped values are inspected - arbitrary POCOs would need
-    /// reflection to walk, which this toolkit avoids for AOT/trimming compatibility.
+    /// Recurses into nested dictionary and collection values (e.g. a complex object stashed in <see cref="Exception.Data"/>)
+    /// and scrubs sensitive keys there too. Arbitrary POCOs are not reflected for AOT/trimming compatibility.
     /// </summary>
-    private object? SanitizeValue(object? value)
+    private object? SanitizeValue(object? value, int depth = 0)
     {
+        if (value is null || value is string || depth >= MaxSanitizeDepth)
+            return value;
+
         if (value is IEnumerable<KeyValuePair<string, object?>> nested)
         {
             var result = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
             foreach (var (key, nestedValue) in nested)
                 if (!IsSensitiveKey(key))
-                    result[key] = SanitizeValue(nestedValue);
+                    result[key] = SanitizeValue(nestedValue, depth + 1);
 
             return result;
+        }
+
+        if (value is IEnumerable<KeyValuePair<string, string>> stringNested)
+        {
+            var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var (key, nestedValue) in stringNested)
+                if (!IsSensitiveKey(key))
+                    result[key] = nestedValue;
+
+            return result;
+        }
+
+        if (value is System.Collections.IDictionary dict)
+        {
+            var result = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+            foreach (System.Collections.DictionaryEntry entry in dict)
+            {
+                var key = entry.Key?.ToString();
+                if (key is null || IsSensitiveKey(key))
+                    continue;
+                result[key] = SanitizeValue(entry.Value, depth + 1);
+            }
+
+            return result;
+        }
+
+        if (value is System.Collections.IEnumerable enumerable)
+        {
+            var list = new List<object?>();
+            foreach (var item in enumerable)
+                list.Add(SanitizeValue(item, depth + 1));
+
+            return list;
         }
 
         return value;

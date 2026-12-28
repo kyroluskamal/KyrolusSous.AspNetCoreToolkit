@@ -32,8 +32,8 @@ public static class KyrolusExceptionActivityEnricher
 
         if (includeDetails)
         {
-            activity.SetTag("exception.message", exception.Message);
-            activity.SetTag("exception.stacktrace", exception.StackTrace);
+            activity.SetTag("exception.message", KyrolusExceptionEnrichmentHelper.RedactSensitiveText(exception.Message));
+            activity.SetTag("exception.stacktrace", KyrolusExceptionEnrichmentHelper.RedactSensitiveText(exception.StackTrace));
         }
     }
 }

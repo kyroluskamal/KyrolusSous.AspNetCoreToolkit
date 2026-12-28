@@ -67,7 +67,7 @@ public class KyrolusMetadataExtractorTests
 
         result.ShouldNotBeNull();
         result["paramName"].ShouldBe("age");
-        result["actualValue"].ShouldBe(15);
+        result.ShouldNotContainKey("actualValue");
     }
 
     [Fact(DisplayName = "Extract should extract SocketException metadata")]
@@ -112,15 +112,11 @@ public class KyrolusMetadataExtractorTests
     {
         var fileEx = new FileNotFoundException("File not found", "missing_config.json");
         var fileResult = KyrolusMetadataExtractor.Extract(fileEx);
-
-        fileResult.ShouldNotBeNull();
-        fileResult["fileName"].ShouldBe("missing_config.json");
+        fileResult.ShouldBeNull();
 
         var dirEx = new DirectoryNotFoundException("Directory was not found");
         var dirResult = KyrolusMetadataExtractor.Extract(dirEx);
-
-        dirResult.ShouldNotBeNull();
-        dirResult["message"].ShouldBe("Directory was not found");
+        dirResult.ShouldBeNull();
     }
 
     private sealed class TestExceptionWithMetadata(IReadOnlyDictionary<string, object?> metadata)

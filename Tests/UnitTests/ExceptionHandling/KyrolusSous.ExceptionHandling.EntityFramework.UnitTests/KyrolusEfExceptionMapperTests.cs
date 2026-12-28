@@ -41,7 +41,7 @@ public class KyrolusEfExceptionMapperTests
         mapping.IsTransient.ShouldBeTrue();
         mapping.Error.Code.ShouldBe(KyrolusErrorCodes.ConcurrencyConflict);
         mapping.Error.Title.ShouldBe("Concurrency conflict");
-        mapping.Error.Detail.ShouldBe("Optimistic concurrency error occurred");
+        mapping.Error.Detail.ShouldBe("A concurrency conflict occurred while saving changes.");
         mapping.Error.TraceId.ShouldBe("trace-ef-123");
         mapping.Error.Metadata.ShouldNotBeNull();
         mapping.Error.Metadata["EntityName"]!.ToString().ShouldBe("Product");

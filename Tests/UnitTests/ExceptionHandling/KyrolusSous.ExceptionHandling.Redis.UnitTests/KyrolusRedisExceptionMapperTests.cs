@@ -39,7 +39,7 @@ public class KyrolusRedisExceptionMapperTests
         mapping.IsTransient.ShouldBeTrue();
         mapping.Error.Code.ShouldBe(KyrolusErrorCodes.Timeout);
         mapping.Error.Title.ShouldBe("Redis timeout");
-        mapping.Error.Detail.ShouldBe("Redis command timed out");
+        mapping.Error.Detail.ShouldBe("A Redis timeout occurred.");
         mapping.Error.TraceId.ShouldBe("trace-redis-123");
         mapping.Error.Metadata.ShouldNotBeNull();
         mapping.Error.Metadata["Key"]!.ToString().ShouldBe("session:user-1");
@@ -72,7 +72,7 @@ public class KyrolusRedisExceptionMapperTests
         mapping.IsTransient.ShouldBeTrue();
         mapping.Error.Code.ShouldBe(KyrolusErrorCodes.ExternalService);
         mapping.Error.Title.ShouldBe("Redis server error");
-        mapping.Error.Detail.ShouldBe("ERR OOM command not allowed when used memory > 'maxmemory'");
+        mapping.Error.Detail.ShouldBe("A Redis error occurred.");
     }
 
     [Fact(DisplayName = "TryMap with unrelated exception should return false and null mapping")]

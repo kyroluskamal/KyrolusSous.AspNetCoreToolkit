@@ -22,6 +22,9 @@ public sealed class KyrolusExceptionFilter(KyrolusExceptionHandlingDependencies 
         var mapping = dependencies.TranslateAndLog(context.Exception, errorContext);
 
         context.ExceptionHandled = true;
+        if (context.HttpContext.Response.HasStarted)
+            return;
+
         context.HttpContext.Response.Clear();
         await dependencies.ResponseWriter.WriteAsync(context.HttpContext, mapping, errorContext, context.HttpContext.RequestAborted).ConfigureAwait(false);
         context.Result = new EmptyResult();

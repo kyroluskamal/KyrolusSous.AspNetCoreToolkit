@@ -55,7 +55,7 @@ public sealed class KyrolusEfExceptionMapper(IOptions<KyrolusExceptionHandlingOp
                 code: KyrolusErrorCodes.ConcurrencyConflict,
                 title: "Concurrency conflict",
                 statusCode: HttpStatusCode.Conflict,
-                detail: exception.Message,
+                detail: includeRawDatabaseErrorDetails ? exception.Message : "A concurrency conflict occurred while saving changes.",
                 traceId: context?.TraceId,
                 errors: (exception as IKyrolusExceptionWithErrors)?.GetErrors(),
                 metadata: KyrolusMetadataExtractor.Extract(exception))

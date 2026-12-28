@@ -54,16 +54,18 @@ public sealed class KyrolusMartenExceptionMapper(IOptions<KyrolusExceptionHandli
     public bool TryMap(Exception exception, KyrolusErrorContext context, out KyrolusExceptionMapping mapping)
     {
         var fullName = exception.GetType().FullName ?? string.Empty;
+        var isMartenOrJasperFx = fullName.StartsWith("Marten.", StringComparison.Ordinal)
+            || fullName.StartsWith("JasperFx.", StringComparison.Ordinal);
 
         if (exception is ConcurrentUpdateException ||
-            fullName.Contains("ConcurrencyException", StringComparison.Ordinal) ||
-            fullName.Contains("ConcurrentUpdateException", StringComparison.Ordinal))
+            (isMartenOrJasperFx && (fullName.Contains("ConcurrencyException", StringComparison.Ordinal) ||
+                fullName.Contains("ConcurrentUpdateException", StringComparison.Ordinal))))
         {
             mapping = KyrolusExceptionMapping.Create(
                 code: KyrolusErrorCodes.ConcurrencyConflict,
                 title: "Concurrency conflict",
                 statusCode: HttpStatusCode.Conflict,
-                detail: exception.Message,
+                detail: includeRawDatabaseErrorDetails ? exception.Message : "A concurrency conflict occurred.",
                 traceId: context?.TraceId,
                 errors: (exception as IKyrolusExceptionWithErrors)?.GetErrors(),
                 metadata: KyrolusMetadataExtractor.Extract(exception))
@@ -73,14 +75,14 @@ public sealed class KyrolusMartenExceptionMapper(IOptions<KyrolusExceptionHandli
         }
 
         if (exception is ExistingStreamIdCollisionException ||
-            fullName.Contains("CollisionException", StringComparison.Ordinal) ||
-            fullName.Contains("DocumentAlreadyExists", StringComparison.Ordinal))
+            (isMartenOrJasperFx && (fullName.Contains("CollisionException", StringComparison.Ordinal) ||
+                fullName.Contains("DocumentAlreadyExists", StringComparison.Ordinal))))
         {
             mapping = KyrolusExceptionMapping.Create(
                 code: KyrolusErrorCodes.Conflict,
                 title: "Resource conflict",
                 statusCode: HttpStatusCode.Conflict,
-                detail: exception.Message,
+                detail: includeRawDatabaseErrorDetails ? exception.Message : "A resource conflict occurred.",
                 traceId: context?.TraceId,
                 errors: (exception as IKyrolusExceptionWithErrors)?.GetErrors(),
                 metadata: KyrolusMetadataExtractor.Extract(exception));
@@ -94,7 +96,7 @@ public sealed class KyrolusMartenExceptionMapper(IOptions<KyrolusExceptionHandli
                 code: KyrolusErrorCodes.NotFound,
                 title: "Stream not found",
                 statusCode: HttpStatusCode.NotFound,
-                detail: exception.Message,
+                detail: includeRawDatabaseErrorDetails ? exception.Message : "The requested stream was not found.",
                 traceId: context?.TraceId,
                 errors: (exception as IKyrolusExceptionWithErrors)?.GetErrors(),
                 metadata: KyrolusMetadataExtractor.Extract(exception));
@@ -108,7 +110,7 @@ public sealed class KyrolusMartenExceptionMapper(IOptions<KyrolusExceptionHandli
                 code: KyrolusErrorCodes.BadRequest,
                 title: "Invalid query expression",
                 statusCode: HttpStatusCode.BadRequest,
-                detail: exception.Message,
+                detail: includeRawDatabaseErrorDetails ? exception.Message : "The query expression is invalid.",
                 traceId: context?.TraceId,
                 metadata: KyrolusMetadataExtractor.Extract(exception));
 

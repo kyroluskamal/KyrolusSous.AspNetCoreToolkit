@@ -9,8 +9,18 @@ namespace KyrolusSous.ExceptionHandling.ProblemDetails;
 
 public sealed class KyrolusProblemDetailsWriter : IKyrolusErrorResponseWriter
 {
+    private static readonly HashSet<string> ReservedExtensionKeys = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "code",
+        "traceId",
+        "errors"
+    };
+
     public Task WriteAsync(HttpContext context, KyrolusExceptionMapping mapping, KyrolusErrorContext errorContext, CancellationToken cancellationToken)
     {
+        if (context.Response.HasStarted)
+            return Task.CompletedTask;
+
         var problemType = BuildProblemType(mapping.Error.Code);
         var details = new MvcProblemDetails
         {
@@ -18,7 +28,7 @@ public sealed class KyrolusProblemDetailsWriter : IKyrolusErrorResponseWriter
             Title = mapping.Error.Title,
             Detail = mapping.Error.Detail,
             Type = problemType,
-            Instance = context.Request.Path
+            Instance = errorContext.Path ?? context.Request.Path.Value
         };
 
         details.Extensions["code"] = mapping.Error.Code;
@@ -26,8 +36,13 @@ public sealed class KyrolusProblemDetailsWriter : IKyrolusErrorResponseWriter
         details.Extensions["errors"] = mapping.Error.Errors;
 
         if (mapping.Error.Metadata is not null)
+        {
             foreach (var (key, value) in mapping.Error.Metadata)
-                details.Extensions[key] = value;
+            {
+                if (!ReservedExtensionKeys.Contains(key))
+                    details.Extensions[key] = value;
+            }
+        }
 
         context.Response.StatusCode = details.Status ?? (int)mapping.StatusCode;
         context.Response.ContentType = "application/problem+json";

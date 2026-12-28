@@ -71,8 +71,6 @@ public static class KyrolusMetadataExtractor
             case ArgumentOutOfRangeException outOfRangeEx:
                 if (!string.IsNullOrWhiteSpace(outOfRangeEx.ParamName))
                     dict["paramName"] = outOfRangeEx.ParamName;
-                if (outOfRangeEx.ActualValue is not null)
-                    dict["actualValue"] = outOfRangeEx.ActualValue;
                 break;
 
             case ArgumentException argEx when !string.IsNullOrWhiteSpace(argEx.ParamName):
@@ -111,12 +109,9 @@ public static class KyrolusMetadataExtractor
                     dict["jsonPath"] = jsonEx.Path;
                 break;
 
-            case FileNotFoundException fileEx when !string.IsNullOrWhiteSpace(fileEx.FileName):
-                dict["fileName"] = fileEx.FileName;
-                break;
-
-            case DirectoryNotFoundException dirEx:
-                dict["message"] = dirEx.Message;
+            case FileNotFoundException:
+            case DirectoryNotFoundException:
+                // Omit host filesystem paths and raw IO exception messages from client-facing metadata.
                 break;
         }
     }

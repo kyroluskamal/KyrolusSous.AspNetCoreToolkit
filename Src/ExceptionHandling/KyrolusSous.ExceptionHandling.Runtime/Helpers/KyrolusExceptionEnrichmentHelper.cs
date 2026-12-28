@@ -66,12 +66,40 @@ public static class KyrolusExceptionEnrichmentHelper
         if (includeDetails)
         {
             metadata["exceptionType"] = exception.GetType().FullName;
-            metadata["stackTrace"] = exception.StackTrace;
+            metadata["stackTrace"] = RedactSensitiveText(exception.StackTrace);
 
             if (exception.InnerException is not null)
-                metadata["innerException"] = exception.InnerException.Message;
+                metadata["innerException"] = RedactSensitiveText(exception.InnerException.Message);
         }
 
         return metadata;
+    }
+
+    private static readonly Regex SensitiveTextRegex = new(
+        @"(?i)\b(password|passwd|pwd|secret|token|api[-_]?key|access[-_]?key|client[-_]?secret|authorization)\s*([:=])\s*([^;\r\n&\s]+)",
+        RegexOptions.Compiled,
+        TimeSpan.FromMilliseconds(200));
+
+    private static readonly Regex BearerTokenRegex = new(
+        @"(?i)\bBearer\s+[A-Za-z0-9\-._~+/]+=*",
+        RegexOptions.Compiled,
+        TimeSpan.FromMilliseconds(200));
+
+    /// <summary>Redacts common secret/credential patterns from diagnostic text before emitting to responses or traces.</summary>
+    public static string? RedactSensitiveText(string? text)
+    {
+        if (string.IsNullOrEmpty(text))
+            return text;
+
+        try
+        {
+            var redacted = BearerTokenRegex.Replace(text, "Bearer [REDACTED]");
+            redacted = SensitiveTextRegex.Replace(redacted, "$1$2[REDACTED]");
+            return redacted;
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return "[REDACTED]";
+        }
     }
 }
