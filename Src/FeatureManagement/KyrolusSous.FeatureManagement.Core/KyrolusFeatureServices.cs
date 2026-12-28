@@ -35,6 +35,13 @@ public sealed class KyrolusFeatureDefinition
 public sealed class KyrolusFeatureOptions
 {
     public Dictionary<string, KyrolusFeatureDefinition> Features { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Gets or sets whether the client-supplied <c>X-App-Version</c> header is copied into
+    /// <see cref="KyrolusFeatureContext.Properties"/>. Default is <see langword="false"/> because
+    /// HTTP headers are client-controlled and must not be trusted as a security gate.
+    /// </summary>
+    public bool AllowClientAppVersionHeader { get; set; } = false;
 }
 
 public sealed class KyrolusPercentageFeatureFilter : IKyrolusFeatureFilter
@@ -383,8 +390,10 @@ internal static class KyrolusHttpFeatureContextBuilder
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToArray();
 
+        var allowClientAppVersion = httpContext.RequestServices?
+            .GetService<IOptionsMonitor<KyrolusFeatureOptions>>()?.CurrentValue.AllowClientAppVersionHeader == true;
         var properties = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
-        if (httpContext.Request.Headers.TryGetValue(AppVersionHeaderName, out var appVersionValues))
+        if (allowClientAppVersion && httpContext.Request.Headers.TryGetValue(AppVersionHeaderName, out var appVersionValues))
         {
             var appVersion = appVersionValues.ToString();
             if (!string.IsNullOrWhiteSpace(appVersion))

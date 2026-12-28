@@ -258,7 +258,15 @@ public sealed class FeatureManagementTests
             return Task.CompletedTask;
         });
 
-        var httpContext = new DefaultHttpContext();
+        var services = new ServiceCollection();
+        services.AddKyrolusFeatureManagement(o =>
+        {
+            o.AllowClientAppVersionHeader = true;
+            o.Features["MobileV2"] = options.Features["MobileV2"];
+        });
+        using var sp = services.BuildServiceProvider();
+
+        var httpContext = new DefaultHttpContext { RequestServices = sp };
         httpContext.Request.Headers["X-App-Version"] = "2.1.0";
         httpContext.SetEndpoint(new Endpoint(
             _ => Task.CompletedTask,
@@ -267,6 +275,18 @@ public sealed class FeatureManagementTests
 
         await middleware.InvokeAsync(httpContext, manager);
         called.ShouldBeTrue();
+
+        // When AllowClientAppVersionHeader is false (default), X-App-Version is ignored and gate fails closed.
+        called = false;
+        var defaultHttpContext = new DefaultHttpContext();
+        defaultHttpContext.Request.Headers["X-App-Version"] = "2.1.0";
+        defaultHttpContext.SetEndpoint(new Endpoint(
+            _ => Task.CompletedTask,
+            new EndpointMetadataCollection(new KyrolusFeatureGateAttribute("MobileV2", 404)),
+            "mobile-v2"));
+        await middleware.InvokeAsync(defaultHttpContext, manager);
+        called.ShouldBeFalse();
+        defaultHttpContext.Response.StatusCode.ShouldBe(404);
     }
 
     [Fact(DisplayName = "AddKyrolusFeatureManagement is idempotent when registered twice")]

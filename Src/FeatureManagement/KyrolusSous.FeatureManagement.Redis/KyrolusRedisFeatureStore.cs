@@ -9,11 +9,14 @@ namespace KyrolusSous.FeatureManagement.Redis;
 public sealed class KyrolusRedisFeatureStoreOptions
 {
     public const string DefaultKeyPrefix = "kyrolus:features";
+    public const int DefaultMaxCacheEntries = 10_000;
 
     public string KeyPrefix { get; set; } = DefaultKeyPrefix;
     public string? ApplicationName { get; set; }
     public string? TenantId { get; set; }
     public TimeSpan CacheDuration { get; set; } = TimeSpan.FromSeconds(30);
+    public int MaxCacheEntries { get; set; } = DefaultMaxCacheEntries;
+    public bool CacheNegativeLookups { get; set; } = false;
 }
 
 public sealed class KyrolusRedisFeatureStore : IKyrolusFeatureStore
@@ -23,6 +26,8 @@ public sealed class KyrolusRedisFeatureStore : IKyrolusFeatureStore
     private readonly IDatabase _db;
     private readonly string _hashKey;
     private readonly TimeSpan _cacheDuration;
+    private readonly int _maxCacheEntries;
+    private readonly bool _cacheNegativeLookups;
     private readonly ConcurrentDictionary<string, CacheEntry> _cache = new(StringComparer.OrdinalIgnoreCase);
 
     public KyrolusRedisFeatureStore(
@@ -40,14 +45,17 @@ public sealed class KyrolusRedisFeatureStore : IKyrolusFeatureStore
         var resolved = options ?? new KyrolusRedisFeatureStoreOptions();
         _hashKey = BuildHashKey(resolved);
         _cacheDuration = resolved.CacheDuration > TimeSpan.Zero ? resolved.CacheDuration : TimeSpan.Zero;
+        _maxCacheEntries = resolved.MaxCacheEntries > 0 ? resolved.MaxCacheEntries : KyrolusRedisFeatureStoreOptions.DefaultMaxCacheEntries;
+        _cacheNegativeLookups = resolved.CacheNegativeLookups;
     }
 
     public async Task<bool?> GetFeatureStateAsync(string featureName, CancellationToken cancellationToken = default)
     {
         var normalized = NormalizeFeatureName(featureName);
+        var now = DateTimeOffset.UtcNow;
         if (_cacheDuration > TimeSpan.Zero &&
             _cache.TryGetValue(normalized, out var entry) &&
-            entry.ExpiresAtUtc > DateTimeOffset.UtcNow)
+            entry.ExpiresAtUtc > now)
         {
             return entry.Value;
         }
@@ -55,9 +63,9 @@ public sealed class KyrolusRedisFeatureStore : IKyrolusFeatureStore
         var val = await _db.HashGetAsync(_hashKey, normalized).ConfigureAwait(false);
         bool? result = val.HasValue && bool.TryParse(val, out var enabled) ? enabled : null;
 
-        if (_cacheDuration > TimeSpan.Zero)
+        if (_cacheDuration > TimeSpan.Zero && (result.HasValue || _cacheNegativeLookups))
         {
-            _cache[normalized] = new CacheEntry(result, DateTimeOffset.UtcNow.Add(_cacheDuration));
+            SetCacheEntry(normalized, result, now.Add(_cacheDuration), now);
         }
 
         return result;
@@ -70,7 +78,8 @@ public sealed class KyrolusRedisFeatureStore : IKyrolusFeatureStore
 
         if (_cacheDuration > TimeSpan.Zero)
         {
-            _cache[normalized] = new CacheEntry(enabled, DateTimeOffset.UtcNow.Add(_cacheDuration));
+            var now = DateTimeOffset.UtcNow;
+            SetCacheEntry(normalized, enabled, now.Add(_cacheDuration), now);
         }
     }
 
@@ -85,7 +94,8 @@ public sealed class KyrolusRedisFeatureStore : IKyrolusFeatureStore
     {
         var entries = await _db.HashGetAllAsync(_hashKey).ConfigureAwait(false);
         var result = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
-        var expiresAt = _cacheDuration > TimeSpan.Zero ? DateTimeOffset.UtcNow.Add(_cacheDuration) : DateTimeOffset.MinValue;
+        var now = DateTimeOffset.UtcNow;
+        var expiresAt = _cacheDuration > TimeSpan.Zero ? now.Add(_cacheDuration) : DateTimeOffset.MinValue;
 
         foreach (var entry in entries)
         {
@@ -95,12 +105,33 @@ public sealed class KyrolusRedisFeatureStore : IKyrolusFeatureStore
                 result[key] = enabled;
                 if (_cacheDuration > TimeSpan.Zero)
                 {
-                    _cache[key] = new CacheEntry(enabled, expiresAt);
+                    SetCacheEntry(key, enabled, expiresAt, now);
                 }
             }
         }
 
         return result;
+    }
+
+    private void SetCacheEntry(string key, bool? value, DateTimeOffset expiresAt, DateTimeOffset now)
+    {
+        if (!_cache.ContainsKey(key) && _cache.Count >= _maxCacheEntries)
+        {
+            foreach (var kvp in _cache)
+            {
+                if (kvp.Value.ExpiresAtUtc <= now)
+                {
+                    _cache.TryRemove(kvp.Key, out _);
+                }
+            }
+
+            if (_cache.Count >= _maxCacheEntries)
+            {
+                return;
+            }
+        }
+
+        _cache[key] = new CacheEntry(value, expiresAt);
     }
 
     private static string NormalizeFeatureName(string featureName)
@@ -109,25 +140,31 @@ public sealed class KyrolusRedisFeatureStore : IKyrolusFeatureStore
         return featureName.Trim().ToLowerInvariant();
     }
 
+    private static string ValidateNamespaceSegment(string value, string paramName)
+    {
+        var trimmed = value.Trim().ToLowerInvariant();
+        if (trimmed.Contains(':') || trimmed.Any(char.IsControl))
+        {
+            throw new ArgumentException($"Redis feature namespace segment '{paramName}' must not contain ':' or control characters.", paramName);
+        }
+
+        return trimmed;
+    }
+
     private static string BuildHashKey(KyrolusRedisFeatureStoreOptions options)
     {
         var prefix = string.IsNullOrWhiteSpace(options.KeyPrefix)
             ? KyrolusRedisFeatureStoreOptions.DefaultKeyPrefix
             : options.KeyPrefix.Trim().TrimEnd(':');
 
-        var parts = new List<string> { prefix };
-        if (!string.IsNullOrWhiteSpace(options.ApplicationName))
-        {
-            parts.Add(options.ApplicationName.Trim().ToLowerInvariant());
-        }
+        var appSegment = string.IsNullOrWhiteSpace(options.ApplicationName)
+            ? "_"
+            : ValidateNamespaceSegment(options.ApplicationName, nameof(options.ApplicationName));
+        var tenantSegment = string.IsNullOrWhiteSpace(options.TenantId)
+            ? "_"
+            : ValidateNamespaceSegment(options.TenantId, nameof(options.TenantId));
 
-        if (!string.IsNullOrWhiteSpace(options.TenantId))
-        {
-            parts.Add(options.TenantId.Trim().ToLowerInvariant());
-        }
-
-        parts.Add("states");
-        return string.Join(':', parts);
+        return $"{prefix}:app:{appSegment}:tenant:{tenantSegment}:states";
     }
 }
 
