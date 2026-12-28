@@ -1,4 +1,5 @@
 using KyrolusSous.Audit.Abstractions;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
@@ -27,9 +28,15 @@ public static class ServiceCollectionExtensions
         }
 
         services.TryAddSingleton<IKyrolusAuditStore>(sp =>
-            new KyrolusInMemoryAuditStore(
+        {
+            var accessor = sp.GetService<IHttpContextAccessor>();
+            return new KyrolusInMemoryAuditStore(
                 contextProvider: null,
-                options: sp.GetService<IOptions<KyrolusAuditOptions>>()));
+                options: sp.GetService<IOptions<KyrolusAuditOptions>>()?.Value,
+                tenantResolver: accessor is null
+                    ? null
+                    : () => accessor.HttpContext?.RequestServices.GetService<IKyrolusAuditContextProvider>()?.GetCurrentTenantId());
+        });
         services.TryAddScoped<IKyrolusAuditWriter, KyrolusAuditWriter>();
         services.TryAddScoped<KyrolusAuditDbContextInterceptor>();
         return services;

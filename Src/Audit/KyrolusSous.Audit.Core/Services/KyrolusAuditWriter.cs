@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using KyrolusSous.Audit.Abstractions;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -13,13 +14,56 @@ namespace KyrolusSous.Audit.Core;
 public sealed class KyrolusAuditWriter : IKyrolusAuditWriter
 {
     private static readonly ConcurrentDictionary<Type, PropertyInfo[]> PropertyCache = new();
+    private static readonly ConditionalWeakTable<IKyrolusAuditStore, HashChainState> HashChainStates = new();
 
     private readonly IKyrolusAuditStore _auditStore;
     private readonly IKyrolusAuditContextProvider? _contextProvider;
     private readonly ILogger<KyrolusAuditWriter>? _logger;
     private readonly KyrolusAuditOptions _options;
-    private readonly Lock _hashLock = new();
-    private string? _lastHash;
+
+    private sealed class HashChainState
+    {
+        public readonly Lock Sync = new();
+        public string? LastHash;
+    }
+
+    internal static async Task PersistWithOptionalHashChainAsync(
+        IKyrolusAuditStore auditStore,
+        List<KyrolusAuditEntry> list,
+        KyrolusAuditOptions options,
+        CancellationToken cancellationToken)
+    {
+        if (!options.EnableHashChain)
+        {
+            await auditStore.SaveAuditEntriesAsync(list, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        var state = HashChainStates.GetValue(auditStore, static _ => new HashChainState());
+        string? prev;
+        string? newTail;
+        lock (state.Sync)
+        {
+            prev = state.LastHash;
+            newTail = prev;
+            for (var i = 0; i < list.Count; i++)
+            {
+                var stamped = KyrolusAuditHashChain.StampEntry(list[i], newTail);
+                list[i] = stamped;
+                newTail = stamped.EntryHash;
+            }
+        }
+
+        await auditStore.SaveAuditEntriesAsync(list, cancellationToken).ConfigureAwait(false);
+
+        lock (state.Sync)
+        {
+            if (state.LastHash == prev)
+            {
+                state.LastHash = newTail;
+            }
+        }
+    }
 
     /// <summary>
     /// Initializes a new instance of <see cref="KyrolusAuditWriter"/>.
@@ -57,22 +101,9 @@ public sealed class KyrolusAuditWriter : IKyrolusAuditWriter
             return;
         }
 
-        if (_options.EnableHashChain)
-        {
-            lock (_hashLock)
-            {
-                for (var i = 0; i < list.Count; i++)
-                {
-                    var stamped = KyrolusAuditHashChain.StampEntry(list[i], _lastHash);
-                    list[i] = stamped;
-                    _lastHash = stamped.EntryHash;
-                }
-            }
-        }
-
         try
         {
-            await _auditStore.SaveAuditEntriesAsync(list, cancellationToken).ConfigureAwait(false);
+            await PersistWithOptionalHashChainAsync(_auditStore, list, _options, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -247,10 +278,29 @@ public sealed class KyrolusAuditWriter : IKyrolusAuditWriter
         IReadOnlyDictionary<string, string?>? metadata = null)
     {
         var traceId = Activity.Current?.TraceId.ToString();
+        Dictionary<string, string?>? sanitizedMetadata = null;
+        if (metadata is { Count: > 0 })
+        {
+            sanitizedMetadata = new Dictionary<string, string?>(metadata.Count, StringComparer.Ordinal);
+            foreach (var kvp in metadata)
+            {
+                var key = KyrolusAuditHelper.SanitizeMetadata(kvp.Key, _options);
+                if (string.IsNullOrEmpty(key))
+                {
+                    continue;
+                }
+
+                var val = KyrolusAuditHelper.IsSensitiveProperty(key, _options) && kvp.Value is not null
+                    ? _options.MaskedValue
+                    : KyrolusAuditHelper.SanitizeMetadata(kvp.Value, _options);
+                sanitizedMetadata[key] = val;
+            }
+        }
+
         return new KyrolusAuditEntry
         {
-            EntityName = entityName,
-            EntityId = entityId,
+            EntityName = KyrolusAuditHelper.SanitizeMetadata(entityName, _options) ?? entityName,
+            EntityId = KyrolusAuditHelper.SanitizeMetadata(entityId, _options) ?? string.Empty,
             Action = action,
             UserId = KyrolusAuditHelper.SanitizeMetadata(_contextProvider?.GetCurrentUserId(), _options),
             UserName = KyrolusAuditHelper.SanitizeMetadata(_contextProvider?.GetCurrentUserName(), _options),
@@ -258,9 +308,9 @@ public sealed class KyrolusAuditWriter : IKyrolusAuditWriter
             IpAddress = KyrolusAuditHelper.SanitizeMetadata(_contextProvider?.GetCurrentIpAddress(), _options),
             UserAgent = KyrolusAuditHelper.SanitizeMetadata(_contextProvider?.GetCurrentUserAgent(), _options),
             CorrelationId = KyrolusAuditHelper.SanitizeMetadata(_contextProvider?.GetCurrentCorrelationId(), _options),
-            TraceId = string.IsNullOrWhiteSpace(traceId) ? null : traceId,
+            TraceId = string.IsNullOrWhiteSpace(traceId) ? null : KyrolusAuditHelper.SanitizeMetadata(traceId, _options),
             Reason = KyrolusAuditHelper.SanitizeMetadata(reason, _options),
-            Metadata = metadata,
+            Metadata = sanitizedMetadata,
             TimestampUtc = DateTimeOffset.UtcNow,
             Changes = changes
         };

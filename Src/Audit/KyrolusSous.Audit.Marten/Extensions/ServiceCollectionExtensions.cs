@@ -17,7 +17,7 @@ public static class ServiceCollectionExtensions
     public static IServiceCollection AddKyrolusMartenAuditStore(this IServiceCollection services)
     {
         services.RemoveAll<IKyrolusAuditStore>();
-        services.AddSingleton<IKyrolusAuditStore, KyrolusMartenAuditStore>();
+        services.AddScoped<IKyrolusAuditStore, KyrolusMartenAuditStore>();
         return services;
     }
 }

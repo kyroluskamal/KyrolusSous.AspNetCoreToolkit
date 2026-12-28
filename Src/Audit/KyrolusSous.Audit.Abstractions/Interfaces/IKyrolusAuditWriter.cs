@@ -40,7 +40,7 @@ public interface IKyrolusAuditWriter
     /// <param name="metadata">Optional additional metadata key-value pairs.</param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     Task LogActionAsync(string entityName, string entityId, KyrolusAuditAction action, IReadOnlyList<KyrolusPropertyChange>? changes, string? reason, IReadOnlyDictionary<string, string?>? metadata = null, CancellationToken cancellationToken = default)
-        => LogActionAsync(entityName, entityId, action, changes, cancellationToken);
+        => throw new NotSupportedException("This IKyrolusAuditWriter implementation does not override the LogActionAsync overload accepting reason and metadata.");
 
     /// <summary>
     /// Records a <see cref="KyrolusAuditAction.Create"/> entry by capturing auditable properties from the entity.

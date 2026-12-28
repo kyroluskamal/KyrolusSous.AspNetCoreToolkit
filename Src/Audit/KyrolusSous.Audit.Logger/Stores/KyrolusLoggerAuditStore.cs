@@ -52,26 +52,52 @@ public sealed class KyrolusLoggerAuditStore : IKyrolusAuditStore
 
             _logger.Log(
                 _options.LogLevel,
-                "AuditEntry {AuditId} {Action} {EntityName}:{EntityId} User={UserId} ({UserName}) Tenant={TenantId} Ip={IpAddress} UserAgent={UserAgent} CorrelationId={CorrelationId} TraceId={TraceId} Reason={Reason} Hash={EntryHash} At={TimestampUtc:O} Metadata={Metadata} Changes={Changes}",
-                entry.Id,
+                "AuditEntry {AuditId} {Action} {EntityName}:{EntityId} User={UserId} ({UserName}) Tenant={TenantId} Ip={IpAddress} UserAgent={UserAgent} CorrelationId={CorrelationId} TraceId={TraceId} Reason={Reason} PreviousHash={PreviousHash} Hash={EntryHash} At={TimestampUtc:O} Metadata={Metadata} Changes={Changes}",
+                StripControlChars(entry.Id),
                 entry.Action,
-                entry.EntityName,
-                entry.EntityId,
-                entry.UserId,
-                entry.UserName,
-                entry.TenantId,
-                entry.IpAddress,
-                entry.UserAgent,
-                entry.CorrelationId,
-                entry.TraceId,
-                entry.Reason,
-                entry.EntryHash,
+                StripControlChars(entry.EntityName),
+                StripControlChars(entry.EntityId),
+                StripControlChars(entry.UserId),
+                StripControlChars(entry.UserName),
+                StripControlChars(entry.TenantId),
+                StripControlChars(entry.IpAddress),
+                StripControlChars(entry.UserAgent),
+                StripControlChars(entry.CorrelationId),
+                StripControlChars(entry.TraceId),
+                StripControlChars(entry.Reason),
+                StripControlChars(entry.PreviousHash),
+                StripControlChars(entry.EntryHash),
                 entry.TimestampUtc,
                 metadataJson,
                 changesJson);
         }
 
         return Task.CompletedTask;
+    }
+
+    private static string? StripControlChars(string? value)
+    {
+        if (string.IsNullOrEmpty(value))
+        {
+            return value;
+        }
+
+        var hasControl = false;
+        foreach (var ch in value)
+        {
+            if (char.IsControl(ch))
+            {
+                hasControl = true;
+                break;
+            }
+        }
+
+        if (!hasControl)
+        {
+            return value;
+        }
+
+        return string.Concat(value.Where(static ch => !char.IsControl(ch)));
     }
 
     /// <inheritdoc />

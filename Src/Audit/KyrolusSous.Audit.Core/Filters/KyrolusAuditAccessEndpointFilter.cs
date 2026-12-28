@@ -31,7 +31,13 @@ public sealed class KyrolusAuditAccessEndpointFilter(
         var httpContext = context.HttpContext;
         var writer = httpContext.RequestServices.GetRequiredService<IKyrolusAuditWriter>();
 
-        var statusCode = httpContext.Response.StatusCode;
+        var statusCode = result switch
+        {
+            IStatusCodeHttpResult statusResult when statusResult.StatusCode.HasValue => statusResult.StatusCode.Value,
+            Microsoft.AspNetCore.Http.HttpResults.UnauthorizedHttpResult => StatusCodes.Status401Unauthorized,
+            Microsoft.AspNetCore.Http.HttpResults.ForbidHttpResult => StatusCodes.Status403Forbidden,
+            _ => httpContext.Response.StatusCode
+        };
         var effectiveAction = statusCode is StatusCodes.Status401Unauthorized or StatusCodes.Status403Forbidden
             ? KyrolusAuditAction.AccessDenied
             : action;
@@ -46,7 +52,7 @@ public sealed class KyrolusAuditAccessEndpointFilter(
             changes: null,
             reason: reason,
             metadata: metadata,
-            cancellationToken: httpContext.RequestAborted).ConfigureAwait(false);
+            cancellationToken: CancellationToken.None).ConfigureAwait(false);
 
         return result;
     }

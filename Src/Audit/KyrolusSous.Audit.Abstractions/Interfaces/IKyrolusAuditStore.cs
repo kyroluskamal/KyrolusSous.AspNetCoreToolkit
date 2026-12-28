@@ -39,7 +39,7 @@ public interface IKyrolusAuditStore
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>A list of audit entries ordered from newest to oldest.</returns>
     Task<IReadOnlyList<KyrolusAuditEntry>> GetEntityHistoryAsync(string entityName, string entityId, string? tenantId, CancellationToken cancellationToken = default)
-        => GetEntityHistoryAsync(entityName, entityId, cancellationToken);
+        => throw new NotSupportedException("This IKyrolusAuditStore implementation does not override tenant-scoped GetEntityHistoryAsync.");
 
     /// <summary>
     /// Retrieves recent audit activity performed by a specific user scoped to a tenant.
@@ -50,7 +50,7 @@ public interface IKyrolusAuditStore
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>A list of audit entries ordered from newest to oldest.</returns>
     Task<IReadOnlyList<KyrolusAuditEntry>> GetUserActivityAsync(string userId, string? tenantId, int limit = 50, CancellationToken cancellationToken = default)
-        => GetUserActivityAsync(userId, limit, cancellationToken);
+        => throw new NotSupportedException("This IKyrolusAuditStore implementation does not override tenant-scoped GetUserActivityAsync.");
 
     /// <summary>
     /// Queries audit entries using filtering and pagination criteria.

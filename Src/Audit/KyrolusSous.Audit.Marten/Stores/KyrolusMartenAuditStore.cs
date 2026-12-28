@@ -10,6 +10,7 @@ namespace KyrolusSous.Audit.Marten;
 public sealed class KyrolusMartenAuditStore : IKyrolusAuditStore
 {
     private readonly IDocumentStore _documentStore;
+    private readonly IKyrolusAuditContextProvider? _contextProvider;
     private readonly int _maxPageSize;
 
     /// <summary>
@@ -17,11 +18,14 @@ public sealed class KyrolusMartenAuditStore : IKyrolusAuditStore
     /// </summary>
     /// <param name="documentStore">The Marten document store used to persist and query audit documents.</param>
     /// <param name="options">Optional audit configuration options.</param>
+    /// <param name="contextProvider">Optional context provider used to resolve the active tenant when none is explicitly supplied.</param>
     public KyrolusMartenAuditStore(
         IDocumentStore documentStore,
-        IOptions<KyrolusAuditOptions>? options = null)
+        IOptions<KyrolusAuditOptions>? options = null,
+        IKyrolusAuditContextProvider? contextProvider = null)
     {
         _documentStore = documentStore ?? throw new ArgumentNullException(nameof(documentStore));
+        _contextProvider = contextProvider;
         var resolved = options?.Value;
         _maxPageSize = resolved is { MaxPageSize: > 0 }
             ? resolved.MaxPageSize
@@ -62,13 +66,14 @@ public sealed class KyrolusMartenAuditStore : IKyrolusAuditStore
         string? tenantId,
         CancellationToken cancellationToken = default)
     {
+        var effectiveTenant = tenantId ?? _contextProvider?.GetCurrentTenantId();
         await using var session = _documentStore.QuerySession();
         IQueryable<KyrolusMartenAuditDocument> query = session.Query<KyrolusMartenAuditDocument>()
             .Where(e => e.EntityName == entityName && e.EntityId == entityId);
 
-        if (tenantId is not null)
+        if (effectiveTenant is not null)
         {
-            query = query.Where(e => e.TenantId == tenantId);
+            query = query.Where(e => e.TenantId == effectiveTenant);
         }
 
         var docs = await query
@@ -100,13 +105,14 @@ public sealed class KyrolusMartenAuditStore : IKyrolusAuditStore
         }
 
         var boundedLimit = Math.Min(limit, _maxPageSize);
+        var effectiveTenant = tenantId ?? _contextProvider?.GetCurrentTenantId();
         await using var session = _documentStore.QuerySession();
         IQueryable<KyrolusMartenAuditDocument> query = session.Query<KyrolusMartenAuditDocument>()
             .Where(e => e.UserId == userId);
 
-        if (tenantId is not null)
+        if (effectiveTenant is not null)
         {
-            query = query.Where(e => e.TenantId == tenantId);
+            query = query.Where(e => e.TenantId == effectiveTenant);
         }
 
         var docs = await query
@@ -140,9 +146,10 @@ public sealed class KyrolusMartenAuditStore : IKyrolusAuditStore
         {
             q = q.Where(e => e.UserId == query.UserId);
         }
-        if (query.TenantId is not null)
+        var effectiveTenant = query.TenantId ?? _contextProvider?.GetCurrentTenantId();
+        if (effectiveTenant is not null)
         {
-            q = q.Where(e => e.TenantId == query.TenantId);
+            q = q.Where(e => e.TenantId == effectiveTenant);
         }
         if (query.Action.HasValue)
         {
@@ -162,11 +169,12 @@ public sealed class KyrolusMartenAuditStore : IKyrolusAuditStore
         }
 
         var totalCount = await q.CountAsync(cancellationToken).ConfigureAwait(false);
-        var items = pageSize == 0
+        var offset = (long)(page - 1) * pageSize;
+        var items = pageSize == 0 || offset >= totalCount || offset > int.MaxValue
             ? []
             : (await q
                 .OrderByDescending(e => e.TimestampUtc)
-                .Skip((page - 1) * pageSize)
+                .Skip((int)offset)
                 .Take(pageSize)
                 .ToListAsync(cancellationToken)
                 .ConfigureAwait(false))

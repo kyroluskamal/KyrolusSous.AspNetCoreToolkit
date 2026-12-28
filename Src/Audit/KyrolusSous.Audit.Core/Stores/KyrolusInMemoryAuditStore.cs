@@ -11,6 +11,7 @@ public sealed class KyrolusInMemoryAuditStore : IKyrolusAuditStore
     private readonly Lock _sync = new();
     private readonly Queue<KyrolusAuditEntry> _entries = new();
     private readonly IKyrolusAuditContextProvider? _contextProvider;
+    private readonly Func<string?>? _tenantResolver;
     private readonly int _maxEntries;
     private readonly TimeSpan? _retention;
     private readonly int _maxPageSize;
@@ -23,7 +24,7 @@ public sealed class KyrolusInMemoryAuditStore : IKyrolusAuditStore
     public KyrolusInMemoryAuditStore(
         IKyrolusAuditContextProvider? contextProvider = null,
         IOptions<KyrolusAuditOptions>? options = null)
-        : this(contextProvider, options?.Value)
+        : this(contextProvider, options?.Value, tenantResolver: null)
     {
     }
 
@@ -35,8 +36,17 @@ public sealed class KyrolusInMemoryAuditStore : IKyrolusAuditStore
     public KyrolusInMemoryAuditStore(
         IKyrolusAuditContextProvider? contextProvider,
         KyrolusAuditOptions? options)
+        : this(contextProvider, options, tenantResolver: null)
+    {
+    }
+
+    internal KyrolusInMemoryAuditStore(
+        IKyrolusAuditContextProvider? contextProvider,
+        KyrolusAuditOptions? options,
+        Func<string?>? tenantResolver)
     {
         _contextProvider = contextProvider;
+        _tenantResolver = tenantResolver;
         var resolved = options ?? new KyrolusAuditOptions();
         _maxEntries = resolved.MaxInMemoryEntries > 0
             ? resolved.MaxInMemoryEntries
@@ -46,6 +56,9 @@ public sealed class KyrolusInMemoryAuditStore : IKyrolusAuditStore
             ? resolved.MaxPageSize
             : KyrolusAuditOptions.DefaultMaxPageSize;
     }
+
+    private string? ResolveEffectiveTenant(string? tenantId)
+        => tenantId ?? _contextProvider?.GetCurrentTenantId() ?? _tenantResolver?.Invoke();
 
     /// <inheritdoc />
     public Task SaveAuditEntriesAsync(IEnumerable<KyrolusAuditEntry> entries, CancellationToken cancellationToken = default)
@@ -88,7 +101,7 @@ public sealed class KyrolusInMemoryAuditStore : IKyrolusAuditStore
         string? tenantId,
         CancellationToken cancellationToken = default)
     {
-        var effectiveTenant = tenantId ?? _contextProvider?.GetCurrentTenantId();
+        var effectiveTenant = ResolveEffectiveTenant(tenantId);
         var now = DateTimeOffset.UtcNow;
 
         List<KyrolusAuditEntry> result;
@@ -128,7 +141,7 @@ public sealed class KyrolusInMemoryAuditStore : IKyrolusAuditStore
         }
 
         var boundedLimit = Math.Min(limit, _maxPageSize);
-        var effectiveTenant = tenantId ?? _contextProvider?.GetCurrentTenantId();
+        var effectiveTenant = ResolveEffectiveTenant(tenantId);
         var now = DateTimeOffset.UtcNow;
 
         List<KyrolusAuditEntry> result;
@@ -153,7 +166,7 @@ public sealed class KyrolusInMemoryAuditStore : IKyrolusAuditStore
         ArgumentNullException.ThrowIfNull(query);
         var page = Math.Max(1, query.Page);
         var pageSize = query.PageSize <= 0 ? 0 : Math.Min(query.PageSize, _maxPageSize);
-        var effectiveTenant = query.TenantId ?? _contextProvider?.GetCurrentTenantId();
+        var effectiveTenant = ResolveEffectiveTenant(query.TenantId);
         var now = DateTimeOffset.UtcNow;
 
         List<KyrolusAuditEntry> filtered;
@@ -198,9 +211,10 @@ public sealed class KyrolusInMemoryAuditStore : IKyrolusAuditStore
             filtered = seq.OrderByDescending(e => e.TimestampUtc).ToList();
         }
 
-        var items = pageSize == 0
+        var offset = (long)(page - 1) * pageSize;
+        var items = pageSize == 0 || offset >= filtered.Count || offset > int.MaxValue
             ? []
-            : filtered.Skip((page - 1) * pageSize).Take(pageSize).ToList();
+            : filtered.Skip((int)offset).Take(pageSize).ToList();
 
         return Task.FromResult(new KyrolusAuditQueryResult
         {

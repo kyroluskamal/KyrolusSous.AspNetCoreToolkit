@@ -9,9 +9,11 @@ namespace KyrolusSous.Audit.Core;
 /// </summary>
 public sealed class KyrolusBackgroundAuditStore : IKyrolusAuditStore, IAsyncDisposable
 {
+    private const int MaxPersistAttempts = 3;
+
     private readonly IKyrolusAuditStore _innerStore;
     private readonly ILogger<KyrolusBackgroundAuditStore>? _logger;
-    private readonly Channel<KyrolusAuditEntry> _channel;
+    private readonly Channel<IReadOnlyList<KyrolusAuditEntry>> _channel;
     private readonly Task _consumerTask;
     private readonly CancellationTokenSource _cts = new();
 
@@ -29,7 +31,7 @@ public sealed class KyrolusBackgroundAuditStore : IKyrolusAuditStore, IAsyncDisp
         _innerStore = innerStore ?? throw new ArgumentNullException(nameof(innerStore));
         _logger = logger;
         var bounded = capacity > 0 ? capacity : KyrolusAuditOptions.DefaultBackgroundQueueCapacity;
-        _channel = Channel.CreateBounded<KyrolusAuditEntry>(new BoundedChannelOptions(bounded)
+        _channel = Channel.CreateBounded<IReadOnlyList<KyrolusAuditEntry>>(new BoundedChannelOptions(bounded)
         {
             FullMode = BoundedChannelFullMode.Wait,
             SingleReader = true,
@@ -42,15 +44,13 @@ public sealed class KyrolusBackgroundAuditStore : IKyrolusAuditStore, IAsyncDisp
     public async Task SaveAuditEntriesAsync(IEnumerable<KyrolusAuditEntry> entries, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(entries);
-        foreach (var entry in entries)
+        var batch = entries.Where(e => e is not null).ToList();
+        if (batch.Count == 0)
         {
-            if (entry is null)
-            {
-                continue;
-            }
-
-            await _channel.Writer.WriteAsync(entry, cancellationToken).ConfigureAwait(false);
+            return;
         }
+
+        await _channel.Writer.WriteAsync(batch, cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc />
@@ -95,9 +95,9 @@ public sealed class KyrolusBackgroundAuditStore : IKyrolusAuditStore, IAsyncDisp
             while (await _channel.Reader.WaitToReadAsync(_cts.Token).ConfigureAwait(false))
             {
                 batch.Clear();
-                while (_channel.Reader.TryRead(out var entry))
+                while (_channel.Reader.TryRead(out var chunk))
                 {
-                    batch.Add(entry);
+                    batch.AddRange(chunk);
                     if (batch.Count >= 64)
                     {
                         break;
@@ -106,20 +106,34 @@ public sealed class KyrolusBackgroundAuditStore : IKyrolusAuditStore, IAsyncDisp
 
                 if (batch.Count > 0)
                 {
-                    try
-                    {
-                        await _innerStore.SaveAuditEntriesAsync(batch, CancellationToken.None).ConfigureAwait(false);
-                    }
-                    catch (Exception ex)
-                    {
-                        _logger?.LogError(ex, "Background audit store failed to persist {Count} entries.", batch.Count);
-                    }
+                    await PersistBatchWithRetryAsync(batch).ConfigureAwait(false);
                 }
             }
         }
         catch (OperationCanceledException)
         {
             // Normal shutdown
+        }
+    }
+
+    private async Task PersistBatchWithRetryAsync(IReadOnlyList<KyrolusAuditEntry> batch)
+    {
+        for (var attempt = 1; attempt <= MaxPersistAttempts; attempt++)
+        {
+            try
+            {
+                await _innerStore.SaveAuditEntriesAsync(batch, CancellationToken.None).ConfigureAwait(false);
+                return;
+            }
+            catch (Exception ex) when (attempt < MaxPersistAttempts)
+            {
+                _logger?.LogWarning(ex, "Background audit store attempt {Attempt}/{MaxAttempts} failed for {Count} entries; retrying.", attempt, MaxPersistAttempts, batch.Count);
+                await Task.Delay(TimeSpan.FromMilliseconds(50 * attempt)).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogError(ex, "Background audit store failed to persist {Count} entries after {MaxAttempts} attempts.", batch.Count, MaxPersistAttempts);
+            }
         }
     }
 

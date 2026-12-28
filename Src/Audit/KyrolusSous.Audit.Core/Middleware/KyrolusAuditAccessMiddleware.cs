@@ -46,7 +46,7 @@ public sealed class KyrolusAuditAccessMiddleware(RequestDelegate next)
                 changes: null,
                 reason: attr.Reason,
                 metadata: metadata,
-                cancellationToken: context.RequestAborted).ConfigureAwait(false);
+                cancellationToken: CancellationToken.None).ConfigureAwait(false);
         }
     }
 

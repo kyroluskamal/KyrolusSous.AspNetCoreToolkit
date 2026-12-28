@@ -71,7 +71,7 @@ public sealed class KyrolusAuditDbContextInterceptor : SaveChangesInterceptor
         int result,
         CancellationToken cancellationToken = default)
     {
-        await PersistPendingEntriesAsync(eventData.Context, cancellationToken).ConfigureAwait(false);
+        await PersistPendingEntriesAsync(eventData.Context, CancellationToken.None).ConfigureAwait(false);
         return await base.SavedChangesAsync(eventData, result, cancellationToken).ConfigureAwait(false);
     }
 
@@ -125,7 +125,7 @@ public sealed class KyrolusAuditDbContextInterceptor : SaveChangesInterceptor
         var auditEntries = new List<KyrolusAuditEntry>(pending.Count);
         foreach (var item in pending)
         {
-            var finalKey = FormatPrimaryKey(item.Entry);
+            var finalKey = KyrolusAuditHelper.SanitizeMetadata(FormatPrimaryKey(item.Entry), _options) ?? string.Empty;
             auditEntries.Add(item.EntryTemplate with { EntityId = finalKey });
         }
 
@@ -136,7 +136,7 @@ public sealed class KyrolusAuditDbContextInterceptor : SaveChangesInterceptor
 
         try
         {
-            await _auditStore.SaveAuditEntriesAsync(auditEntries, cancellationToken).ConfigureAwait(false);
+            await KyrolusAuditWriter.PersistWithOptionalHashChainAsync(_auditStore, auditEntries, _options, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -181,7 +181,7 @@ public sealed class KyrolusAuditDbContextInterceptor : SaveChangesInterceptor
             };
 
             var changes = new List<KyrolusPropertyChange>();
-            var initialKey = FormatPrimaryKey(entry);
+            var initialKey = KyrolusAuditHelper.SanitizeMetadata(FormatPrimaryKey(entry), _options) ?? string.Empty;
 
             foreach (var prop in entry.Properties)
             {

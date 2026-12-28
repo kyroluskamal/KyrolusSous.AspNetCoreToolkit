@@ -35,15 +35,15 @@ public static class KyrolusAuditModelBuilderExtensions
 
             entity.HasKey(e => e.Id);
             entity.Property(e => e.Id).HasMaxLength(64);
-            entity.Property(e => e.EntityName).IsRequired().HasMaxLength(256);
-            entity.Property(e => e.EntityId).IsRequired().HasMaxLength(256);
-            entity.Property(e => e.UserId).HasMaxLength(256);
-            entity.Property(e => e.UserName).HasMaxLength(256);
-            entity.Property(e => e.TenantId).HasMaxLength(256);
-            entity.Property(e => e.IpAddress).HasMaxLength(128);
+            entity.Property(e => e.EntityName).IsRequired().HasMaxLength(512);
+            entity.Property(e => e.EntityId).IsRequired().HasMaxLength(512);
+            entity.Property(e => e.UserId).HasMaxLength(512);
+            entity.Property(e => e.UserName).HasMaxLength(512);
+            entity.Property(e => e.TenantId).HasMaxLength(512);
+            entity.Property(e => e.IpAddress).HasMaxLength(512);
             entity.Property(e => e.UserAgent).HasMaxLength(512);
-            entity.Property(e => e.CorrelationId).HasMaxLength(256);
-            entity.Property(e => e.TraceId).HasMaxLength(128);
+            entity.Property(e => e.CorrelationId).HasMaxLength(512);
+            entity.Property(e => e.TraceId).HasMaxLength(512);
             entity.Property(e => e.Reason).HasMaxLength(512);
             entity.Property(e => e.PreviousHash).HasMaxLength(128);
             entity.Property(e => e.EntryHash).HasMaxLength(128);

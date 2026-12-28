@@ -19,17 +19,32 @@ public static class KyrolusAuditHashChain
     public static string ComputeHash(KyrolusAuditEntry entry, string? previousHash)
     {
         ArgumentNullException.ThrowIfNull(entry);
-        var payload = string.Join('|',
+        var sortedMetadata = entry.Metadata is { Count: > 0 }
+            ? entry.Metadata
+                .OrderBy(kvp => kvp.Key, StringComparer.Ordinal)
+                .Select(kvp => new[] { kvp.Key, kvp.Value })
+                .ToArray()
+            : [];
+
+        var payload = JsonSerializer.Serialize(new object?[]
+        {
             previousHash ?? string.Empty,
             entry.Id,
             entry.EntityName,
             entry.EntityId,
             entry.Action.ToString(),
             entry.UserId ?? string.Empty,
+            entry.UserName ?? string.Empty,
             entry.TenantId ?? string.Empty,
+            entry.IpAddress ?? string.Empty,
+            entry.UserAgent ?? string.Empty,
+            entry.CorrelationId ?? string.Empty,
+            entry.TraceId ?? string.Empty,
             entry.TimestampUtc.ToUniversalTime().ToString("O"),
             entry.Reason ?? string.Empty,
-            JsonSerializer.Serialize(entry.Changes));
+            sortedMetadata,
+            entry.Changes
+        });
 
         var hashBytes = SHA256.HashData(Encoding.UTF8.GetBytes(payload));
         return Convert.ToHexStringLower(hashBytes);

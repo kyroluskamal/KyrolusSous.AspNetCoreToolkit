@@ -13,6 +13,7 @@ public sealed class KyrolusEfAuditStore<TContext> : IKyrolusAuditStore
     where TContext : DbContext
 {
     private readonly TContext _dbContext;
+    private readonly IKyrolusAuditContextProvider? _contextProvider;
     private readonly int _maxPageSize;
 
     /// <summary>
@@ -20,9 +21,14 @@ public sealed class KyrolusEfAuditStore<TContext> : IKyrolusAuditStore
     /// </summary>
     /// <param name="dbContext">The Entity Framework Core context used to persist and query audit records.</param>
     /// <param name="options">Optional audit configuration options.</param>
-    public KyrolusEfAuditStore(TContext dbContext, IOptions<KyrolusAuditOptions>? options = null)
+    /// <param name="contextProvider">Optional context provider used to resolve the active tenant when none is explicitly supplied.</param>
+    public KyrolusEfAuditStore(
+        TContext dbContext,
+        IOptions<KyrolusAuditOptions>? options = null,
+        IKyrolusAuditContextProvider? contextProvider = null)
     {
         _dbContext = dbContext ?? throw new ArgumentNullException(nameof(dbContext));
+        _contextProvider = contextProvider;
         var resolved = options?.Value;
         _maxPageSize = resolved is { MaxPageSize: > 0 }
             ? resolved.MaxPageSize
@@ -68,13 +74,14 @@ public sealed class KyrolusEfAuditStore<TContext> : IKyrolusAuditStore
         string? tenantId,
         CancellationToken cancellationToken = default)
     {
+        var effectiveTenant = tenantId ?? _contextProvider?.GetCurrentTenantId();
         var query = _dbContext.Set<KyrolusAuditRecord>()
             .AsNoTracking()
             .Where(e => e.EntityName == entityName && e.EntityId == entityId);
 
-        if (tenantId is not null)
+        if (effectiveTenant is not null)
         {
-            query = query.Where(e => e.TenantId == tenantId);
+            query = query.Where(e => e.TenantId == effectiveTenant);
         }
 
         var records = await query
@@ -106,13 +113,14 @@ public sealed class KyrolusEfAuditStore<TContext> : IKyrolusAuditStore
         }
 
         var boundedLimit = Math.Min(limit, _maxPageSize);
+        var effectiveTenant = tenantId ?? _contextProvider?.GetCurrentTenantId();
         var query = _dbContext.Set<KyrolusAuditRecord>()
             .AsNoTracking()
             .Where(e => e.UserId == userId);
 
-        if (tenantId is not null)
+        if (effectiveTenant is not null)
         {
-            query = query.Where(e => e.TenantId == tenantId);
+            query = query.Where(e => e.TenantId == effectiveTenant);
         }
 
         var records = await query
@@ -144,9 +152,10 @@ public sealed class KyrolusEfAuditStore<TContext> : IKyrolusAuditStore
         {
             q = q.Where(e => e.UserId == query.UserId);
         }
-        if (query.TenantId is not null)
+        var effectiveTenant = query.TenantId ?? _contextProvider?.GetCurrentTenantId();
+        if (effectiveTenant is not null)
         {
-            q = q.Where(e => e.TenantId == query.TenantId);
+            q = q.Where(e => e.TenantId == effectiveTenant);
         }
         if (query.Action.HasValue)
         {
@@ -166,11 +175,12 @@ public sealed class KyrolusEfAuditStore<TContext> : IKyrolusAuditStore
         }
 
         var totalCount = await q.CountAsync(cancellationToken).ConfigureAwait(false);
-        var items = pageSize == 0
+        var offset = (long)(page - 1) * pageSize;
+        var items = pageSize == 0 || offset >= totalCount || offset > int.MaxValue
             ? []
             : (await q
                 .OrderByDescending(e => e.TimestampUtc)
-                .Skip((page - 1) * pageSize)
+                .Skip((int)offset)
                 .Take(pageSize)
                 .ToListAsync(cancellationToken)
                 .ConfigureAwait(false))

@@ -9,11 +9,13 @@ internal static class KyrolusAuditHelper
     private static readonly string[] DefaultSensitiveKeywords =
     [
         "password",
+        "passphrase",
         "pwd",
         "secret",
         "token",
         "apikey",
         "api_key",
+        "api-key",
         "clientsecret",
         "client_secret",
         "privatekey",
@@ -27,9 +29,15 @@ internal static class KyrolusAuditHelper
         "cvv",
         "cvc",
         "ssn",
+        "socialsecurity",
+        "social_security",
         "connectionstring",
         "connection_string",
+        "connection-string",
         "sharedaccesskey",
+        "sharedaccesssignature",
+        "accesskey",
+        "access_key",
         "accountkey"
     ];
 

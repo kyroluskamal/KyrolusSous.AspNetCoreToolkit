@@ -1,3 +1,4 @@
+using System.Reflection;
 using KyrolusSous.Audit.Abstractions;
 using Marten;
 using Marten.Services;
@@ -24,17 +25,17 @@ public sealed class KyrolusMartenAuditSessionListener(IKyrolusAuditWriter auditW
                 continue;
             }
 
-            await _auditWriter.LogCreateAsync(inserted, ResolveEntityId(inserted), token).ConfigureAwait(false);
+            await _auditWriter.LogCreateAsync(inserted, ResolveEntityId(inserted), CancellationToken.None).ConfigureAwait(false);
         }
 
         foreach (var updated in commit.Updated)
         {
-            if (updated is KyrolusMartenAuditDocument)
+            if (updated is KyrolusMartenAuditDocument || !ShouldAuditDocument(updated.GetType()))
             {
                 continue;
             }
 
-            await _auditWriter.LogActionAsync(updated.GetType().Name, ResolveEntityId(updated), KyrolusAuditAction.Update, changes: null, token).ConfigureAwait(false);
+            await _auditWriter.LogActionAsync(updated.GetType().Name, ResolveEntityId(updated), KyrolusAuditAction.Update, changes: null, CancellationToken.None).ConfigureAwait(false);
         }
 
         foreach (var deleted in commit.Deleted)
@@ -45,8 +46,25 @@ public sealed class KyrolusMartenAuditSessionListener(IKyrolusAuditWriter auditW
             }
 
             var id = deleted.Id?.ToString() ?? ResolveEntityId(deleted.Document);
-            await _auditWriter.LogDeleteAsync(deleted.Document, id, token).ConfigureAwait(false);
+            await _auditWriter.LogDeleteAsync(deleted.Document, id, CancellationToken.None).ConfigureAwait(false);
         }
+    }
+
+    private static bool ShouldAuditDocument(Type documentType)
+    {
+        var classAttr = documentType.GetCustomAttribute<KyrolusAuditableAttribute>(inherit: true);
+        if (classAttr is { Enabled: false })
+        {
+            return false;
+        }
+
+        if (classAttr is { Enabled: true })
+        {
+            return true;
+        }
+
+        return documentType.GetProperties(BindingFlags.Public | BindingFlags.Instance)
+            .Any(p => p.GetCustomAttribute<KyrolusAuditableAttribute>(inherit: true) is { Enabled: true });
     }
 
     private static string ResolveEntityId(object document)
