@@ -19,8 +19,10 @@ public static partial class RuleBuilderExtensions
     /// catastrophic backtracking on attacker-controlled input (ReDoS).</summary>
     private static readonly TimeSpan DefaultMatchTimeout = TimeSpan.FromMilliseconds(250);
 
+    private const int MaxEmailLength = 254;
+
     private static readonly Regex EmailRegex = new(
-        @"^[^@\s]+@[^@\s]+\.[^@\s]+$",
+        @"\A[^@\s]+@[^@\s]+\.[^@\s]+\z",
         RegexOptions.Compiled | RegexOptions.IgnoreCase,
         DefaultMatchTimeout);
 
@@ -122,7 +124,18 @@ public static partial class RuleBuilderExtensions
     /// part may contain, catching only the clearly-malformed cases (missing @, missing dot, embedded whitespace).
     /// </summary>
     public static bool IsEmailAddress(string? value)
-        => !string.IsNullOrWhiteSpace(value) && EmailRegex.IsMatch(value);
+    {
+        if (string.IsNullOrWhiteSpace(value) || value.Length > MaxEmailLength) return false;
+
+        try
+        {
+            return EmailRegex.IsMatch(value);
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return false;
+        }
+    }
 
     /// <summary>
     /// True when <paramref name="value"/> matches <paramref name="pattern"/>. A match that runs longer than
@@ -154,7 +167,7 @@ public static partial class RuleBuilderExtensions
     {
         if (string.IsNullOrWhiteSpace(value)) return false;
         var sanitized = value.Replace("-", "").Replace(" ", "");
-        if (!sanitized.All(char.IsDigit) || sanitized.Length < 13 || sanitized.Length > 19) return false;
+        if (!sanitized.All(char.IsAsciiDigit) || sanitized.Length < 13 || sanitized.Length > 19) return false;
 
         // Luhn Algorithm Check
         int sum = 0;

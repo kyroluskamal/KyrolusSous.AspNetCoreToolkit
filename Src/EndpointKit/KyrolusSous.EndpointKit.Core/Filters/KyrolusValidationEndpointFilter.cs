@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.Reflection;
 using KyrolusSous.Validation.Abstractions;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
@@ -10,6 +12,14 @@ namespace KyrolusSous.EndpointKit.Core.Filters;
 /// </summary>
 public sealed class KyrolusValidationEndpointFilter : IEndpointFilter
 {
+    private static readonly ConcurrentDictionary<Type, Func<IKyrolusValidationEngine, object, CancellationToken, ValueTask<IReadOnlyList<KyrolusValidationFailure>>>> DispatchCache = new();
+
+    private static readonly MethodInfo CreateInvokerMethod = typeof(KyrolusValidationEndpointFilter)
+        .GetMethod(nameof(CreateInvoker), BindingFlags.NonPublic | BindingFlags.Static)!;
+
+    private static Func<IKyrolusValidationEngine, object, CancellationToken, ValueTask<IReadOnlyList<KyrolusValidationFailure>>> CreateInvoker<TRequest>()
+        => static (engine, request, ct) => engine.ValidateAsync((TRequest)request, ct);
+
     public async ValueTask<object?> InvokeAsync(
         EndpointFilterInvocationContext context,
         EndpointFilterDelegate next)
@@ -33,7 +43,11 @@ public sealed class KyrolusValidationEndpointFilter : IEndpointFilter
                 continue;
             }
 
-            var failures = await validationEngine.ValidateAsync(argument, context.HttpContext.RequestAborted).ConfigureAwait(false);
+            var invoker = DispatchCache.GetOrAdd(type, static t =>
+                (Func<IKyrolusValidationEngine, object, CancellationToken, ValueTask<IReadOnlyList<KyrolusValidationFailure>>>)
+                CreateInvokerMethod.MakeGenericMethod(t).Invoke(null, null)!);
+
+            var failures = await invoker(validationEngine, argument, context.HttpContext.RequestAborted).ConfigureAwait(false);
             if (failures is not null && failures.Count > 0)
             {
                 var errors = failures

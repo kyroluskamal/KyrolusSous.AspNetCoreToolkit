@@ -72,8 +72,9 @@ public sealed class KyrolusValidationActivityTracer(string sourceName = "Kyrolus
 
             if (exception is not null)
             {
-                activity.SetStatus(ActivityStatusCode.Error, exception.Message);
-                activity.SetTag("validation.exception", exception.GetType().FullName);
+                var exceptionType = exception.GetType().FullName ?? exception.GetType().Name;
+                activity.SetStatus(ActivityStatusCode.Error, exceptionType);
+                activity.SetTag("validation.exception", exceptionType);
             }
 
             activity.Dispose();

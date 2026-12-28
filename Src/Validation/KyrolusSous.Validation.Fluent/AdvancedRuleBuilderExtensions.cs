@@ -85,7 +85,7 @@ public static class AdvancedRuleBuilderExtensions
     /// </summary>
     private static bool IsEgyptianNationalIdValid(string sanitized)
     {
-        if (sanitized.Length != 14 || !sanitized.All(char.IsDigit)) return false;
+        if (sanitized.Length != 14 || !sanitized.All(char.IsAsciiDigit)) return false;
 
         // Century check (2 = 1900-1999, 3 = 2000-2099)
         int centuryDigit = sanitized[0] - '0';
@@ -129,7 +129,7 @@ public static class AdvancedRuleBuilderExtensions
         if (sanitized.Length != 9) return false;
 
         var numberPart = sanitized.Substring(0, 8);
-        if (!numberPart.All(char.IsDigit)) return false;
+        if (!numberPart.All(char.IsAsciiDigit)) return false;
 
         int number = int.Parse(numberPart);
         char expectedLetter = SpanishDniControlLetters[number % 23];
@@ -160,7 +160,7 @@ public static class AdvancedRuleBuilderExtensions
         if (prefixDigit == '\0') return false;
 
         var middleDigits = sanitized.Substring(1, 7);
-        if (!middleDigits.All(char.IsDigit)) return false;
+        if (!middleDigits.All(char.IsAsciiDigit)) return false;
 
         int number = int.Parse($"{prefixDigit}{middleDigits}");
         char expectedLetter = SpanishDniControlLetters[number % 23];
@@ -184,7 +184,7 @@ public static class AdvancedRuleBuilderExtensions
         if (!validPrefixes.Contains(prefix)) return false;
 
         var digitsPart = sanitized.Substring(1, 7);
-        if (!digitsPart.All(char.IsDigit)) return false;
+        if (!digitsPart.All(char.IsAsciiDigit)) return false;
 
         int sumEven = 0;
         int sumOdd = 0;
@@ -248,7 +248,7 @@ public static class AdvancedRuleBuilderExtensions
         var sanitized = iban.Replace(" ", "").Replace("-", "").ToUpperInvariant();
 
         if (sanitized.Length < 15 || sanitized.Length > 34) return false;
-        if (!char.IsLetter(sanitized[0]) || !char.IsLetter(sanitized[1])) return false;
+        if (sanitized[0] is not (>= 'A' and <= 'Z') || sanitized[1] is not (>= 'A' and <= 'Z')) return false;
 
         // Move first 4 chars (country + check digits) to end
         var rearranged = sanitized.Substring(4) + sanitized.Substring(0, 4);
@@ -257,11 +257,11 @@ public static class AdvancedRuleBuilderExtensions
         var numericSb = new System.Text.StringBuilder();
         foreach (char ch in rearranged)
         {
-            if (char.IsDigit(ch))
+            if (char.IsAsciiDigit(ch))
             {
                 numericSb.Append(ch);
             }
-            else if (char.IsLetter(ch))
+            else if (ch is >= 'A' and <= 'Z')
             {
                 numericSb.Append(ch - 'A' + 10);
             }
@@ -318,15 +318,26 @@ public static class AdvancedRuleBuilderExtensions
         }
     }
 
+    /// <summary>Maximum Base64 input length accepted by <see cref="IsBase64Valid"/> to prevent large pooled/LOH allocations.</summary>
+    public const int DefaultMaxBase64Length = 1_048_576;
+
     /// <summary>
     /// Validates Base64 encoded strings safely without risking StackOverflowException on large inputs.
     /// </summary>
     /// <param name="base64">The string to check. Whitespace is trimmed first; internal whitespace is not permitted.</param>
     public static bool IsBase64Valid(string? base64)
+        => IsBase64Valid(base64, DefaultMaxBase64Length);
+
+    /// <summary>
+    /// Validates Base64 encoded strings with an explicit maximum input length bound.
+    /// </summary>
+    /// <param name="base64">The string to check. Whitespace is trimmed first; internal whitespace is not permitted.</param>
+    /// <param name="maxLength">Maximum allowed trimmed input length.</param>
+    public static bool IsBase64Valid(string? base64, int maxLength)
     {
-        if (string.IsNullOrWhiteSpace(base64)) return false;
+        if (string.IsNullOrWhiteSpace(base64) || maxLength <= 0) return false;
         var trimmed = base64.Trim();
-        if (trimmed.Length % 4 != 0) return false;
+        if (trimmed.Length > maxLength || trimmed.Length % 4 != 0) return false;
 
         const int stackAllocThreshold = 256;
         if (trimmed.Length <= stackAllocThreshold)
@@ -335,14 +346,15 @@ public static class AdvancedRuleBuilderExtensions
             return Convert.TryFromBase64String(trimmed, buffer, out _);
         }
 
-        byte[] rented = System.Buffers.ArrayPool<byte>.Shared.Rent(trimmed.Length);
+        var decodedCapacity = (trimmed.Length / 4) * 3;
+        byte[] rented = System.Buffers.ArrayPool<byte>.Shared.Rent(decodedCapacity);
         try
         {
             return Convert.TryFromBase64String(trimmed, rented, out _);
         }
         finally
         {
-            System.Buffers.ArrayPool<byte>.Shared.Return(rented);
+            System.Buffers.ArrayPool<byte>.Shared.Return(rented, clearArray: true);
         }
     }
 
@@ -397,7 +409,7 @@ public static class AdvancedRuleBuilderExtensions
             var basePart = slashIndex >= 0 ? listItem[..slashIndex] : listItem;
             var stepPart = slashIndex >= 0 ? listItem[(slashIndex + 1)..] : null;
 
-            if (stepPart is not null && (!int.TryParse(stepPart, out var step) || step <= 0))
+            if (stepPart is not null && (!int.TryParse(stepPart, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var step) || step <= 0 || step > max))
                 return false;
 
             if (basePart == "*")
@@ -406,14 +418,15 @@ public static class AdvancedRuleBuilderExtensions
             var dashIndex = basePart.IndexOf('-');
             if (dashIndex > 0)
             {
-                if (!int.TryParse(basePart[..dashIndex], out var start) || !int.TryParse(basePart[(dashIndex + 1)..], out var end))
+                if (!int.TryParse(basePart[..dashIndex], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var start)
+                    || !int.TryParse(basePart[(dashIndex + 1)..], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var end))
                     return false;
                 if (start < min || start > max || end < min || end > max || start > end)
                     return false;
             }
             else
             {
-                if (!int.TryParse(basePart, out var value) || value < min || value > max)
+                if (!int.TryParse(basePart, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var value) || value < min || value > max)
                     return false;
             }
         }

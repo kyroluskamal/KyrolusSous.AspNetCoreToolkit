@@ -28,7 +28,9 @@ public class KyrolusValidationDistributedCacheStoreTests
     {
         IReadOnlyList<KyrolusValidationFailure> expected = [new KyrolusValidationFailure("Age", "Invalid age")];
         var provider = Substitute.For<IKyrolusCacheProvider>();
-        provider.GetAsync<IReadOnlyList<KyrolusValidationFailure>>("key", Arg.Any<CancellationToken>())
+        provider.GetAsync<IReadOnlyList<KyrolusValidationFailure>>(
+                Arg.Is<string>(k => k.StartsWith("kyrolus:validation:v1:", StringComparison.Ordinal)),
+                Arg.Any<CancellationToken>())
             .Returns(expected);
 
         var store = new KyrolusValidationDistributedCacheStore(provider);
@@ -67,6 +69,10 @@ public class KyrolusValidationDistributedCacheStoreTests
 
         await store.SetAsync("key", failures, ttl);
 
-        await provider.Received(1).SetAsync("key", failures, ttl, Arg.Any<CancellationToken>());
+        await provider.Received(1).SetAsync(
+            Arg.Is<string>(k => k.StartsWith("kyrolus:validation:v1:", StringComparison.Ordinal) && k != "key"),
+            failures,
+            ttl,
+            Arg.Any<CancellationToken>());
     }
 }

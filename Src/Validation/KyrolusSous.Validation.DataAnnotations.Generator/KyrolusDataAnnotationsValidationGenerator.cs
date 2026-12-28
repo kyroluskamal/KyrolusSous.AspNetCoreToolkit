@@ -79,24 +79,21 @@ public sealed class KyrolusDataAnnotationsValidationGenerator : IIncrementalGene
                 if (ctx.SemanticModel.GetDeclaredSymbol(classDecl) is not INamedTypeSymbol symbol || symbol.IsAbstract || symbol.TypeParameters.Length > 0)
                     return null;
 
-                if (ImplementsAsyncValidatableObject(symbol))
+                if (ImplementsAsyncValidatableObject(symbol) || ImplementsValidatableObject(symbol))
                     return symbol;
 
                 bool hasDataAnnotations = false;
-                foreach (var member in symbol.GetMembers())
+                foreach (var propertySymbol in GetAccessibleProperties(symbol))
                 {
-                    if (member is IPropertySymbol propertySymbol)
+                    foreach (var attr in propertySymbol.GetAttributes())
                     {
-                        foreach (var attr in propertySymbol.GetAttributes())
-                        {
-                            var attrClass = attr.AttributeClass;
-                            if (attrClass is null) continue;
+                        var attrClass = attr.AttributeClass;
+                        if (attrClass is null) continue;
 
-                            if (KnownAttributeNames.Contains(attrClass.Name) || IsValidationAttribute(attrClass))
-                            {
-                                hasDataAnnotations = true;
-                                break;
-                            }
+                        if (KnownAttributeNames.Contains(attrClass.Name) || IsValidationAttribute(attrClass))
+                        {
+                            hasDataAnnotations = true;
+                            break;
                         }
                     }
                     if (hasDataAnnotations) break;
@@ -140,9 +137,54 @@ public sealed class KyrolusDataAnnotationsValidationGenerator : IIncrementalGene
         return false;
     }
 
+    /// <summary>True when <paramref name="symbol"/> implements <c>System.ComponentModel.DataAnnotations.IValidatableObject</c>.</summary>
+    private static bool ImplementsValidatableObject(INamedTypeSymbol symbol)
+        => symbol.AllInterfaces.Any(i => i.ToDisplayString() == "System.ComponentModel.DataAnnotations.IValidatableObject");
+
     /// <summary>True when <paramref name="symbol"/> implements .NET 11's <c>System.ComponentModel.DataAnnotations.IAsyncValidatableObject</c>.</summary>
     private static bool ImplementsAsyncValidatableObject(INamedTypeSymbol symbol)
         => symbol.AllInterfaces.Any(i => i.ToDisplayString() == "System.ComponentModel.DataAnnotations.IAsyncValidatableObject");
+
+    /// <summary>Walks <paramref name="symbol"/> and its base types (stopping at <c>System.Object</c>) to collect accessible public instance properties, preferring derived declarations over hidden/overridden base ones.</summary>
+    private static List<IPropertySymbol> GetAccessibleProperties(INamedTypeSymbol symbol)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var result = new List<IPropertySymbol>();
+        var current = symbol;
+        while (current is not null && current.SpecialType != SpecialType.System_Object)
+        {
+            foreach (var member in current.GetMembers())
+            {
+                if (member is not IPropertySymbol prop || prop.IsStatic || prop.IsIndexer)
+                    continue;
+                if (prop.DeclaredAccessibility != Accessibility.Public)
+                    continue;
+                if (seen.Add(prop.Name))
+                    result.Add(prop);
+            }
+            current = current.BaseType;
+        }
+        return result;
+    }
+
+    private static string? GetCollectionLengthExpression(ITypeSymbol type)
+    {
+        if (type is IArrayTypeSymbol)
+            return "Length";
+
+        foreach (var iface in type.AllInterfaces.Prepend(type))
+        {
+            if (iface is INamedTypeSymbol named)
+            {
+                var fullName = named.OriginalDefinition.ToDisplayString();
+                if (fullName is "System.Collections.ICollection"
+                    or "System.Collections.Generic.ICollection<T>"
+                    or "System.Collections.Generic.IReadOnlyCollection<T>")
+                    return "Count";
+            }
+        }
+        return null;
+    }
 
     /// <summary>
     /// Generates one validator class per candidate (via <see cref="GenerateValidatorClass"/>), then - if any were
@@ -199,23 +241,24 @@ public sealed class KyrolusDataAnnotationsValidationGenerator : IIncrementalGene
         fullValidatorName = $"KyrolusSous.Validation.Generated.{validatorClassName}";
         var targetTypeFull = classSymbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
 
-        var properties = classSymbol.GetMembers()
-            .OfType<IPropertySymbol>()
+        var properties = GetAccessibleProperties(classSymbol)
             .Where(p => p.GetAttributes().Length > 0)
             .ToList();
 
+        var implementsValidatable = ImplementsValidatableObject(classSymbol);
         var implementsAsyncValidatable = ImplementsAsyncValidatableObject(classSymbol);
         var hasAsyncAttributes = properties.Any(p => p.GetAttributes().Any(a => a.AttributeClass is not null && IsAsyncValidationAttribute(a.AttributeClass)));
         var isAsyncValidator = implementsAsyncValidatable || hasAsyncAttributes;
+        var needsValidationContext = isAsyncValidator || implementsValidatable;
 
-        if (properties.Count == 0 && !implementsAsyncValidatable) return null;
+        if (properties.Count == 0 && !implementsAsyncValidatable && !implementsValidatable) return null;
 
         var sb = new StringBuilder();
         sb.AppendLine("// <auto-generated />");
         sb.AppendLine("#nullable enable");
         sb.AppendLine("using System;");
         sb.AppendLine("using System.Collections.Generic;");
-        if (isAsyncValidator)
+        if (needsValidationContext)
             sb.AppendLine("using System.ComponentModel.DataAnnotations;");
         sb.AppendLine("using System.Linq;");
         sb.AppendLine("using System.Text.RegularExpressions;");
@@ -227,7 +270,7 @@ public sealed class KyrolusDataAnnotationsValidationGenerator : IIncrementalGene
         sb.AppendLine();
         sb.AppendLine($"public sealed class {validatorClassName} : IKyrolusRequestValidator<{targetTypeFull}>, IKyrolusRequestValidatorWithContext<{targetTypeFull}>");
         sb.AppendLine("{");
-        if (isAsyncValidator)
+        if (needsValidationContext)
         {
             sb.AppendLine("    private readonly IServiceProvider? _serviceProvider;");
             sb.AppendLine();
@@ -251,6 +294,20 @@ public sealed class KyrolusDataAnnotationsValidationGenerator : IIncrementalGene
             sb.AppendLine("        if (request is null)");
             sb.AppendLine("        {");
             sb.AppendLine("            return [new KyrolusValidationFailure(string.Empty, \"Request is required.\")];");
+            sb.AppendLine("        }");
+            sb.AppendLine();
+            sb.AppendLine("        var failures = new List<KyrolusValidationFailure>();");
+            sb.AppendLine("        var validationContext = new ValidationContext(request, serviceProvider: _serviceProvider, items: null);");
+            sb.AppendLine("        if (context is not null)");
+            sb.AppendLine("            validationContext.Items[nameof(KyrolusValidationContext)] = context;");
+        }
+        else if (implementsValidatable)
+        {
+            sb.AppendLine($"    private ValueTask<IReadOnlyList<KyrolusValidationFailure>> ValidateCore({targetTypeFull} request, KyrolusValidationContext? context, CancellationToken cancellationToken)");
+            sb.AppendLine("    {");
+            sb.AppendLine("        if (request is null)");
+            sb.AppendLine("        {");
+            sb.AppendLine("            return ValueTask.FromResult<IReadOnlyList<KyrolusValidationFailure>>([new KyrolusValidationFailure(string.Empty, \"Request is required.\")]);");
             sb.AppendLine("        }");
             sb.AppendLine();
             sb.AppendLine("        var failures = new List<KyrolusValidationFailure>();");
@@ -289,9 +346,12 @@ public sealed class KyrolusDataAnnotationsValidationGenerator : IIncrementalGene
                 var attrName = attrClass.Name;
                 if (attrName == ScopeAttributeName) continue;
                 var customMsg = GetCustomErrorMessage(attr);
+                var handled = false;
+                var collectionLengthProp = isString ? "Length" : GetCollectionLengthExpression(propType);
 
                 if (attrName == "RequiredAttribute")
                 {
+                    handled = true;
                     var msg = ToLiteral(customMsg ?? $"The {propName} field is required.");
                     if (isString)
                     {
@@ -306,6 +366,7 @@ public sealed class KyrolusDataAnnotationsValidationGenerator : IIncrementalGene
                 }
                 else if (attrName == "StringLengthAttribute" && isString)
                 {
+                    handled = true;
                     int maxLen = 0;
                     int minLen = 0;
 
@@ -333,52 +394,58 @@ public sealed class KyrolusDataAnnotationsValidationGenerator : IIncrementalGene
                 }
                 else if (attrName == "RangeAttribute")
                 {
-                    if (attr.ConstructorArguments.Length >= 2)
+                    if (attr.ConstructorArguments.Length == 2)
                     {
+                        handled = true;
                         var minVal = attr.ConstructorArguments[0].Value;
                         var maxVal = attr.ConstructorArguments[1].Value;
                         var msg = ToLiteral(customMsg ?? $"The field {propName} must be between {minVal} and {maxVal}.");
 
-                        sb.AppendLine($"        if (request.{propName} < {minVal} || request.{propName} > {maxVal})");
+                        sb.AppendLine($"        if (!(request.{propName} >= {minVal} && request.{propName} <= {maxVal}))");
                         sb.AppendLine($"            AddFailure(failures, \"{propName}\", {msg}, {ruleSetsLiteral}, {groupsLiteral}, context);");
                     }
                 }
-                else if (attrName == "MinLengthAttribute" && isString)
+                else if (attrName == "MinLengthAttribute" && collectionLengthProp is not null)
                 {
                     if (attr.ConstructorArguments.Length > 0 && attr.ConstructorArguments[0].Value is int minLen)
                     {
-                        var msg = ToLiteral(customMsg ?? $"The field {propName} must be a string with a minimum length of {minLen}.");
-                        sb.AppendLine($"        if (request.{propName} != null && request.{propName}.Length < {minLen})");
+                        handled = true;
+                        var msg = ToLiteral(customMsg ?? $"The field {propName} must be a string or array type with a minimum length of '{minLen}'.");
+                        sb.AppendLine($"        if (request.{propName} != null && request.{propName}.{collectionLengthProp} < {minLen})");
                         sb.AppendLine($"            AddFailure(failures, \"{propName}\", {msg}, {ruleSetsLiteral}, {groupsLiteral}, context);");
                     }
                 }
-                else if (attrName == "MaxLengthAttribute" && isString)
+                else if (attrName == "MaxLengthAttribute" && collectionLengthProp is not null)
                 {
+                    handled = true;
                     if (attr.ConstructorArguments.Length > 0 && attr.ConstructorArguments[0].Value is int maxLen)
                     {
-                        var msg = ToLiteral(customMsg ?? $"The field {propName} must be a string with a maximum length of {maxLen}.");
-                        sb.AppendLine($"        if (request.{propName} != null && request.{propName}.Length > {maxLen})");
+                        var msg = ToLiteral(customMsg ?? $"The field {propName} must be a string or array type with a maximum length of '{maxLen}'.");
+                        sb.AppendLine($"        if (request.{propName} != null && request.{propName}.{collectionLengthProp} > {maxLen})");
                         sb.AppendLine($"            AddFailure(failures, \"{propName}\", {msg}, {ruleSetsLiteral}, {groupsLiteral}, context);");
                     }
                 }
                 else if (attrName == "EmailAddressAttribute" && isString)
                 {
+                    handled = true;
                     var msg = ToLiteral(customMsg ?? $"The {propName} field is not a valid e-mail address.");
-                    sb.AppendLine($"        if (!string.IsNullOrEmpty(request.{propName}) && !Regex.IsMatch(request.{propName}, @\"^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$\", RegexOptions.None, TimeSpan.FromMilliseconds(200)))");
+                    sb.AppendLine($"        if (!string.IsNullOrEmpty(request.{propName}) && (request.{propName}.Length > 254 || !{validatorClassName}.SafeIsMatch(request.{propName}, @\"\\A[^@\\s]+@[^@\\s]+\\.[^@\\s]+\\z\")))");
                     sb.AppendLine($"            AddFailure(failures, \"{propName}\", {msg}, {ruleSetsLiteral}, {groupsLiteral}, context);");
                 }
                 else if (attrName == "RegularExpressionAttribute" && isString)
                 {
                     if (attr.ConstructorArguments.Length > 0 && attr.ConstructorArguments[0].Value is string pattern)
                     {
+                        handled = true;
                         var msg = ToLiteral(customMsg ?? $"The field {propName} must match the regular expression '{pattern}'.");
                         var patternLiteral = ToLiteral(pattern);
-                        sb.AppendLine($"        if (!string.IsNullOrEmpty(request.{propName}) && !Regex.IsMatch(request.{propName}, {patternLiteral}, RegexOptions.None, TimeSpan.FromMilliseconds(200)))");
+                        sb.AppendLine($"        if (!string.IsNullOrEmpty(request.{propName}) && !{validatorClassName}.SafeIsMatch(request.{propName}, {patternLiteral}))");
                         sb.AppendLine($"            AddFailure(failures, \"{propName}\", {msg}, {ruleSetsLiteral}, {groupsLiteral}, context);");
                     }
                 }
                 else if (attrName == "UrlAttribute" && isString)
                 {
+                    handled = true;
                     // Mirrors System.ComponentModel.DataAnnotations.UrlAttribute: a plain scheme-prefix check,
                     // not full URI validation.
                     var msg = ToLiteral(customMsg ?? $"The {propName} field is not a valid fully-qualified http, https, or ftp URL.");
@@ -390,23 +457,26 @@ public sealed class KyrolusDataAnnotationsValidationGenerator : IIncrementalGene
                 }
                 else if (attrName == "PhoneAttribute" && isString)
                 {
+                    handled = true;
                     var msg = ToLiteral(customMsg ?? $"The {propName} field is not a valid phone number.");
                     sb.AppendLine($"        if (!string.IsNullOrEmpty(request.{propName}))");
                     sb.AppendLine("        {");
-                    sb.AppendLine($"            var digitCount_{propName} = request.{propName}.Count(char.IsDigit);");
-                    sb.AppendLine($"            var hasInvalidChar_{propName} = request.{propName}.Any(c => !char.IsDigit(c) && c is not (' ' or '-' or '.' or '(' or ')' or '+' or 'x'));");
+                    sb.AppendLine($"            var digitCount_{propName} = request.{propName}.Count(char.IsAsciiDigit);");
+                    sb.AppendLine($"            var hasInvalidChar_{propName} = request.{propName}.Any(c => !char.IsAsciiDigit(c) && c is not (' ' or '-' or '.' or '(' or ')' or '+' or 'x'));");
                     sb.AppendLine($"            if (digitCount_{propName} < 7 || digitCount_{propName} > 15 || hasInvalidChar_{propName})");
                     sb.AppendLine($"                AddFailure(failures, \"{propName}\", {msg}, {ruleSetsLiteral}, {groupsLiteral}, context);");
                     sb.AppendLine("        }");
                 }
                 else if (attrName == "CreditCardAttribute" && isString)
                 {
+                    handled = true;
                     var msg = ToLiteral(customMsg ?? $"The {propName} field is not a valid credit card number.");
                     sb.AppendLine($"        if (!string.IsNullOrEmpty(request.{propName}) && !{validatorClassName}.IsValidCreditCardNumber(request.{propName}))");
                     sb.AppendLine($"            AddFailure(failures, \"{propName}\", {msg}, {ruleSetsLiteral}, {groupsLiteral}, context);");
                 }
                 else if (IsAsyncValidationAttribute(attrClass))
                 {
+                    handled = true;
                     var attrCtorExpr = BuildAttributeInstantiation(attr, attrClass);
                     var attrVar = $"asyncAttr_{asyncAttrIndex++}";
                     sb.AppendLine("        {");
@@ -419,7 +489,8 @@ public sealed class KyrolusDataAnnotationsValidationGenerator : IIncrementalGene
                     sb.AppendLine("            }");
                     sb.AppendLine("        }");
                 }
-                else if (!KnownAttributeNames.Contains(attrName))
+
+                if (!handled && (KnownAttributeNames.Contains(attrName) || IsValidationAttribute(attrClass)))
                 {
                     var location = attr.ApplicationSyntaxReference is { } syntaxRef
                         ? syntaxRef.GetSyntax().GetLocation()
@@ -427,6 +498,28 @@ public sealed class KyrolusDataAnnotationsValidationGenerator : IIncrementalGene
                     context.ReportDiagnostic(Diagnostic.Create(UnsupportedAttributeDiagnostic, location, classSymbol.Name, propName, attrName));
                 }
             }
+        }
+
+        if (implementsValidatable)
+        {
+            sb.AppendLine();
+            sb.AppendLine("        validationContext.MemberName = null;");
+            sb.AppendLine("        foreach (var objResult in ((IValidatableObject)request).Validate(validationContext))");
+            sb.AppendLine("        {");
+            sb.AppendLine("            if (objResult is null || objResult == ValidationResult.Success) continue;");
+            sb.AppendLine("            var objMsg = objResult.ErrorMessage ?? \"Validation error.\";");
+            sb.AppendLine("            if (objResult.MemberNames is null || !objResult.MemberNames.Any())");
+            sb.AppendLine("            {");
+            sb.AppendLine("                AddFailure(failures, string.Empty, objMsg, Array.Empty<string>(), Array.Empty<string>(), context);");
+            sb.AppendLine("            }");
+            sb.AppendLine("            else");
+            sb.AppendLine("            {");
+            sb.AppendLine("                foreach (var memberName in objResult.MemberNames)");
+            sb.AppendLine("                {");
+            sb.AppendLine("                    AddFailure(failures, memberName, objMsg, Array.Empty<string>(), Array.Empty<string>(), context);");
+            sb.AppendLine("                }");
+            sb.AppendLine("            }");
+            sb.AppendLine("        }");
         }
 
         if (implementsAsyncValidatable)
@@ -490,10 +583,22 @@ public sealed class KyrolusDataAnnotationsValidationGenerator : IIncrementalGene
         sb.AppendLine("        failures.Add(new KyrolusValidationFailure(propertyName, message, RuleSet: ruleSet, Groups: groupsList));");
         sb.AppendLine("    }");
         sb.AppendLine();
+        sb.AppendLine("    private static bool SafeIsMatch(string input, string pattern)");
+        sb.AppendLine("    {");
+        sb.AppendLine("        try");
+        sb.AppendLine("        {");
+        sb.AppendLine("            return Regex.IsMatch(input, pattern, RegexOptions.None, TimeSpan.FromMilliseconds(200));");
+        sb.AppendLine("        }");
+        sb.AppendLine("        catch (RegexMatchTimeoutException)");
+        sb.AppendLine("        {");
+        sb.AppendLine("            return false;");
+        sb.AppendLine("        }");
+        sb.AppendLine("    }");
+        sb.AppendLine();
         sb.AppendLine("    private static bool IsValidCreditCardNumber(string value)");
         sb.AppendLine("    {");
         sb.AppendLine("        var sanitized = value.Replace(\"-\", \"\").Replace(\" \", \"\");");
-        sb.AppendLine("        if (sanitized.Length < 13 || sanitized.Length > 19 || !sanitized.All(char.IsDigit)) return false;");
+        sb.AppendLine("        if (sanitized.Length < 13 || sanitized.Length > 19 || !sanitized.All(char.IsAsciiDigit)) return false;");
         sb.AppendLine();
         sb.AppendLine("        var sum = 0;");
         sb.AppendLine("        var isSecond = false;");

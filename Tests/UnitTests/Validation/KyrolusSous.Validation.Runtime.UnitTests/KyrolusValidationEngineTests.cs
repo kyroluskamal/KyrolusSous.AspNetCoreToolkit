@@ -325,7 +325,10 @@ public class KyrolusValidationEngineTests
         failures1.Count.ShouldBe(1);
         failures1[0].ErrorMessage.ShouldBe("Cached failure message");
 
-        var cachedFailures = await cacheStore.TryGetAsync("user-123-validation");
+        var keyProvider = serviceProvider.GetRequiredService<IKyrolusValidationCacheKeyProvider>();
+        var entry = keyProvider.GetCacheEntry(request, context);
+        entry.ShouldNotBeNull();
+        var cachedFailures = await cacheStore.TryGetAsync(entry.Key);
         cachedFailures.ShouldNotBeNull();
         cachedFailures.Count.ShouldBe(1);
 
@@ -696,7 +699,10 @@ public class KyrolusValidationEngineTests
         failures.ShouldNotBeNull();
         failures.ShouldBeEmpty();
 
-        var cachedFailures = await cacheStore.TryGetAsync("custom-negative-ttl-key");
+        var keyProvider = serviceProvider.GetRequiredService<IKyrolusValidationCacheKeyProvider>();
+        var entry = keyProvider.GetCacheEntry(request, context);
+        entry.ShouldNotBeNull();
+        var cachedFailures = await cacheStore.TryGetAsync(entry.Key);
         cachedFailures.ShouldNotBeNull();
         cachedFailures.ShouldBeEmpty();
     }
@@ -813,7 +819,10 @@ public class KyrolusValidationEngineTests
 
         // Assert - النتيجة النجاحية اتخزنت في الكاش
         failures.ShouldBeEmpty();
-        var cachedFailures = await cacheStore.TryGetAsync("success-only-key-1");
+        var keyProvider = serviceProvider.GetRequiredService<IKyrolusValidationCacheKeyProvider>();
+        var entry = keyProvider.GetCacheEntry(request, context);
+        entry.ShouldNotBeNull();
+        var cachedFailures = await cacheStore.TryGetAsync(entry.Key);
         cachedFailures.ShouldNotBeNull();
         cachedFailures.ShouldBeEmpty();
     }
@@ -839,7 +848,10 @@ public class KyrolusValidationEngineTests
 
         // Assert - قائمة الأخطاء اتخزنت في الكاش بموجب مدة FailuresOnly
         failures.Count.ShouldBe(1);
-        var cachedFailures = await cacheStore.TryGetAsync("failures-only-key-1");
+        var keyProvider = serviceProvider.GetRequiredService<IKyrolusValidationCacheKeyProvider>();
+        var entry = keyProvider.GetCacheEntry(request, context);
+        entry.ShouldNotBeNull();
+        var cachedFailures = await cacheStore.TryGetAsync(entry.Key);
         cachedFailures.ShouldNotBeNull();
         cachedFailures.Count.ShouldBe(1);
     }

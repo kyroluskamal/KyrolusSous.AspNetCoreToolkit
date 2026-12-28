@@ -33,7 +33,8 @@ public class KyrolusValidationCacheKeyProviderTests
         var provider = new KyrolusValidationCacheKeyProvider();
         var result = provider.GetCacheEntry(new ValidCacheableTestRequest(), KyrolusValidationContext.Default);
         result.ShouldNotBeNull();
-        result.Key.ShouldBe("ValidCache");
+        result.Key.ShouldStartWith("val:v1:");
+        result.Key.ShouldNotBe("ValidCache");
         result.Mode.ShouldBe(KyrolusValidationCacheMode.FailuresOnly);
         result.Ttl.ShouldBe(TimeSpan.FromMinutes(1));
     }
@@ -44,7 +45,8 @@ public class KyrolusValidationCacheKeyProviderTests
         var provider = new KyrolusValidationCacheKeyProvider();
         var result = provider.GetCacheEntry(new ValidCacheableWithNullTtlRequest(), KyrolusValidationContext.Default);
         result.ShouldNotBeNull();
-        result.Key.ShouldBe("ValidCacheNullTtl");
+        result.Key.ShouldStartWith("val:v1:");
+        result.Key.ShouldNotBe("ValidCacheNullTtl");
         result.Mode.ShouldBe(KyrolusValidationCacheMode.All);
         result.Ttl.ShouldBe(KyrolusValidationCacheDefaults.DefaultTtl);
     }

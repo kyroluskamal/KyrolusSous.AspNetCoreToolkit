@@ -1,3 +1,6 @@
+using System.Security.Cryptography;
+using System.Text;
+
 namespace KyrolusSous.Validation.Caching;
 
 /// <summary>
@@ -6,6 +9,7 @@ namespace KyrolusSous.Validation.Caching;
 /// </summary>
 public sealed class KyrolusValidationDistributedCacheStore(IKyrolusCacheProvider cacheProvider) : IKyrolusValidationCacheStore
 {
+    private const string KeyPrefix = "kyrolus:validation:v1:";
     private readonly IKyrolusCacheProvider cacheProvider = cacheProvider ?? throw new ArgumentNullException(nameof(cacheProvider));
 
     /// <inheritdoc />
@@ -13,7 +17,7 @@ public sealed class KyrolusValidationDistributedCacheStore(IKyrolusCacheProvider
     {
         if (string.IsNullOrWhiteSpace(key)) return null;
 
-        return await cacheProvider.GetAsync<IReadOnlyList<KyrolusValidationFailure>>(key, cancellationToken).ConfigureAwait(false);
+        return await cacheProvider.GetAsync<IReadOnlyList<KyrolusValidationFailure>>(BuildScopedKey(key), cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc />
@@ -21,6 +25,12 @@ public sealed class KyrolusValidationDistributedCacheStore(IKyrolusCacheProvider
     {
         if (string.IsNullOrWhiteSpace(key) || ttl <= TimeSpan.Zero) return;
 
-        await cacheProvider.SetAsync(key, failures, ttl, cancellationToken).ConfigureAwait(false);
+        await cacheProvider.SetAsync(BuildScopedKey(key), failures, ttl, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static string BuildScopedKey(string key)
+    {
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(key));
+        return KeyPrefix + Convert.ToHexStringLower(hash);
     }
 }

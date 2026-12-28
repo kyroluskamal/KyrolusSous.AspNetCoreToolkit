@@ -25,7 +25,7 @@ public static class ServiceCollectionExtensions
     /// <returns>The same <paramref name="services"/> instance, for chaining.</returns>
     public static IServiceCollection AddKyrolusValidationRuntime(this IServiceCollection services)
     {
-        services.TryAddSingleton<IKyrolusValidationEngine, KyrolusValidationEngine>();
+        services.TryAddScoped<IKyrolusValidationEngine, KyrolusValidationEngine>();
         services.TryAddSingleton<IKyrolusValidationProfileProvider, KyrolusValidationProfileProvider>();
         services.TryAddSingleton<IKyrolusValidationCacheStore, KyrolusValidationMemoryCacheStore>();
         services.TryAddSingleton<IKyrolusValidationCacheKeyProvider, KyrolusValidationCacheKeyProvider>();

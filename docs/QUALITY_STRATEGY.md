@@ -66,7 +66,7 @@ what the CI workflow builds its job matrix from - so a suite cannot silently dro
 | Mediator.Runtime - Unit | unit | 127 | none | yes |
 | Mediator.Generator - Unit | unit | 33 | none | yes |
 | Mediator.Reflection - Unit | unit | 56 | none | yes |
-| Validation.Runtime - Unit | unit | 98 | none | yes |
+| Validation.Runtime - Unit | unit | 103 | none | yes |
 | Validation.Fluent - Unit | unit | 30 | none | yes |
 | Validation.FluentValidation - Unit | unit | 18 | none | yes |
 | Validation.FluentValidation.Scanning - Unit | unit | 2 | none | yes |
@@ -109,7 +109,7 @@ what the CI workflow builds its job matrix from - so a suite cannot silently dro
 | Localization - Unit | unit | 56 | none | yes |
 | Audit - Unit | unit | 27 | none | yes |
 | FeatureManagement - Unit | unit | 17 | none | yes |
-| **Total** | | **2881** | | |
+| **Total** | | **2886** | | |
 
 <!-- END:GENERATED:test-suites -->
 

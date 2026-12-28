@@ -80,9 +80,27 @@ public sealed class FluentValidationRequestValidator<TRequest>(IServiceProvider 
     /// resolving its RuleSet via <paramref name="descriptor"/> (see <see cref="ResolveDeclaredRuleSets"/>) and its
     /// Groups/Metadata from <see cref="ValidationFailure.CustomState"/> (see <see cref="ResolveGroups"/>/<see cref="BuildMetadata"/>).
     /// </summary>
+    private static readonly string[] SensitivePropertyKeywords =
+    [
+        "password", "passwd", "secret", "token", "apikey", "api_key", "authorization",
+        "credential", "cardnumber", "creditcard", "cvv", "cvc", "pin", "ssn", "iban", "nationalid"
+    ];
+
+    private static bool IsSensitiveProperty(string? propertyName)
+    {
+        if (string.IsNullOrWhiteSpace(propertyName)) return false;
+        foreach (var keyword in SensitivePropertyKeywords)
+        {
+            if (propertyName.Contains(keyword, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+
     private static KyrolusValidationFailure MapToFailure(ValidationFailure error, KyrolusValidationContext context, IValidatorDescriptor descriptor)
     {
-        var metadata = BuildMetadata(error);
+        var isSensitive = IsSensitiveProperty(error.PropertyName);
+        var metadata = BuildMetadata(error, isSensitive);
         var groups = ResolveGroups(error);
 
         // The failure carries no direct link back to the FluentValidation IValidationRule that produced it, only
@@ -103,7 +121,7 @@ public sealed class FluentValidationRequestValidator<TRequest>(IServiceProvider 
             MapSeverity(error.Severity),
             RuleSet: ruleSet,
             MessageKey: string.IsNullOrWhiteSpace(error.ErrorCode) ? null : error.ErrorCode,
-            AttemptedValue: error.AttemptedValue,
+            AttemptedValue: isSensitive ? null : error.AttemptedValue,
             Metadata: metadata,
             Groups: groups.Count > 0 ? groups : null);
     }
@@ -141,7 +159,7 @@ public sealed class FluentValidationRequestValidator<TRequest>(IServiceProvider 
     /// under the <c>"customState"</c> key - unless that state is a <see cref="KyrolusValidationGroup"/>, which is
     /// Group data handled separately by <see cref="ResolveGroups"/>, not metadata. Returns <see langword="null"/> when there's nothing to report.
     /// </summary>
-    private static IReadOnlyDictionary<string, object?>? BuildMetadata(ValidationFailure error)
+    private static IReadOnlyDictionary<string, object?>? BuildMetadata(ValidationFailure error, bool isSensitive)
     {
         if (error.CustomState is null && error.FormattedMessagePlaceholderValues is not { Count: > 0 })
             return null;
@@ -149,11 +167,17 @@ public sealed class FluentValidationRequestValidator<TRequest>(IServiceProvider 
         var metadata = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
 
         if (error.FormattedMessagePlaceholderValues is { Count: > 0 })
+        {
             foreach (var (k, v) in error.FormattedMessagePlaceholderValues)
+            {
+                if (isSensitive && string.Equals(k, "PropertyValue", StringComparison.OrdinalIgnoreCase))
+                    continue;
                 metadata[k] = v;
+            }
+        }
         if (error.CustomState is not null and not KyrolusValidationGroup)
             metadata["customState"] = error.CustomState;
-        return metadata;
+        return metadata.Count > 0 ? metadata : null;
     }
 
     /// <summary>

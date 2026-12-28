@@ -79,7 +79,7 @@ public class KyrolusValidationTracingTests
         await tracer.StopAsync(traceContext, state, [], exception);
 
         activity.Status.ShouldBe(ActivityStatusCode.Error);
-        activity.StatusDescription.ShouldBe("Tracing error test");
+        activity.StatusDescription.ShouldBe(typeof(InvalidOperationException).FullName);
     }
 
     [Fact(DisplayName = "KyrolusValidationActivityTracer StopAsync handles non-Activity state gracefully")]

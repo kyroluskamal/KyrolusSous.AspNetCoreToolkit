@@ -63,7 +63,7 @@ public static class KyrolusFluentValidationExtensions
         string propertyName = "")
     {
         return ruleBuilder
-            .Matches(@"^#[0-9A-Fa-f]{6}$")
+            .Matches(@"\A#[0-9A-Fa-f]{6}\z")
             .ApplyPropertyName(expr, propertyName)
             .WithMessage(InvalidHexColor);
     }

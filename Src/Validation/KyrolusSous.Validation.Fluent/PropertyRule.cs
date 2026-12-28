@@ -163,6 +163,23 @@ public class KyrolusPropertyRule<T, TProperty>(string propertyName, Func<T, TPro
     private bool ShouldSkipValidation(T request)
         => request is null || (WhenPredicate is not null && !WhenPredicate(request)) || (UnlessPredicate is not null && UnlessPredicate(request));
 
+    private static readonly string[] SensitivePropertyKeywords =
+    [
+        "password", "passwd", "secret", "token", "apikey", "api_key", "authorization",
+        "credential", "cardnumber", "creditcard", "cvv", "cvc", "pin", "ssn", "iban", "nationalid"
+    ];
+
+    private static bool IsSensitiveProperty(string? propertyName)
+    {
+        if (string.IsNullOrWhiteSpace(propertyName)) return false;
+        foreach (var keyword in SensitivePropertyKeywords)
+        {
+            if (propertyName.Contains(keyword, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+
     /// <summary>Builds the failure for a failed <paramref name="step"/>, falling back to a generic message when none was set via <see cref="WithMessage"/>.</summary>
     private KyrolusValidationFailure CreateFailure(TProperty propValue, RuleStep step)
     {
@@ -178,7 +195,7 @@ public class KyrolusPropertyRule<T, TProperty>(string propertyName, Func<T, TPro
             Severity: step.Severity,
             RuleSet: null,
             MessageKey: string.IsNullOrWhiteSpace(step.ErrorCode) ? null : step.ErrorCode,
-            AttemptedValue: propValue,
+            AttemptedValue: IsSensitiveProperty(PropertyName) ? null : propValue,
             Groups: _groups.Count > 0 ? [.. _groups] : null);
     }
 

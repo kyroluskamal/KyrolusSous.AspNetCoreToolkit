@@ -536,10 +536,10 @@ public sealed class KyrolusValidationEngine(
         if (context.MinimumSeverity is not null)
             query = query.Where(failure => failure.Severity >= context.MinimumSeverity.Value);
 
-        if (context.RuleSets is { Count: > 0 })
+        if (context.RuleSets is { Count: > 0 } && !context.RuleSets.Contains("*", StringComparer.OrdinalIgnoreCase))
             query = query.Where(failure => context.RuleSets.Contains(failure.RuleSet ?? KyrolusValidationDefaults.DefaultRuleSet, StringComparer.OrdinalIgnoreCase));
 
-        if (context.Groups is { Count: > 0 })
+        if (context.Groups is { Count: > 0 } && !context.Groups.Contains("*", StringComparer.OrdinalIgnoreCase))
             query = query.Where(failure =>
                 (failure.Groups is { Count: > 0 } ? failure.Groups : [KyrolusValidationDefaults.DefaultGroup])
                     .Any(g => context.Groups.Contains(g, StringComparer.OrdinalIgnoreCase)));
