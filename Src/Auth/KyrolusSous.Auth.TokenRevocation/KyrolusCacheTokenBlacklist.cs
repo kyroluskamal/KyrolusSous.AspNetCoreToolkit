@@ -8,13 +8,16 @@ namespace KyrolusSous.Auth.TokenRevocation;
 /// </summary>
 public sealed class KyrolusCacheTokenBlacklist(
     IKyrolusCacheProvider cacheProvider,
-    KyrolusTokenRevocationOptions? options = null) : IKyrolusTokenBlacklist
+    KyrolusTokenRevocationOptions? options = null,
+    string? tenantScope = null) : IKyrolusTokenBlacklist
 {
     private const string JtiPrefix = "auth:revoked:jti:";
     private const string UserPrefix = "auth:revoked:user:";
 
     private readonly IKyrolusCacheProvider _cache = cacheProvider ?? throw new ArgumentNullException(nameof(cacheProvider));
     private readonly KyrolusTokenRevocationOptions _options = options ?? new KyrolusTokenRevocationOptions();
+    private readonly string _scopePrefix = string.IsNullOrWhiteSpace(tenantScope) ? string.Empty : $"tenant:{Uri.EscapeDataString(tenantScope.Trim())}:";
+    private readonly SemaphoreSlim _userWatermarkLock = new(1, 1);
 
     public async Task RevokeTokenAsync(string jti, DateTimeOffset expiresAtUtc, CancellationToken cancellationToken = default)
     {
@@ -27,7 +30,7 @@ public sealed class KyrolusCacheTokenBlacklist(
         }
 
         var ttl = effectiveExpiresAtUtc - now;
-        var key = $"{JtiPrefix}{jti.Trim()}";
+        var key = $"{_scopePrefix}{JtiPrefix}{jti.Trim()}";
         await _cache.SetAsync(key, effectiveExpiresAtUtc.ToUnixTimeSeconds(), ttl, cancellationToken);
     }
 
@@ -38,7 +41,7 @@ public sealed class KyrolusCacheTokenBlacklist(
             return false;
         }
 
-        var key = $"{JtiPrefix}{jti.Trim()}";
+        var key = $"{_scopePrefix}{JtiPrefix}{jti.Trim()}";
         var expiresUnixSeconds = await _cache.GetAsync<long?>(key, cancellationToken);
         if (!expiresUnixSeconds.HasValue)
         {
@@ -51,15 +54,22 @@ public sealed class KyrolusCacheTokenBlacklist(
     public async Task RevokeUserTokensAsync(string userId, DateTimeOffset revokedBeforeUtc, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(userId);
-        var key = $"{UserPrefix}{userId.Trim()}";
-
-        var current = await _cache.GetAsync<long?>(key, cancellationToken);
+        var key = $"{_scopePrefix}{UserPrefix}{userId.Trim()}";
         var newUnixSeconds = revokedBeforeUtc.ToUnixTimeSeconds();
 
-        if (!current.HasValue || newUnixSeconds > current.Value)
+        await _userWatermarkLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
         {
-            // Retain user revocation marker for 30 days by default
-            await _cache.SetAsync(key, newUnixSeconds, TimeSpan.FromDays(30), cancellationToken);
+            var current = await _cache.GetAsync<long?>(key, cancellationToken).ConfigureAwait(false);
+            if (!current.HasValue || newUnixSeconds > current.Value)
+            {
+                // Retain user revocation marker for 30 days by default
+                await _cache.SetAsync(key, newUnixSeconds, TimeSpan.FromDays(30), cancellationToken).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            _userWatermarkLock.Release();
         }
     }
 
@@ -70,7 +80,7 @@ public sealed class KyrolusCacheTokenBlacklist(
             return false;
         }
 
-        var key = $"{UserPrefix}{userId.Trim()}";
+        var key = $"{_scopePrefix}{UserPrefix}{userId.Trim()}";
         var revokedBefore = await _cache.GetAsync<long?>(key, cancellationToken);
         if (!revokedBefore.HasValue)
         {

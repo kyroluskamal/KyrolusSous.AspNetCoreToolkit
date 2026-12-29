@@ -45,25 +45,51 @@ public class KyrolusEfTokenBlacklist<TContext>(TContext context, KyrolusTokenRev
         return DateTimeOffset.UtcNow < entity.ExpiresAtUtc;
     }
 
+    private bool SupportsExecuteUpdate() =>
+        !string.IsNullOrEmpty(_context.Database.ProviderName)
+        && !string.Equals(_context.Database.ProviderName, "Microsoft.EntityFrameworkCore.InMemory", StringComparison.Ordinal);
+
     public async Task RevokeUserTokensAsync(string userId, DateTimeOffset revokedBeforeUtc, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(userId);
+        var trimmedUserId = userId.Trim();
 
-        var existing = await _context.Set<KyrolusEfUserRevocationEntity>().FindAsync([userId.Trim()], cancellationToken);
+        if (SupportsExecuteUpdate())
+        {
+            var updated = await _context.Set<KyrolusEfUserRevocationEntity>()
+                .Where(u => u.UserId == trimmedUserId && u.RevokedBeforeUtc < revokedBeforeUtc)
+                .ExecuteUpdateAsync(s => s.SetProperty(u => u.RevokedBeforeUtc, revokedBeforeUtc), cancellationToken);
+            if (updated > 0) return;
+
+            var exists = await _context.Set<KyrolusEfUserRevocationEntity>()
+                .AsNoTracking()
+                .AnyAsync(u => u.UserId == trimmedUserId, cancellationToken);
+            if (exists) return;
+
+            _context.Set<KyrolusEfUserRevocationEntity>().Add(new KyrolusEfUserRevocationEntity
+            {
+                UserId = trimmedUserId,
+                RevokedBeforeUtc = revokedBeforeUtc
+            });
+            await _context.SaveChangesAsync(cancellationToken);
+            return;
+        }
+
+        var existing = await _context.Set<KyrolusEfUserRevocationEntity>().FindAsync([trimmedUserId], cancellationToken);
         if (existing is null)
         {
             _context.Set<KyrolusEfUserRevocationEntity>().Add(new KyrolusEfUserRevocationEntity
             {
-                UserId = userId.Trim(),
+                UserId = trimmedUserId,
                 RevokedBeforeUtc = revokedBeforeUtc
             });
+            await _context.SaveChangesAsync(cancellationToken);
         }
         else if (revokedBeforeUtc > existing.RevokedBeforeUtc)
         {
             existing.RevokedBeforeUtc = revokedBeforeUtc;
+            await _context.SaveChangesAsync(cancellationToken);
         }
-
-        await _context.SaveChangesAsync(cancellationToken);
     }
 
     public async Task<bool> IsUserTokenRevokedAsync(string userId, DateTimeOffset tokenIssuedAtUtc, CancellationToken cancellationToken = default)

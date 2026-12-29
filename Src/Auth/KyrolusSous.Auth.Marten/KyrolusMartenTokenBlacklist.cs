@@ -1,5 +1,7 @@
 using KyrolusSous.Auth.TokenRevocation;
 using Marten;
+using Marten.Internal.Sessions;
+using Marten.Patching;
 
 namespace KyrolusSous.Auth.Marten;
 
@@ -53,15 +55,32 @@ public class KyrolusMartenTokenBlacklist(IDocumentSession session, KyrolusTokenR
     public async Task RevokeUserTokensAsync(string userId, DateTimeOffset revokedBeforeUtc, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(userId);
+        var trimmedUserId = userId.Trim();
 
-        var existing = await _session.LoadAsync<KyrolusMartenUserRevocation>(userId.Trim(), cancellationToken);
-        if (existing is null || revokedBeforeUtc > existing.RevokedBeforeUtc)
+        var existing = await _session.LoadAsync<KyrolusMartenUserRevocation>(trimmedUserId, cancellationToken);
+        if (existing is null)
         {
             _session.Store(new KyrolusMartenUserRevocation
             {
-                Id = userId.Trim(),
+                Id = trimmedUserId,
                 RevokedBeforeUtc = revokedBeforeUtc
             });
+            await _session.SaveChangesAsync(cancellationToken);
+            return;
+        }
+
+        if (revokedBeforeUtc > existing.RevokedBeforeUtc)
+        {
+            if (_session is DocumentSessionBase)
+            {
+                _session.Patch<KyrolusMartenUserRevocation>(u => u.Id == trimmedUserId && u.RevokedBeforeUtc < revokedBeforeUtc)
+                    .Set(u => u.RevokedBeforeUtc, revokedBeforeUtc);
+            }
+            else
+            {
+                existing.RevokedBeforeUtc = revokedBeforeUtc;
+                _session.Store(existing);
+            }
             await _session.SaveChangesAsync(cancellationToken);
         }
     }

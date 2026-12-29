@@ -7,7 +7,7 @@ namespace KyrolusSous.Auth.Sessions;
 /// Distributed implementation of <see cref="IKyrolusSessionStore"/> backed by <see cref="IKyrolusCacheProvider"/> (e.g. Redis, HybridCache).
 /// Supports multi-device tracking, remote logout, revocation tombstones, and per-user revocation watermarks.
 /// </summary>
-public sealed class KyrolusCacheSessionStore(IKyrolusCacheProvider cacheProvider) : IKyrolusSessionStore
+public sealed class KyrolusCacheSessionStore(IKyrolusCacheProvider cacheProvider, string? tenantScope = null) : IKyrolusSessionStore
 {
     private const string SessionPrefix = "auth:session:id:";
     private const string RevokedSessionPrefix = "auth:session:revoked:";
@@ -15,6 +15,7 @@ public sealed class KyrolusCacheSessionStore(IKyrolusCacheProvider cacheProvider
     private const string UserRevocationWatermarkPrefix = "auth:session:user:revoked:";
 
     private readonly IKyrolusCacheProvider _cache = cacheProvider ?? throw new ArgumentNullException(nameof(cacheProvider));
+    private readonly string _scopePrefix = string.IsNullOrWhiteSpace(tenantScope) ? string.Empty : $"tenant:{Uri.EscapeDataString(tenantScope.Trim())}:";
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _userLocks = new(StringComparer.Ordinal);
 
     private sealed record UserRevocationWatermark(long RevokedBeforeTicks, string? ExceptSessionId);
@@ -29,7 +30,7 @@ public sealed class KyrolusCacheSessionStore(IKyrolusCacheProvider cacheProvider
             ttl = TimeSpan.FromHours(24);
         }
 
-        var sessionKey = $"{SessionPrefix}{session.SessionId}";
+        var sessionKey = $"{_scopePrefix}{SessionPrefix}{session.SessionId}";
         await _cache.SetAsync(sessionKey, session, ttl, cancellationToken).ConfigureAwait(false);
 
         var userIndexTtl = ttl > TimeSpan.FromDays(30) ? ttl : TimeSpan.FromDays(30);
@@ -37,7 +38,7 @@ public sealed class KyrolusCacheSessionStore(IKyrolusCacheProvider cacheProvider
         await userLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            var userKey = $"{UserSessionsPrefix}{session.UserId}";
+            var userKey = $"{_scopePrefix}{UserSessionsPrefix}{session.UserId}";
             var existingList = await _cache.GetAsync<List<string>>(userKey, cancellationToken).ConfigureAwait(false) ?? [];
             if (!existingList.Contains(session.SessionId))
             {
@@ -58,7 +59,7 @@ public sealed class KyrolusCacheSessionStore(IKyrolusCacheProvider cacheProvider
             return null;
         }
 
-        var sessionKey = $"{SessionPrefix}{sessionId}";
+        var sessionKey = $"{_scopePrefix}{SessionPrefix}{sessionId}";
         var session = await _cache.GetAsync<KyrolusUserSession>(sessionKey, cancellationToken).ConfigureAwait(false);
         if (session is null)
         {
@@ -67,7 +68,7 @@ public sealed class KyrolusCacheSessionStore(IKyrolusCacheProvider cacheProvider
 
         if (!session.IsRevoked)
         {
-            var revokedTombstone = await _cache.GetAsync<bool?>($"{RevokedSessionPrefix}{sessionId}", cancellationToken).ConfigureAwait(false);
+            var revokedTombstone = await _cache.GetAsync<bool?>($"{_scopePrefix}{RevokedSessionPrefix}{sessionId}", cancellationToken).ConfigureAwait(false);
             if (revokedTombstone == true)
             {
                 session.IsRevoked = true;
@@ -76,7 +77,7 @@ public sealed class KyrolusCacheSessionStore(IKyrolusCacheProvider cacheProvider
 
             if (!string.IsNullOrWhiteSpace(session.UserId))
             {
-                var watermark = await _cache.GetAsync<UserRevocationWatermark>($"{UserRevocationWatermarkPrefix}{session.UserId}", cancellationToken).ConfigureAwait(false);
+                var watermark = await _cache.GetAsync<UserRevocationWatermark>($"{_scopePrefix}{UserRevocationWatermarkPrefix}{session.UserId}", cancellationToken).ConfigureAwait(false);
                 if (watermark is not null &&
                     session.CreatedAt.UtcTicks <= watermark.RevokedBeforeTicks &&
                     !string.Equals(session.SessionId, watermark.ExceptSessionId, StringComparison.Ordinal))
@@ -96,7 +97,7 @@ public sealed class KyrolusCacheSessionStore(IKyrolusCacheProvider cacheProvider
             return [];
         }
 
-        var userKey = $"{UserSessionsPrefix}{userId}";
+        var userKey = $"{_scopePrefix}{UserSessionsPrefix}{userId}";
         var sessionIds = await _cache.GetAsync<List<string>>(userKey, cancellationToken).ConfigureAwait(false);
         if (sessionIds is null || sessionIds.Count == 0)
         {
@@ -171,13 +172,13 @@ public sealed class KyrolusCacheSessionStore(IKyrolusCacheProvider cacheProvider
         if (ttl > TimeSpan.Zero)
         {
             // Re-check revocation tombstone right before write to prevent resurrecting a concurrently revoked session.
-            var revokedTombstone = await _cache.GetAsync<bool?>($"{RevokedSessionPrefix}{sessionId}", cancellationToken).ConfigureAwait(false);
+            var revokedTombstone = await _cache.GetAsync<bool?>($"{_scopePrefix}{RevokedSessionPrefix}{sessionId}", cancellationToken).ConfigureAwait(false);
             if (revokedTombstone == true)
             {
                 return;
             }
 
-            var sessionKey = $"{SessionPrefix}{sessionId}";
+            var sessionKey = $"{_scopePrefix}{SessionPrefix}{sessionId}";
             await _cache.SetAsync(sessionKey, session, ttl, cancellationToken).ConfigureAwait(false);
         }
     }
@@ -198,12 +199,12 @@ public sealed class KyrolusCacheSessionStore(IKyrolusCacheProvider cacheProvider
         }
 
         // Write immutable tombstone first so concurrent UpdateActivityAsync cannot resurrect the session.
-        await _cache.SetAsync($"{RevokedSessionPrefix}{sessionId}", true, tombstoneTtl, cancellationToken).ConfigureAwait(false);
+        await _cache.SetAsync($"{_scopePrefix}{RevokedSessionPrefix}{sessionId}", true, tombstoneTtl, cancellationToken).ConfigureAwait(false);
 
         if (session is not null)
         {
             session.IsRevoked = true;
-            var sessionKey = $"{SessionPrefix}{sessionId}";
+            var sessionKey = $"{_scopePrefix}{SessionPrefix}{sessionId}";
             await _cache.SetAsync(sessionKey, session, tombstoneTtl, cancellationToken).ConfigureAwait(false);
         }
     }
@@ -212,12 +213,27 @@ public sealed class KyrolusCacheSessionStore(IKyrolusCacheProvider cacheProvider
     {
         if (string.IsNullOrWhiteSpace(userId)) return;
 
-        // Record a per-user revocation watermark so even orphaned or concurrently-created sessions
-        // missing from the per-user list cannot survive RevokeAllUserSessionsAsync.
-        var watermark = new UserRevocationWatermark(DateTimeOffset.UtcNow.UtcTicks, exceptSessionId);
-        await _cache.SetAsync($"{UserRevocationWatermarkPrefix}{userId}", watermark, TimeSpan.FromDays(365), cancellationToken).ConfigureAwait(false);
+        // Record a per-user revocation watermark monotonically so even orphaned or concurrently-created
+        // sessions missing from the per-user list cannot survive RevokeAllUserSessionsAsync.
+        var nowTicks = DateTimeOffset.UtcNow.UtcTicks;
+        var watermarkKey = $"{_scopePrefix}{UserRevocationWatermarkPrefix}{userId}";
+        var userLock = _userLocks.GetOrAdd(userId, static _ => new SemaphoreSlim(1, 1));
+        await userLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var existing = await _cache.GetAsync<UserRevocationWatermark>(watermarkKey, cancellationToken).ConfigureAwait(false);
+            if (existing is null || nowTicks >= existing.RevokedBeforeTicks)
+            {
+                var watermark = new UserRevocationWatermark(nowTicks, exceptSessionId);
+                await _cache.SetAsync(watermarkKey, watermark, TimeSpan.FromDays(365), cancellationToken).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            userLock.Release();
+        }
 
-        var userKey = $"{UserSessionsPrefix}{userId}";
+        var userKey = $"{_scopePrefix}{UserSessionsPrefix}{userId}";
         var sessionIds = await _cache.GetAsync<List<string>>(userKey, cancellationToken).ConfigureAwait(false);
         if (sessionIds is null) return;
 
