@@ -77,7 +77,7 @@ public sealed class FluentValidationRequestValidator<TRequest>(IServiceProvider 
 
     /// <summary>
     /// Translates one FluentValidation <see cref="ValidationFailure"/> into a <see cref="KyrolusValidationFailure"/>,
-    /// resolving its RuleSet via <paramref name="descriptor"/> (see <see cref="ResolveDeclaredRuleSets"/>) and its
+    /// resolving its RuleSet via <c>descriptor</c> (see <see cref="ResolveDeclaredRuleSets"/>) and its
     /// Groups/Metadata from <see cref="ValidationFailure.CustomState"/> (see <see cref="ResolveGroups"/>/<see cref="BuildMetadata"/>).
     /// </summary>
     private static readonly string[] SensitivePropertyKeywords =

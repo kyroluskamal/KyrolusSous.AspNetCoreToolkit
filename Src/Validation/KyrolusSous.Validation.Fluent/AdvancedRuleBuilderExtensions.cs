@@ -318,7 +318,7 @@ public static class AdvancedRuleBuilderExtensions
         }
     }
 
-    /// <summary>Maximum Base64 input length accepted by <see cref="IsBase64Valid"/> to prevent large pooled/LOH allocations.</summary>
+    /// <summary>Maximum Base64 input length accepted by <see cref="IsBase64Valid(string?)"/> to prevent large pooled/LOH allocations.</summary>
     public const int DefaultMaxBase64Length = 1_048_576;
 
     /// <summary>

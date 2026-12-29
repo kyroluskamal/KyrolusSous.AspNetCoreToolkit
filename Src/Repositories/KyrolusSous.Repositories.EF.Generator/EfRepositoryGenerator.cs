@@ -999,7 +999,7 @@ namespace KyrolusSous.Repositories.EF.Generator
                                 return ExecuteWithNotificationsAsync(nameof(BulkInsertAsync), entities, async (ct) =>
                                 {
                                     var collection = entities as ICollection<{{{T(request.EntityType)}}}> ?? entities.ToList();
-                                    if (bulkExecutor is not null && globalQueryFilter is null && !softDeleteEnabled)
+                                    if (bulkExecutor is not null && globalQueryFilter is null && !({{{request.EnableSoftDelete.ToString().ToLowerInvariant()}}} || (policy?.EnableSoftDeleteDefault ?? false)))
                                     {
                                         var affected = await bulkExecutor.BulkInsertAsync(collection, ct).ConfigureAwait(false);
                                         if (cache is not null) await InvalidateCachesAsync(collection, ct).ConfigureAwait(false);
@@ -1019,7 +1019,7 @@ namespace KyrolusSous.Repositories.EF.Generator
                                 return ExecuteWithNotificationsAsync(nameof(BulkUpsertAsync), entities, async (ct) =>
                                 {
                                     var collection = entities as ICollection<{{{T(request.EntityType)}}}> ?? entities.ToList();
-                                    if (bulkExecutor is not null && globalQueryFilter is null && !softDeleteEnabled)
+                                    if (bulkExecutor is not null && globalQueryFilter is null && !({{{request.EnableSoftDelete.ToString().ToLowerInvariant()}}} || (policy?.EnableSoftDeleteDefault ?? false)))
                                     {
                                         var affected = await bulkExecutor.BulkUpsertAsync(collection, matchOn, ct).ConfigureAwait(false);
                                         if (cache is not null) await InvalidateCachesAsync(collection, ct).ConfigureAwait(false);
@@ -1053,7 +1053,7 @@ namespace KyrolusSous.Repositories.EF.Generator
                                         affectedKeys = await query.Select(e => new object?[] { {{{string.Join(", ", request.KeyPropertyNames.Select(n => $"e.{n}"))}}} }).ToListAsync(cancellationToken).ConfigureAwait(false);
                                     }
                                     int affected;
-                                    if (bulkExecutor is not null && globalQueryFilter is null && !softDeleteEnabled)
+                                    if (bulkExecutor is not null && globalQueryFilter is null && !({{{request.EnableSoftDelete.ToString().ToLowerInvariant()}}} || (policy?.EnableSoftDeleteDefault ?? false)))
                                     {
                                         affected = await bulkExecutor.ExecuteUpdateAsync(filter, setPropertyCalls, effectiveSplit, ct).ConfigureAwait(false);
                                     }
@@ -1089,7 +1089,7 @@ namespace KyrolusSous.Repositories.EF.Generator
                                         affectedKeys = await query.Select(e => new object?[] { {{{string.Join(", ", request.KeyPropertyNames.Select(n => $"e.{n}"))}}} }).ToListAsync(cancellationToken).ConfigureAwait(false);
                                     }
                                     int affected;
-                                    if (bulkExecutor is not null && globalQueryFilter is null && !softDeleteEnabled)
+                                    if (bulkExecutor is not null && globalQueryFilter is null && !({{{request.EnableSoftDelete.ToString().ToLowerInvariant()}}} || (policy?.EnableSoftDeleteDefault ?? false)))
                                     {
                                         affected = await bulkExecutor.ExecuteDeleteAsync(filter, effectiveSplit, ct).ConfigureAwait(false);
                                     }
