@@ -34,6 +34,7 @@ public static partial class RepositoryRuntimeDiagnostics
         var key = $"kyrolus:diag:dataprotection:{unique}";
         var stringKey = $"{key}:string";
         var channel = $"kyrolus:diag:dataprotection:{unique}:channel";
+        var signingKey = $"diag-signing-key-{unique}";
 
         using var publisherConnection = await ConnectRedisAsync(redisConnectionString).ConfigureAwait(false);
         using var listenerConnection = await ConnectRedisAsync(redisConnectionString).ConfigureAwait(false);
@@ -53,6 +54,7 @@ public static partial class RepositoryRuntimeDiagnostics
                 {
                     options.Channel = channel;
                     options.IncludeApplicationNameInChannel = true;
+                    options.SigningKey = signingKey;
                 });
 
             using var publisherProvider = publisherServices.BuildServiceProvider();
@@ -113,6 +115,7 @@ public static partial class RepositoryRuntimeDiagnostics
                 {
                     options.Channel = channel;
                     options.IncludeApplicationNameInChannel = true;
+                    options.SigningKey = signingKey;
                 });
 
             using var listenerProvider = listenerServices.BuildServiceProvider();
@@ -137,19 +140,26 @@ public static partial class RepositoryRuntimeDiagnostics
                 "Redis data protection runtime should publish and receive key-ring refresh notifications.",
                 ref checks);
 
-            var rawChannel = RedisChannel.Literal(BuildKeyRingChannel(channel, applicationName));
+            var rawChannelText = BuildKeyRingChannel(channel, applicationName);
+            var rawChannel = RedisChannel.Literal(rawChannelText);
             var unknownSignal = await ListenForKeyRingSignalAsync(
                 listenerNotifier,
                 async () =>
                 {
                     await publisherConnection.GetSubscriber().PublishAsync(rawChannel, "bad-payload").ConfigureAwait(false);
-                    var payload = string.Join(
+                    var body = string.Join(
                         '|',
                         Uri.EscapeDataString(applicationName),
                         Uri.EscapeDataString("raw-instance"),
                         DateTimeOffset.UtcNow.UtcTicks.ToString(CultureInfo.InvariantCulture),
                         "999");
-                    await publisherConnection.GetSubscriber().PublishAsync(rawChannel, payload).ConfigureAwait(false);
+                    // Unsigned payload must be ignored when RequireSignedSignals is true.
+                    await publisherConnection.GetSubscriber().PublishAsync(rawChannel, body).ConfigureAwait(false);
+                    var mac = Convert.ToBase64String(
+                        System.Security.Cryptography.HMACSHA256.HashData(
+                            Encoding.UTF8.GetBytes(signingKey),
+                            Encoding.UTF8.GetBytes($"v2|{rawChannelText}|{body}")));
+                    await publisherConnection.GetSubscriber().PublishAsync(rawChannel, $"v2|{body}|{mac}").ConfigureAwait(false);
                 },
                 cancellationToken).ConfigureAwait(false);
             Require(

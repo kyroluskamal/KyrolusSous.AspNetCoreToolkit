@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 using KyrolusSous.DataProtection.Abstractions;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -27,8 +29,8 @@ public sealed class KyrolusRedisKeyRingRefreshNotifier(
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var payload = Serialize(signal);
         var channel = GetChannel();
+        var payload = Serialize(signal, channel.ToString());
         await connection.GetSubscriber().PublishAsync(channel, payload).ConfigureAwait(false);
     }
 
@@ -37,13 +39,15 @@ public sealed class KyrolusRedisKeyRingRefreshNotifier(
         CancellationToken cancellationToken = default)
     {
         if (handler is null) throw new ArgumentNullException(nameof(handler));
+        _ = GetSigningKeyBytes();
 
         var channel = GetChannel();
+        var channelNameText = channel.ToString();
         var subscriber = connection.GetSubscriber();
 
         await subscriber.SubscribeAsync(channel, (channelName, value) =>
         {
-            _ = HandleMessageAsync(value, handler, cancellationToken);
+            _ = HandleMessageAsync(channelNameText, value, handler, cancellationToken);
         }).ConfigureAwait(false);
 
         try
@@ -57,13 +61,14 @@ public sealed class KyrolusRedisKeyRingRefreshNotifier(
     }
 
     private async Task HandleMessageAsync(
+        string channelName,
         RedisValue value,
         Func<KyrolusKeyRingRefreshSignal, CancellationToken, Task> handler,
         CancellationToken cancellationToken)
     {
         try
         {
-            if (!TryDeserialize(value, out var signal))
+            if (!TryDeserialize(value, channelName, out var signal))
             {
                 return;
             }
@@ -88,21 +93,32 @@ public sealed class KyrolusRedisKeyRingRefreshNotifier(
         return new RedisChannel(channel, RedisChannel.PatternMode.Literal);
     }
 
-    private static string Serialize(KyrolusKeyRingRefreshSignal signal)
+    private string Serialize(KyrolusKeyRingRefreshSignal signal, string channelName)
     {
-        return string.Join(
+        var body = string.Join(
             '|',
             Escape(signal.ApplicationName),
             Escape(signal.InstanceId),
             signal.OccurredAt.UtcTicks.ToString(CultureInfo.InvariantCulture),
             ((int)signal.Reason).ToString(CultureInfo.InvariantCulture));
+
+        var keyBytes = GetSigningKeyBytes();
+        if (keyBytes is null)
+        {
+            return body;
+        }
+
+        var mac = ComputeSignature(keyBytes, channelName, body);
+        return $"{SignedPrefix}|{body}|{mac}";
     }
 
+    private const string SignedPrefix = "v2";
     private const int MaxMessageLength = 4096;
     private const int MaxIdentifierLength = 256;
 
-    private static bool TryDeserialize(
+    private bool TryDeserialize(
         RedisValue value,
+        string channelName,
         out KyrolusKeyRingRefreshSignal signal)
     {
         signal = default!;
@@ -118,7 +134,32 @@ public sealed class KyrolusRedisKeyRingRefreshNotifier(
             return false;
         }
 
-        var parts = raw.Split('|', 4);
+        var keyBytes = GetSigningKeyBytes();
+        string body;
+        if (keyBytes is not null)
+        {
+            var signedParts = raw.Split('|');
+            if (signedParts.Length != 6 || !string.Equals(signedParts[0], SignedPrefix, StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            body = string.Join('|', signedParts[1], signedParts[2], signedParts[3], signedParts[4]);
+            var providedMac = signedParts[5];
+            var expectedMac = ComputeSignature(keyBytes, channelName, body);
+            if (!CryptographicOperations.FixedTimeEquals(
+                    Encoding.ASCII.GetBytes(expectedMac),
+                    Encoding.ASCII.GetBytes(providedMac)))
+            {
+                return false;
+            }
+        }
+        else
+        {
+            body = raw;
+        }
+
+        var parts = body.Split('|', 4);
         if (parts.Length < 4)
         {
             return false;
@@ -151,6 +192,29 @@ public sealed class KyrolusRedisKeyRingRefreshNotifier(
             new DateTimeOffset(ticks, TimeSpan.Zero),
             reason);
         return true;
+    }
+
+    private byte[]? GetSigningKeyBytes()
+    {
+        if (!string.IsNullOrWhiteSpace(redisOptions.SigningKey))
+        {
+            return Encoding.UTF8.GetBytes(redisOptions.SigningKey);
+        }
+
+        if (redisOptions.RequireSignedSignals)
+        {
+            throw new InvalidOperationException(
+                "KyrolusRedisKeyRingRefreshOptions.SigningKey must be configured when RequireSignedSignals is true.");
+        }
+
+        return null;
+    }
+
+    private static string ComputeSignature(byte[] keyBytes, string channelName, string body)
+    {
+        var input = Encoding.UTF8.GetBytes($"{SignedPrefix}|{channelName}|{body}");
+        var hash = HMACSHA256.HashData(keyBytes, input);
+        return Convert.ToBase64String(hash);
     }
 
     private static string SanitizeIdentifier(string value)
