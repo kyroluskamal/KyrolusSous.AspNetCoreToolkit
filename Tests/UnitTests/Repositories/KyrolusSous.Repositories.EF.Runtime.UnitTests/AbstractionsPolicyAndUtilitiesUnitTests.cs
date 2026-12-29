@@ -42,19 +42,24 @@ public sealed class AbstractionsPolicyAndUtilitiesUnitTests
         policy.GetDefaultIncludeProperties<SampleEntity>().ShouldBeEmpty();
     }
 
-    [Fact(DisplayName = "Expression fingerprint evaluates captured closure values to constants")]
+    [Fact(DisplayName = "Expression fingerprint hashes captured closure values into SHA-256 digest")]
     public void ExpressionFingerprint_ClosureValues_AreInFingerprint()
     {
         var threshold = 25;
+        var threshold2 = 30;
         var holder = new { Prefix = "Laptop" };
-        Expression<Func<SampleEntity, bool>> expression = entity =>
+        Expression<Func<SampleEntity, bool>> expression1 = entity =>
             entity.Count > threshold && entity.Name.StartsWith(holder.Prefix);
+        Expression<Func<SampleEntity, bool>> expression2 = entity =>
+            entity.Count > threshold2 && entity.Name.StartsWith(holder.Prefix);
 
-        var fingerprint = KyrolusExpressionFingerprint.Build(expression);
+        var fingerprint1 = KyrolusExpressionFingerprint.Build(expression1);
+        var fingerprint2 = KyrolusExpressionFingerprint.Build(expression2);
 
-        fingerprint.ShouldContain("25");
-        fingerprint.ShouldContain("Laptop");
-        fingerprint.ShouldNotContain("threshold");
+        fingerprint1.Length.ShouldBe(64);
+        fingerprint1.ShouldNotContain("25");
+        fingerprint1.ShouldNotContain("Laptop");
+        fingerprint1.ShouldNotBe(fingerprint2);
     }
 
     [Fact(DisplayName = "Expression fingerprint throws for null expression")]

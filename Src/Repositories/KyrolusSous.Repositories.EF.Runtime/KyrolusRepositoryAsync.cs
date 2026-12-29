@@ -1,3 +1,5 @@
+using KyrolusSous.Repositories.EF.Abstractions.MultiTenancy;
+
 namespace KyrolusSous.Repositories.EF.Runtime;
 /// <summary>
 /// Generic repository implementation that mirrors the generated repository features:
@@ -140,30 +142,39 @@ public class KyrolusRepositoryAsync<
         if (filter is null
             || (filter.Body is ConstantExpression c && c.Value is bool b && b))
             throw new ArgumentException("Compiled queries require a non-trivial filter. Use GetAllAsync for unfiltered queries.", nameof(filter));
-        var requestedNoTracking = asNoTracking ?? asNoTrackingDefault;
-        var requestedSplit = useSplitQuery ?? splitQueryDefault;
-        var useSoftDelete = softDeleteEnabled && !string.IsNullOrWhiteSpace(softDeleteProperty);
-        var defaultIncludeProperties = policyDefaultIncludeProperties;
-        var defaultIncludesKey = GetDefaultIncludesKey();
-        var filterFingerprint = KyrolusExpressionFingerprint.Build(filter);
-        if (globalQueryFilter is not null)
-        {
-            var items = await GetAllAsync(filter, null, asNoTracking, useSplitQuery, cancellationToken).ConfigureAwait(false);
-            return [.. items];
-        }
-
-        var filteredKey = (typeof(TEntity), useSoftDelete, softDeleteProperty, defaultIncludesKey, filterFingerprint, requestedNoTracking, requestedSplit);
-        var filteredDel = CompiledGetAllFiltered.GetOrAdd(filteredKey, _ =>
-            BuildCompiledGetAllFiltered(
-                useSoftDelete,
-                softDeleteProperty,
-                defaultIncludeProperties,
-                filter,
-                requestedNoTracking,
-                requestedSplit));
 
         return await ExecuteWithNotificationsAsync(nameof(GetAllCompiledAsync), filter, async (ct) =>
         {
+            var requestedNoTracking = asNoTracking ?? asNoTrackingDefault;
+            var requestedSplit = useSplitQuery ?? splitQueryDefault;
+            var useSoftDelete = softDeleteEnabled && !string.IsNullOrWhiteSpace(softDeleteProperty);
+            var defaultIncludeProperties = policyDefaultIncludeProperties;
+            var defaultIncludesKey = GetDefaultIncludesKey();
+            var filterFingerprint = KyrolusExpressionFingerprint.Build(filter);
+            if (globalQueryFilter is not null)
+            {
+                var items = await GetAllAsync(filter, null, asNoTracking, useSplitQuery, ct).ConfigureAwait(false);
+                return [.. items];
+            }
+
+            var filteredKey = (typeof(TEntity), useSoftDelete, softDeleteProperty, defaultIncludesKey, filterFingerprint, requestedNoTracking, requestedSplit);
+            if (!CompiledGetAllFiltered.TryGetValue(filteredKey, out var filteredDel))
+            {
+                if (CompiledGetAllFiltered.Count >= 256)
+                {
+                    var unbounded = await GetAllAsync(filter, null, asNoTracking, useSplitQuery, ct).ConfigureAwait(false);
+                    return [.. unbounded];
+                }
+                filteredDel = CompiledGetAllFiltered.GetOrAdd(filteredKey, _ =>
+                    BuildCompiledGetAllFiltered(
+                        useSoftDelete,
+                        softDeleteProperty,
+                        defaultIncludeProperties,
+                        filter,
+                        requestedNoTracking,
+                        requestedSplit));
+            }
+
             var cachePolicy = await ResolveCachePolicyAsync(nameof(GetAllCompiledAsync), ct).ConfigureAwait(false);
             if (cache is not null && IsReadCacheAllowed(nameof(GetAllCompiledAsync), cachePolicy))
             {
@@ -181,8 +192,8 @@ public class KyrolusRepositoryAsync<
             }
 
             var asyncQueryFallback = filteredDel(db);
-            return await asyncQueryFallback.ToListAsync(cancellationToken).ConfigureAwait(false);
-        }, (e) => new { filter, e.Count }, ex => new { Exception = ex.Message }, cancellationToken).ConfigureAwait(false);
+            return await asyncQueryFallback.ToListAsync(ct).ConfigureAwait(false);
+        }, (e) => new { filter, e.Count }, ex => new { ExceptionType = ex.GetType().Name }, cancellationToken).ConfigureAwait(false);
     }
     #endregion
 
@@ -260,6 +271,15 @@ public class KyrolusRepositoryAsync<
         {
             var property = entityType.FindProperty(update.Key)
                 ?? throw new InvalidOperationException($"Property '{update.Key}' not found on '{typeof(TEntity).Name}'.");
+            if (property.IsPrimaryKey()
+                || property.IsShadowProperty()
+                || property.IsConcurrencyToken
+                || (!string.IsNullOrWhiteSpace(softDeleteProperty) && string.Equals(property.Name, softDeleteProperty, StringComparison.OrdinalIgnoreCase))
+                || (!string.IsNullOrWhiteSpace(rowVersionProperty) && string.Equals(property.Name, rowVersionProperty, StringComparison.OrdinalIgnoreCase))
+                || (typeof(IKyrolusTenantScopedEntity).IsAssignableFrom(typeof(TEntity)) && string.Equals(property.Name, nameof(IKyrolusTenantScopedEntity.TenantId), StringComparison.OrdinalIgnoreCase)))
+            {
+                throw new InvalidOperationException($"Property '{property.Name}' cannot be modified via patch on '{typeof(TEntity).Name}'.");
+            }
             var targetProp = entry.Property(property.Name);
             targetProp.CurrentValue = update.Value;
             targetProp.IsModified = true;
@@ -409,7 +429,7 @@ public class KyrolusRepositoryAsync<
         var pageNumber = specification.PageNumber;
         var pageSize = specification.PageSize;
         if (pageNumber <= 0) throw new ArgumentOutOfRangeException(nameof(specification), "PageNumber must be greater than 0.");
-        if (pageSize <= 0) throw new ArgumentOutOfRangeException(nameof(specification), "PageSize must be greater than 0.");
+        if (pageSize <= 0 || pageSize > 1000) throw new ArgumentOutOfRangeException(nameof(specification), "PageSize must be between 1 and 1000.");
 
         return await ExecuteWithNotificationsAsync($"{nameof(GetPagedAsync)}.Spec", (specification.PageNumber, specification.PageSize), async ct =>
         {
@@ -418,13 +438,16 @@ public class KyrolusRepositoryAsync<
                 specification is IKyrolusHasSplitQuery split && split.UseSplitQuery, specification.IncludeDeleted,
                 specification.Includes)).ConfigureAwait(false);
             var total = await query.CountAsync(ct).ConfigureAwait(false);
+            var offset = (long)(pageNumber - 1) * pageSize;
+            if (offset > int.MaxValue)
+                return ((IReadOnlyList<TResult>)[], total);
             var items = await query
-                .Skip((pageNumber - 1) * pageSize)
+                .Skip((int)offset)
                 .Take(pageSize)
                 .Select(specification.Selector)
                 .ToListAsync(ct).ConfigureAwait(false);
             return (items, total);
-        }, (items) => (specification.PageNumber, specification.PageSize), ex => new { Exception = ex.Message }, cancellationToken).ConfigureAwait(false);
+        }, (items) => (specification.PageNumber, specification.PageSize), ex => new { ExceptionType = ex.GetType().Name }, cancellationToken).ConfigureAwait(false);
     }
 
     [RequiresUnreferencedCode("Uses expression tree builders; referenced members must be preserved when trimming.")]
@@ -438,7 +461,7 @@ public class KyrolusRepositoryAsync<
         ArgumentNullException.ThrowIfNull(specification);
         var effectivePageNumber = specification.PageNumber > 0 ? specification.PageNumber : 1;
         var effectivePageSize = specification.PageSize > 0 ? specification.PageSize : policy.DefaultPageSize ?? 0;
-        if (effectivePageSize <= 0) throw new ArgumentOutOfRangeException(nameof(specification), "Page size must be greater than 0 or provided via policy.");
+        if (effectivePageSize <= 0 || effectivePageSize > 1000) throw new ArgumentOutOfRangeException(nameof(specification), "Page size must be between 1 and 1000 or provided via policy.");
 
         return await ExecuteWithNotificationsAsync(nameof(GetPagedWithDefaultsAsync), (effectivePageNumber, effectivePageSize), async ct =>
         {
@@ -449,12 +472,15 @@ public class KyrolusRepositoryAsync<
                     : specification.Includes;
             var query = await CalculateQueryAsync(new CalculateQueryCommand([filter, specification.Filter], [orderBy, specification.OrderBy], null, null, asNoTracking, useSplitQuery, specification.IncludeDeleted, explicitIncludes)).ConfigureAwait(false);
             var total = await query.CountAsync(ct).ConfigureAwait(false);
+            var offset = (long)(effectivePageNumber - 1) * effectivePageSize;
+            if (offset > int.MaxValue)
+                return ((IReadOnlyList<TEntity>)[], total);
             var items = await query
-                .Skip((effectivePageNumber - 1) * effectivePageSize)
+                .Skip((int)offset)
                 .Take(effectivePageSize)
                 .ToListAsync(ct).ConfigureAwait(false);
             return (items, total);
-        }, (items) => (effectivePageNumber, effectivePageSize), ex => new { Exception = ex.Message }, cancellationToken).ConfigureAwait(false);
+        }, (items) => (effectivePageNumber, effectivePageSize), ex => new { ExceptionType = ex.GetType().Name }, cancellationToken).ConfigureAwait(false);
     }
     #endregion
 
@@ -469,17 +495,17 @@ public class KyrolusRepositoryAsync<
         return await ExecuteWithNotificationsAsync(nameof(ExecuteUpdateAsync), filter, async ct =>
         {
             var effectiveSplit = useSplitQuery ?? splitQueryDefault;
-            if (bulkExecutor is not null)
+            if (bulkExecutor is not null && globalQueryFilter is null && !softDeleteEnabled)
             {
-                var count = await bulkExecutor.ExecuteUpdateAsync(filter, setPropertyCalls, effectiveSplit, cancellationToken).ConfigureAwait(false);
-                await InvalidateListCachesAsync(cancellationToken).ConfigureAwait(false);
+                var count = await bulkExecutor.ExecuteUpdateAsync(filter, setPropertyCalls, effectiveSplit, ct).ConfigureAwait(false);
+                await InvalidateListCachesAsync(ct).ConfigureAwait(false);
                 return count;
             }
-            var query = await CalculateQueryAsync(new CalculateQueryCommand([filter], null, null, null, false, effectiveSplit, false));
-            var result = await query.ExecuteUpdateAsync(setPropertyCalls, cancellationToken).ConfigureAwait(false);
-            await InvalidateListCachesAsync(cancellationToken).ConfigureAwait(false);
+            var query = await CalculateQueryAsync(new CalculateQueryCommand([filter], null, null, null, false, effectiveSplit, false)).ConfigureAwait(false);
+            var result = await query.ExecuteUpdateAsync(setPropertyCalls, ct).ConfigureAwait(false);
+            await InvalidateListCachesAsync(ct).ConfigureAwait(false);
             return result;
-        }, e => filter, ex => new { Exception = ex.Message }, cancellationToken).ConfigureAwait(false);
+        }, e => filter, ex => new { ExceptionType = ex.GetType().Name }, cancellationToken).ConfigureAwait(false);
     }
 
     [RequiresUnreferencedCode("Uses expression tree builders; referenced members must be preserved when trimming.")]
@@ -487,7 +513,7 @@ public class KyrolusRepositoryAsync<
     => await ExecuteWithNotificationsAsync(nameof(ExecuteDeleteAsync), filter, async ct =>
     {
         var effectiveSplit = useSplitQuery ?? splitQueryDefault;
-        if (bulkExecutor is not null)
+        if (bulkExecutor is not null && globalQueryFilter is null && !softDeleteEnabled)
         {
             var count = await bulkExecutor.ExecuteDeleteAsync(filter, effectiveSplit, ct).ConfigureAwait(false);
             await InvalidateListCachesAsync(ct).ConfigureAwait(false);
@@ -497,7 +523,7 @@ public class KyrolusRepositoryAsync<
         var result = await query.ExecuteDeleteAsync(ct).ConfigureAwait(false);
         await InvalidateListCachesAsync(ct).ConfigureAwait(false);
         return result;
-    }, e => filter, ex => new { Exception = ex.Message }, cancellationToken).ConfigureAwait(false);
+    }, e => filter, ex => new { ExceptionType = ex.GetType().Name }, cancellationToken).ConfigureAwait(false);
     #endregion
 
     #region Try* wrappers
@@ -883,8 +909,11 @@ public class KyrolusRepositoryAsync<
     private string? ResolveCacheScope()
     {
         if (cacheKeyContext is null) return null;
-        if (!string.IsNullOrWhiteSpace(cacheKeyContext.ScopeKey)) return cacheKeyContext.ScopeKey;
-        if (!string.IsNullOrWhiteSpace(cacheKeyContext.TenantId)) return $"tenant={cacheKeyContext.TenantId}";
+        var hasScope = !string.IsNullOrWhiteSpace(cacheKeyContext.ScopeKey);
+        var hasTenant = !string.IsNullOrWhiteSpace(cacheKeyContext.TenantId);
+        if (hasScope && hasTenant) return $"tenant={cacheKeyContext.TenantId}|scope={cacheKeyContext.ScopeKey}";
+        if (hasScope) return cacheKeyContext.ScopeKey;
+        if (hasTenant) return $"tenant={cacheKeyContext.TenantId}";
         return null;
     }
 
@@ -948,9 +977,15 @@ public class KyrolusRepositoryAsync<
     private static IQueryable<TEntity> ApplyIncludeProperties(IQueryable<TEntity> query, List<string>? includeProperties)
     {
         if (includeProperties is not { Count: > 0 }) return query;
+        if (includeProperties.Count > KyrolusEFRepositoryBase<TEntity>.MaxIncludePaths)
+            throw new ArgumentException($"Include path count exceeds maximum of {KyrolusEFRepositoryBase<TEntity>.MaxIncludePaths}.", nameof(includeProperties));
         foreach (var includeProperty in includeProperties)
         {
             if (string.IsNullOrWhiteSpace(includeProperty)) continue;
+            if (includeProperty.Length > KyrolusEFRepositoryBase<TEntity>.MaxIncludePathLength)
+                throw new ArgumentException($"Include path exceeds maximum length of {KyrolusEFRepositoryBase<TEntity>.MaxIncludePathLength}.", nameof(includeProperty));
+            if (includeProperty.Split('.', StringSplitOptions.RemoveEmptyEntries).Length > KyrolusEFRepositoryBase<TEntity>.MaxIncludeDepth)
+                throw new ArgumentException($"Include path exceeds maximum depth of {KyrolusEFRepositoryBase<TEntity>.MaxIncludeDepth}.", nameof(includeProperty));
             query = query.Include(includeProperty);
         }
         return query;
@@ -1147,8 +1182,8 @@ public class KyrolusRepositoryAsync<
         ArgumentException.ThrowIfKeyValuesIsNotValid(cmd.KeyValues, keyPropertyNames.Length);
         return await ExecuteWithNotificationsAsync(cmd.OperationName, cmd.KeyValues, async (ct) =>
                 {
-                    var cachePolicy = await ResolveCachePolicyAsync(cmd.OperationName, cmd.CancellationToken).ConfigureAwait(false);
-                    if (cache is not null && cmd.CachePredicate && IsReadCacheAllowed(cmd.OperationName, cachePolicy))
+                    var cachePolicy = await ResolveCachePolicyAsync(cmd.OperationName, ct).ConfigureAwait(false);
+                    if (cache is not null && globalQueryFilter is null && cmd.CachePredicate && IsReadCacheAllowed(cmd.OperationName, cachePolicy))
                     {
                         var cacheKey = CacheKeyById(cmd.OperationName, cmd.KeyValues!, cachePolicy.KeySuffix);
                         AddIncludeDeeltedKey(ref cacheKey, cmd.IncludeDeleted);
@@ -1170,7 +1205,7 @@ public class KyrolusRepositoryAsync<
                                     cmd.IncludeDeleted, cmd.IncludeProperties,
                                     cmd.IncludeGraph, cmd.IncludeExpressions!, cmd.AsNoTracking,
                                     cmd.UseSplitQuery, cmd.CancellationToken)).ConfigureAwait(false);
-                }, (c) => cmd.KeyValues, ex => ex.Message, cmd.CancellationToken);
+                }, (c) => cmd.KeyValues, ex => ex.GetType().Name, cmd.CancellationToken);
     }
 
     private IQueryable<TEntity> ApplyAllIncludes(
@@ -1278,7 +1313,12 @@ public class KyrolusRepositoryAsync<
         foreach (var targetProp in targetEntry.Properties)
         {
             var property = targetProp.Metadata;
-            if (property.IsPrimaryKey() || property.IsShadowProperty())
+            if (property.IsPrimaryKey()
+                || property.IsShadowProperty()
+                || property.IsConcurrencyToken
+                || (!string.IsNullOrWhiteSpace(softDeleteProperty) && string.Equals(property.Name, softDeleteProperty, StringComparison.OrdinalIgnoreCase))
+                || (!string.IsNullOrWhiteSpace(rowVersionProperty) && string.Equals(property.Name, rowVersionProperty, StringComparison.OrdinalIgnoreCase))
+                || (typeof(IKyrolusTenantScopedEntity).IsAssignableFrom(typeof(TEntity)) && string.Equals(property.Name, nameof(IKyrolusTenantScopedEntity.TenantId), StringComparison.OrdinalIgnoreCase)))
                 continue;
 
             var sourceProp = sourceEntry.Property(property.Name);

@@ -65,9 +65,9 @@ public sealed class KyrolusMartenActivityTracing(string sourceName = "KyrolusSou
             activity.SetTag("elapsed.ms", elapsed.TotalMilliseconds);
             if (exception is not null)
             {
-                activity.SetStatus(ActivityStatusCode.Error, exception.Message);
-                activity.SetTag("exception.type", exception.GetType().FullName);
-                activity.SetTag("exception.message", exception.Message);
+                var exType = exception.GetType().FullName ?? exception.GetType().Name;
+                activity.SetStatus(ActivityStatusCode.Error, exType);
+                activity.SetTag("exception.type", exType);
             }
             else
             {
@@ -114,8 +114,10 @@ public sealed record KyrolusMartenTraceRecord(
     Exception? Exception,
     DateTimeOffset Timestamp);
 
-public sealed class KyrolusMartenInMemoryTracing : IKyrolusMartenTracing
+public sealed class KyrolusMartenInMemoryTracing(int maxRecords = KyrolusMartenInMemoryTracing.DefaultMaxRecords) : IKyrolusMartenTracing
 {
+    public const int DefaultMaxRecords = 10_000;
+    private readonly int maxRecords = maxRecords > 0 ? maxRecords : DefaultMaxRecords;
     private ConcurrentQueue<KyrolusMartenTraceRecord> records = new();
 
     public IDisposable? StartScope(string operation, object? payload = null) => null;
@@ -123,6 +125,7 @@ public sealed class KyrolusMartenInMemoryTracing : IKyrolusMartenTracing
     public Task RecordAsync(string operation, object? payload, TimeSpan elapsed, Exception? exception, CancellationToken cancellationToken = default)
     {
         records.Enqueue(new KyrolusMartenTraceRecord(operation, payload, elapsed, exception, DateTimeOffset.UtcNow));
+        while (records.Count > maxRecords && records.TryDequeue(out _)) { }
         return Task.CompletedTask;
     }
 
@@ -188,7 +191,7 @@ public sealed class KyrolusMartenSamplingTracing : IKyrolusMartenTracing
         if (sampleRate < 0 || sampleRate > 1) throw new ArgumentOutOfRangeException(nameof(sampleRate));
         this.sampleRate = sampleRate;
         this.inner = inner ?? throw new ArgumentNullException(nameof(inner));
-        this.random = random ?? new Random();
+        this.random = random ?? Random.Shared;
     }
 
     public IDisposable? StartScope(string operation, object? payload = null)

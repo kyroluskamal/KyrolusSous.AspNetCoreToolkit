@@ -20,6 +20,7 @@ public static class KyrolusKeysetQueryExtensions
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(specification);
         ArgumentOutOfRangeException.ThrowIfLessThan(specification.PageSize, 1);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(specification.PageSize, 1000);
 
         var query = source;
 
@@ -63,7 +64,7 @@ public static class KyrolusKeysetQueryExtensions
             : query.OrderBy(cursorSelector);
 
         // Fetch PageSize + 1 to determine if subsequent page exists
-        var takeCount = specification.PageSize + 1;
+        var takeCount = checked(specification.PageSize + 1);
         var rawItems = await query.Take(takeCount).ToListAsync(cancellationToken).ConfigureAwait(false);
 
         var hasMore = rawItems.Count > specification.PageSize;

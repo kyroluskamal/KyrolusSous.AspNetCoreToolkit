@@ -4,23 +4,35 @@ namespace KyrolusSous.Repositories.EF.Abstractions.Helpers;
 
 public class KyrolusEFRepositoryBase<TEntity>
 {
+    public const int MaxIncludePaths = 16;
+    public const int MaxIncludePathLength = 256;
+    public const int MaxIncludeDepth = 6;
+
     public static Expression<Func<TEntity, object?>>? BuildIncludeExpression(string propertyPath)
     {
         if (string.IsNullOrWhiteSpace(propertyPath)) return null;
+        if (propertyPath.Length > MaxIncludePathLength)
+            throw new ArgumentException($"Include path exceeds maximum length of {MaxIncludePathLength}.", nameof(propertyPath));
+        var segments = propertyPath.Split('.', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (segments.Length > MaxIncludeDepth)
+            throw new ArgumentException($"Include path exceeds maximum depth of {MaxIncludeDepth}.", nameof(propertyPath));
         var parameter = Expression.Parameter(typeof(TEntity), "e");
         Expression current = parameter;
-        foreach (var segment in propertyPath.Split('.'))
-            current = Expression.PropertyOrField(current, segment);
+        foreach (var segment in segments)
+            current = Expression.Property(current, segment);
 
         var body = Expression.Convert(current, typeof(object));
         return Expression.Lambda<Func<TEntity, object?>>(body, parameter);
     }
     public static Expression<Func<TEntity, object?>>[]? ConvertIncludePropertiesToExpressions(List<string>? includeProperties)
     {
-        return includeProperties?.Select(p => BuildIncludeExpression(p))
+        if (includeProperties is null) return [];
+        if (includeProperties.Count > MaxIncludePaths)
+            throw new ArgumentException($"Include path count exceeds maximum of {MaxIncludePaths}.", nameof(includeProperties));
+        return includeProperties.Select(BuildIncludeExpression)
             .Where(e => e != null)
             .Select(e => e!)
-            .ToArray() ?? [];
+            .ToArray();
     }
     public static Expression<Func<TEntity, bool>> GetPrimaryKeyFromKeyValues(object?[] keyValues, string[] KeyPropertyNames)
     {

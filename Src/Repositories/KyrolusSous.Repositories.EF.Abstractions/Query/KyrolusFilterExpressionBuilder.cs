@@ -7,6 +7,13 @@ namespace KyrolusSous.Repositories.EF.Abstractions.Query;
 
 public static class KyrolusFilterExpressionBuilder
 {
+    public const int MaxFilterLength = 4096;
+    public const int MaxNestingDepth = 24;
+    public const int MaxRecursionDepth = 8;
+    public const int MaxClauses = 32;
+    public const int MaxNavigationDepth = 6;
+    private static readonly AsyncLocal<int> RecursionDepth = new();
+
     public static bool TryBuildFilterExpression<TEntity>(
         string? filter,
         bool caseInsensitive,
@@ -17,11 +24,29 @@ public static class KyrolusFilterExpressionBuilder
         error = null;
         if (string.IsNullOrWhiteSpace(filter)) return true;
 
+        if (filter.Length > MaxFilterLength)
+        {
+            error = $"Filter expression exceeds maximum length of {MaxFilterLength}.";
+            return false;
+        }
+
+        if (RecursionDepth.Value >= MaxRecursionDepth)
+        {
+            error = $"Nested filter recursion exceeds maximum depth of {MaxRecursionDepth}.";
+            return false;
+        }
+
         var parser = new FilterParser<TEntity>(filter, caseInsensitive);
         var body = parser.ParseExpression();
         if (parser.Error is not null)
         {
             error = parser.Error;
+            return false;
+        }
+
+        if (parser.HasTrailingTokens())
+        {
+            error = "Unexpected trailing tokens in filter expression.";
             return false;
         }
 
@@ -35,6 +60,8 @@ public static class KyrolusFilterExpressionBuilder
         private readonly string text;
         private readonly bool caseInsensitive;
         private int index;
+        private int nestingDepth;
+        private int clauseCount;
 
         public FilterParser(string text, bool caseInsensitive)
         {
@@ -46,6 +73,12 @@ public static class KyrolusFilterExpressionBuilder
         public ParameterExpression Parameter { get; }
         public string? Error { get; private set; }
 
+        public bool HasTrailingTokens()
+        {
+            SkipWhitespace();
+            return index < text.Length;
+        }
+
         public Expression? ParseExpression() => ParseOr();
 
         private Expression? ParseOr()
@@ -55,6 +88,11 @@ public static class KyrolusFilterExpressionBuilder
             {
                 SkipWhitespace();
                 if (!TryConsume('|')) break;
+                if (++clauseCount > MaxClauses)
+                {
+                    Error ??= $"Filter exceeds maximum of {MaxClauses} clauses.";
+                    return left;
+                }
                 var right = ParseAnd();
                 if (right is null)
                 {
@@ -73,6 +111,11 @@ public static class KyrolusFilterExpressionBuilder
             {
                 SkipWhitespace();
                 if (!TryConsume(',')) break;
+                if (++clauseCount > MaxClauses)
+                {
+                    Error ??= $"Filter exceeds maximum of {MaxClauses} clauses.";
+                    return left;
+                }
                 var right = ParseFactor();
                 if (right is null)
                 {
@@ -89,7 +132,13 @@ public static class KyrolusFilterExpressionBuilder
             SkipWhitespace();
             if (TryConsume('('))
             {
+                if (++nestingDepth > MaxNestingDepth)
+                {
+                    Error ??= $"Filter nesting exceeds maximum depth of {MaxNestingDepth}.";
+                    return null;
+                }
                 var inner = ParseOr();
+                nestingDepth--;
                 SkipWhitespace();
                 if (!TryConsume(')'))
                 {
@@ -380,6 +429,11 @@ public static class KyrolusFilterExpressionBuilder
         if (segments.Length == 0)
         {
             error = "Property name is required.";
+            return false;
+        }
+        if (segments.Length > MaxNavigationDepth)
+        {
+            error = $"Property path exceeds maximum navigation depth of {MaxNavigationDepth}.";
             return false;
         }
 
@@ -965,10 +1019,18 @@ public static class KyrolusFilterExpressionBuilder
 
         var concrete = generic.MakeGenericMethod(entityType);
         var args = new object?[] { filter, caseInsensitive, null, null };
-        var result = (bool)concrete.Invoke(null, args)!;
-        expression = args[2] as LambdaExpression;
-        error = args[3] as string;
-        return result;
+        RecursionDepth.Value++;
+        try
+        {
+            var result = (bool)concrete.Invoke(null, args)!;
+            expression = args[2] as LambdaExpression;
+            error = args[3] as string;
+            return result;
+        }
+        finally
+        {
+            RecursionDepth.Value--;
+        }
     }
 
     private sealed class ReplaceParameterVisitor(ParameterExpression source, ParameterExpression target) : ExpressionVisitor

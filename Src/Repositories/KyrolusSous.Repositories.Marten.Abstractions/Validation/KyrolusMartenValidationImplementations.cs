@@ -100,7 +100,7 @@ public sealed class KyrolusMartenCollectionCountValidation(int? minCount = null,
     {
         if (payload is null) return Task.CompletedTask;
 
-        if (!TryGetCount(payload, out var count))
+        if (!TryGetCount(payload, maxCount, cancellationToken, out var count))
         {
             if (requireCollection) throw new KyrolusMartenValidationException("Payload must be a collection.");
             return Task.CompletedTask;
@@ -114,7 +114,7 @@ public sealed class KyrolusMartenCollectionCountValidation(int? minCount = null,
         return Task.CompletedTask;
     }
 
-    private static bool TryGetCount(object payload, out int count)
+    private static bool TryGetCount(object payload, int? maxCount, CancellationToken cancellationToken, out int count)
     {
         if (payload is ICollection collection)
         {
@@ -127,7 +127,9 @@ public sealed class KyrolusMartenCollectionCountValidation(int? minCount = null,
             count = 0;
             foreach (var _ in enumerable)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 count++;
+                if (maxCount.HasValue && count > maxCount.Value) break;
                 if (count == int.MaxValue) break;
             }
             return true;

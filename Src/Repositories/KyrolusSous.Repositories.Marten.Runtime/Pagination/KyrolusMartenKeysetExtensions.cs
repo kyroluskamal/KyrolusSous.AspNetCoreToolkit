@@ -23,9 +23,9 @@ public static class KyrolusMartenKeysetExtensions
         ArgumentNullException.ThrowIfNull(query);
         ArgumentNullException.ThrowIfNull(keySelector);
 
-        if (pageSize <= 0)
+        if (pageSize <= 0 || pageSize > 1000)
         {
-            throw new ArgumentOutOfRangeException(nameof(pageSize), "PageSize must be greater than zero.");
+            throw new ArgumentOutOfRangeException(nameof(pageSize), "PageSize must be between 1 and 1000.");
         }
 
         var param = keySelector.Parameters[0];
@@ -48,7 +48,7 @@ public static class KyrolusMartenKeysetExtensions
             ? filteredQuery.OrderByDescending(keySelector)
             : filteredQuery.OrderBy(keySelector);
 
-        var fetched = filteredQuery.Take(pageSize + 1).ToList();
+        var fetched = filteredQuery.Take(checked(pageSize + 1)).ToList();
         var hasNext = fetched.Count > pageSize;
         var items = hasNext ? fetched.Take(pageSize).ToList() : fetched;
 

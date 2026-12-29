@@ -39,9 +39,8 @@ public static class KyrolusTemporalQueryExtensions
                 _temporalBetweenMethod = methods.FirstOrDefault(m => m.Name == "TemporalBetween");
                 _temporalContainedInMethod = methods.FirstOrDefault(m => m.Name == "TemporalContainedIn");
                 _temporalAllMethod = methods.FirstOrDefault(m => m.Name == "TemporalAll");
+                _initialized = true;
             }
-
-            _initialized = true;
         }
     }
 
@@ -60,7 +59,7 @@ public static class KyrolusTemporalQueryExtensions
             return (IQueryable<TEntity>)genericMethod.Invoke(null, [source, utcPointInTime])!;
         }
 
-        return source;
+        throw new NotSupportedException("SQL Server temporal query operator 'TemporalAsOf' is not available.");
     }
 
     /// <summary>
@@ -78,7 +77,7 @@ public static class KyrolusTemporalQueryExtensions
             return (IQueryable<TEntity>)genericMethod.Invoke(null, [source, utcFrom, utcTo])!;
         }
 
-        return source;
+        throw new NotSupportedException("SQL Server temporal query operator 'TemporalBetween' is not available.");
     }
 
     /// <summary>
@@ -96,7 +95,7 @@ public static class KyrolusTemporalQueryExtensions
             return (IQueryable<TEntity>)genericMethod.Invoke(null, [source, utcFrom, utcTo])!;
         }
 
-        return source;
+        throw new NotSupportedException("SQL Server temporal query operator 'TemporalContainedIn' is not available.");
     }
 
     /// <summary>
@@ -114,6 +113,6 @@ public static class KyrolusTemporalQueryExtensions
             return (IQueryable<TEntity>)genericMethod.Invoke(null, [source])!;
         }
 
-        return source;
+        throw new NotSupportedException("SQL Server temporal query operator 'TemporalAll' is not available.");
     }
 }

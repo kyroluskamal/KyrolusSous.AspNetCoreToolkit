@@ -82,14 +82,14 @@ public class KyrolusMartenRepositoryDecorator<TSession, TEntity, TKey> : IKyrolu
         MartenQueryOptions<TEntity>? options,
         Func<IMartenQueryable<TEntity>, IMartenQueryable<TProjection>> selector,
         CancellationToken cancellationToken = default) where TProjection : notnull
-        => inner.QueryAsync(options, selector, cancellationToken);
+        => ExecAsync("Query", () => inner.QueryAsync(options, selector, cancellationToken), options, cancellationToken);
 
     public Task<PageResult<TProjection>> QueryPageAsync<TProjection>(
         MartenQueryOptions<TEntity>? options,
         Func<IMartenQueryable<TEntity>, IMartenQueryable<TProjection>> selector,
         MartenPageRequest? page = null,
         CancellationToken cancellationToken = default) where TProjection : notnull
-        => inner.QueryPageAsync(options, selector, page, cancellationToken);
+        => ExecAsync("QueryPage", () => inner.QueryPageAsync(options, selector, page, cancellationToken), options, cancellationToken);
 
     public Task<PageResult<TEntity>> GetPageAsync(MartenQueryOptions<TEntity>? options = null, MartenPageRequest? page = null, CancellationToken cancellationToken = default)
         => ExecAsync("GetPage", () => inner.GetPageAsync(options, page, cancellationToken), options, cancellationToken);
@@ -116,7 +116,7 @@ public class KyrolusMartenRepositoryDecorator<TSession, TEntity, TKey> : IKyrolu
         => ExecAsync("Patch", () => inner.PatchAsync(id, updates, tenantId, cancellationToken), updates, cancellationToken);
 
     public Task<int> PatchWhereAsync(Expression<Func<TEntity, bool>> filter, Dictionary<string, object> updates, string? tenantId = null, CancellationToken cancellationToken = default)
-        => inner.PatchWhereAsync(filter, updates, tenantId, cancellationToken);
+        => ExecAsync("PatchWhere", () => inner.PatchWhereAsync(filter, updates, tenantId, cancellationToken), updates, cancellationToken);
 
     public Task<bool> RemoveAsync(TEntity entity, Guid? expectedVersion = null, string? tenantId = null, CancellationToken cancellationToken = default)
         => ExecAsync("RemoveEntity", () => inner.RemoveAsync(entity, expectedVersion, tenantId, cancellationToken), entity, cancellationToken);
@@ -125,23 +125,28 @@ public class KyrolusMartenRepositoryDecorator<TSession, TEntity, TKey> : IKyrolu
         => ExecAsync("RemoveById", () => inner.RemoveAsync(id, expectedVersion, tenantId, cancellationToken), id, cancellationToken);
 
     public Task<int> DeleteWhereAsync(Expression<Func<TEntity, bool>> filter, string? tenantId = null, CancellationToken cancellationToken = default)
-        => inner.DeleteWhereAsync(filter, tenantId, cancellationToken);
+        => ExecAsync("DeleteWhere", () => inner.DeleteWhereAsync(filter, tenantId, cancellationToken), filter, cancellationToken);
 
     public Task<bool> RemoveRangeAsync(IEnumerable<TEntity> entities, string? tenantId = null, CancellationToken cancellationToken = default)
-        => inner.RemoveRangeAsync(entities, tenantId, cancellationToken);
+        => ExecAsync("RemoveRange", () => inner.RemoveRangeAsync(entities, tenantId, cancellationToken), entities, cancellationToken);
 
     public Task<bool> ExistAsync(Expression<Func<TEntity, bool>> filter, string? tenantId = null, CancellationToken cancellationToken = default)
-        => inner.ExistAsync(filter, tenantId, cancellationToken);
+        => ExecAsync("Exist", () => inner.ExistAsync(filter, tenantId, cancellationToken), filter, cancellationToken);
 
-    public IAsyncEnumerable<TEntity> StreamAsync(MartenQueryOptions<TEntity>? options = null, CancellationToken cancellationToken = default)
-        => inner.StreamAsync(options, cancellationToken);
+    public async IAsyncEnumerable<TEntity> StreamAsync(MartenQueryOptions<TEntity>? options = null, [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
+    {
+        if (Validation is not null) await Validation.ValidateAsync("Stream", options, cancellationToken).ConfigureAwait(false);
+        if (Authorization is not null && !await Authorization.AuthorizeAsync("Stream", options, cancellationToken).ConfigureAwait(false))
+            throw new UnauthorizedAccessException("Operation 'Stream' not authorized.");
+        await foreach (var item in inner.StreamAsync(options, cancellationToken).ConfigureAwait(false)) yield return item;
+    }
 
     public Task<TResult> ExecuteCompiledQueryAsync<TCompiled, TResult>(TCompiled query, CancellationToken cancellationToken = default) where TCompiled : ICompiledQuery<TEntity, TResult>
-        => inner.ExecuteCompiledQueryAsync<TCompiled, TResult>(query, cancellationToken);
+        => ExecAsync("ExecuteCompiledQuery", () => inner.ExecuteCompiledQueryAsync<TCompiled, TResult>(query, cancellationToken), query, cancellationToken);
 
     public Task<TResult> WithSessionAsync<TResult>(MartenSessionMode mode, Func<TSession, Task<TResult>> work, CancellationToken cancellationToken = default)
-        => inner.WithSessionAsync(mode, work, cancellationToken);
+        => ExecAsync("WithSession", () => inner.WithSessionAsync(mode, work, cancellationToken), mode, cancellationToken);
 
     public Task<int> TransformWhereAsync(Expression<Func<TEntity, bool>> filter, string transformName, object? arguments = null, string? tenantId = null, CancellationToken cancellationToken = default)
-        => inner.TransformWhereAsync(filter, transformName, arguments, tenantId, cancellationToken);
+        => ExecAsync("TransformWhere", () => inner.TransformWhereAsync(filter, transformName, arguments, tenantId, cancellationToken), transformName, cancellationToken);
 }

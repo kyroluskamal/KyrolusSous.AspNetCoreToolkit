@@ -353,7 +353,8 @@ public class KyrolusMartenSoftDeleteRepositoryAsync<TSession, TEntity, TKey>
             return await base.DeleteWhereAsync(filter, tenantId, cancellationToken).ConfigureAwait(false);
         }
 
-        var patch = Session.Patch<TEntity>(filter);
+        var session = ResolveSession(tenantId);
+        var patch = session.Patch<TEntity>(filter);
         patch.Set(isDeletedPropertyName, true);
         return 0;
     }
@@ -363,7 +364,7 @@ public class KyrolusMartenSoftDeleteRepositoryAsync<TSession, TEntity, TKey>
         await EnsurePolicyInitializedAsync(cancellationToken).ConfigureAwait(false);
         RefreshSoftDeletePolicy();
         if (!enabled || string.IsNullOrEmpty(isDeletedPropertyName)) return false;
-        return await RestoreInternalAsync(id, cancellationToken).ConfigureAwait(false);
+        return await RestoreInternalAsync(id, tenantId, cancellationToken).ConfigureAwait(false);
     }
 
     public async Task<bool> RestoreRangeAsync(IEnumerable<TEntity> entities, string? tenantId = null, CancellationToken cancellationToken = default)
@@ -372,11 +373,12 @@ public class KyrolusMartenSoftDeleteRepositoryAsync<TSession, TEntity, TKey>
         await EnsurePolicyInitializedAsync(cancellationToken).ConfigureAwait(false);
         RefreshSoftDeletePolicy();
         if (!enabled || string.IsNullOrEmpty(isDeletedPropertyName)) return false;
+        var session = ResolveSession(tenantId);
         var array = entities.ToArray();
         foreach (var entity in array)
         {
             ApplyProperty(entity, isDeletedPropertyName, false);
-            Session.Store(entity);
+            session.Store(entity);
         }
         await InvalidateCacheAsync(array, tenantId, cancellationToken).ConfigureAwait(false);
         return true;
@@ -388,18 +390,20 @@ public class KyrolusMartenSoftDeleteRepositoryAsync<TSession, TEntity, TKey>
         await EnsurePolicyInitializedAsync(cancellationToken).ConfigureAwait(false);
         RefreshSoftDeletePolicy();
         if (!enabled || string.IsNullOrEmpty(isDeletedPropertyName)) return 0;
-        var patch = Session.Patch<TEntity>(filter);
+        var session = ResolveSession(tenantId);
+        var patch = session.Patch<TEntity>(filter);
         patch.Set(isDeletedPropertyName, false);
         return 0;
     }
 
-    private async Task<bool> RestoreInternalAsync(TKey id, CancellationToken cancellationToken)
+    private async Task<bool> RestoreInternalAsync(TKey id, string? tenantId, CancellationToken cancellationToken)
     {
-        var result = await base.GetByIdAsync(id, new MartenQueryOptions<TEntity>(IncludeSoftDeleted: true), cancellationToken).ConfigureAwait(false);
+        var session = ResolveSession(tenantId);
+        var result = await base.GetByIdAsync(id, new MartenQueryOptions<TEntity>(IncludeSoftDeleted: true, TenantId: tenantId), cancellationToken).ConfigureAwait(false);
         if (result?.Entity is null) return false;
         ApplyProperty(result.Entity, isDeletedPropertyName, false);
-        Session.Store(result.Entity);
-        await InvalidateCacheAsync(id, null, cancellationToken).ConfigureAwait(false);
+        session.Store(result.Entity);
+        await InvalidateCacheAsync(id, tenantId, cancellationToken).ConfigureAwait(false);
         return true;
     }
 }

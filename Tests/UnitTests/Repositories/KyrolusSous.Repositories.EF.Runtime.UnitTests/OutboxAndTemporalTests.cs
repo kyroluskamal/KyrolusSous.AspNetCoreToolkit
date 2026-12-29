@@ -72,10 +72,7 @@ public sealed class OutboxAndTemporalTests
             .Options;
 
         using var context = new TemporalDbContext(options);
-        var asOf = context.Entities.AsOf(DateTime.UtcNow.AddDays(-1));
-        asOf.ShouldNotBeNull();
-
-        var between = context.Entities.Between(DateTime.UtcNow.AddDays(-5), DateTime.UtcNow);
-        between.ShouldNotBeNull();
+        Should.Throw<NotSupportedException>(() => context.Entities.AsOf(DateTime.UtcNow.AddDays(-1)));
+        Should.Throw<NotSupportedException>(() => context.Entities.Between(DateTime.UtcNow.AddDays(-5), DateTime.UtcNow));
     }
 }

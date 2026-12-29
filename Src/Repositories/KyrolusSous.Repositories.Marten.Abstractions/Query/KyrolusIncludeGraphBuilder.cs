@@ -10,12 +10,22 @@ public static class KyrolusIncludeGraphBuilder
             return new IncludeGraph<TEntity>();
         }
 
-        foreach (var path in paths)
+        var limit = Math.Min(paths.Length, KyrolusQueryExpressionBuilder<TEntity>.MaxIncludePaths);
+        for (var i = 0; i < limit; i++)
         {
-            var expression = KyrolusQueryExpressionBuilder<TEntity>.BuildIncludeExpression(path);
-            if (expression is not null)
+            var path = paths[i];
+            if (string.IsNullOrWhiteSpace(path)) continue;
+            try
             {
-                includes.Add(expression);
+                var expression = KyrolusQueryExpressionBuilder<TEntity>.BuildIncludeExpression(path);
+                if (expression is not null)
+                {
+                    includes.Add(expression);
+                }
+            }
+            catch (Exception ex) when (ex is ArgumentException or System.Reflection.AmbiguousMatchException)
+            {
+                // Ignore invalid or shadowed include paths gracefully in builder
             }
         }
 

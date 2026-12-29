@@ -50,7 +50,7 @@ public sealed class KyrolusMartenOperationBlacklistAuthorization : IKyrolusMarte
     private readonly HashSet<string> blocked;
     private readonly bool allowWhenUnknown;
 
-    public KyrolusMartenOperationBlacklistAuthorization(IEnumerable<string> blockedOperations, bool allowWhenUnknown = true, StringComparer? comparer = null)
+    public KyrolusMartenOperationBlacklistAuthorization(IEnumerable<string> blockedOperations, bool allowWhenUnknown = false, StringComparer? comparer = null)
     {
         ArgumentNullException.ThrowIfNull(blockedOperations);
         blocked = new HashSet<string>(blockedOperations, comparer ?? StringComparer.OrdinalIgnoreCase);
@@ -98,7 +98,7 @@ public sealed class KyrolusMartenOperationMapAuthorization(IReadOnlyDictionary<s
     }
 }
 
-public sealed class KyrolusMartenCompositeAllAuthorization(IEnumerable<IKyrolusMartenAuthorization> rules, bool allowWhenEmpty = true) : IKyrolusMartenAuthorization
+public sealed class KyrolusMartenCompositeAllAuthorization(IEnumerable<IKyrolusMartenAuthorization> rules, bool allowWhenEmpty = false) : IKyrolusMartenAuthorization
 {
     private readonly IKyrolusMartenAuthorization[] rules = rules?.ToArray() ?? throw new ArgumentNullException(nameof(rules));
     private readonly bool allowWhenEmpty = allowWhenEmpty;
@@ -133,7 +133,7 @@ public sealed class KyrolusMartenCompositeAnyAuthorization(IEnumerable<IKyrolusM
 public sealed class KyrolusMartenTargetTypeAuthorization(
     IReadOnlyDictionary<Type, IKyrolusMartenAuthorization> map,
     IKyrolusMartenAuthorization? fallback = null,
-    bool allowWhenNoTarget = true) : IKyrolusMartenAuthorization
+    bool allowWhenNoTarget = false) : IKyrolusMartenAuthorization
 {
     private readonly IReadOnlyDictionary<Type, IKyrolusMartenAuthorization> map = map ?? throw new ArgumentNullException(nameof(map));
     private readonly IKyrolusMartenAuthorization fallback = fallback ?? KyrolusMartenDenyAllAuthorization.Instance;
@@ -158,7 +158,7 @@ public sealed class KyrolusMartenTargetTypeAuthorization(
 public sealed class KyrolusMartenTenantMatchAuthorization(
     IKyrolusTenantResolver tenantResolver,
     Func<object?, string?> targetTenantResolver,
-    bool allowWhenUnknown = true,
+    bool allowWhenUnknown = false,
     StringComparison comparison = StringComparison.OrdinalIgnoreCase) : IKyrolusMartenAuthorization
 {
     private readonly IKyrolusTenantResolver tenantResolver = tenantResolver ?? throw new ArgumentNullException(nameof(tenantResolver));

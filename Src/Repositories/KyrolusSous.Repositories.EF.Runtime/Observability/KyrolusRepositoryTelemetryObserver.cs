@@ -51,9 +51,9 @@ public sealed class KyrolusRepositoryTelemetryObserver : IKyrolusRepositoryObser
             if (duration.HasValue) activity.SetTag("repo.duration.ms", duration.Value.TotalMilliseconds);
             if (exception is not null)
             {
-                activity.SetStatus(ActivityStatusCode.Error, exception.Message);
-                activity.SetTag("exception.type", exception.GetType().FullName);
-                activity.SetTag("exception.message", exception.Message);
+                var exType = exception.GetType().FullName ?? exception.GetType().Name;
+                activity.SetStatus(ActivityStatusCode.Error, exType);
+                activity.SetTag("exception.type", exType);
             }
             else
             {

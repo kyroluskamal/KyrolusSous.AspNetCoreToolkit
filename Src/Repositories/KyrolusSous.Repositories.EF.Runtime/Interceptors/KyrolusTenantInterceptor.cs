@@ -40,16 +40,45 @@ public sealed class KyrolusTenantInterceptor : SaveChangesInterceptor
     private void ApplyTenantId(DbContext context)
     {
         var tenantId = tenantContext.TenantId;
-        if (string.IsNullOrWhiteSpace(tenantId))
+        var entries = context.ChangeTracker.Entries<IKyrolusTenantScopedEntity>()
+            .Where(e => e.State is EntityState.Added or EntityState.Modified or EntityState.Deleted)
+            .ToList();
+        if (entries.Count == 0)
         {
             return;
         }
 
-        foreach (var entry in context.ChangeTracker.Entries<IKyrolusTenantScopedEntity>())
+        if (string.IsNullOrWhiteSpace(tenantId))
         {
-            if (entry.State == EntityState.Added && string.IsNullOrWhiteSpace(entry.Entity.TenantId))
+            throw new InvalidOperationException(
+                "Tenant context is required to save changes for tenant-scoped entities.");
+        }
+
+        foreach (var entry in entries)
+        {
+            if (entry.State == EntityState.Added)
             {
-                entry.Entity.TenantId = tenantId;
+                if (string.IsNullOrWhiteSpace(entry.Entity.TenantId))
+                {
+                    entry.Entity.TenantId = tenantId;
+                }
+                else if (!string.Equals(entry.Entity.TenantId, tenantId, StringComparison.Ordinal))
+                {
+                    throw new InvalidOperationException(
+                        $"Cannot create tenant-scoped entity '{entry.Metadata.ClrType.Name}' for a different tenant.");
+                }
+                continue;
+            }
+
+            var tenantProp = entry.Property(nameof(IKyrolusTenantScopedEntity.TenantId));
+            var originalTenantId = tenantProp.OriginalValue as string;
+            var currentTenantId = entry.Entity.TenantId;
+
+            if (!string.Equals(originalTenantId, tenantId, StringComparison.Ordinal) ||
+                !string.Equals(currentTenantId, tenantId, StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException(
+                    $"Cross-tenant modification or deletion denied for entity '{entry.Metadata.ClrType.Name}'.");
             }
         }
     }

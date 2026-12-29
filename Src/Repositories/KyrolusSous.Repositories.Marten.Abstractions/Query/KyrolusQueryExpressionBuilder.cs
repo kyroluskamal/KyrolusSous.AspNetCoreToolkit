@@ -5,6 +5,10 @@ namespace KyrolusSous.Repositories.Marten.Abstractions.Query;
 
 public class KyrolusQueryExpressionBuilder<TEntity>
 {
+    public const int MaxIncludePaths = 16;
+    public const int MaxIncludePathLength = 256;
+    public const int MaxIncludeDepth = 6;
+
     public static Expression<Func<TEntity, object?>>? BuildIncludeExpression(string propertyPath)
     {
         if (string.IsNullOrWhiteSpace(propertyPath))
@@ -12,11 +16,22 @@ public class KyrolusQueryExpressionBuilder<TEntity>
             return null;
         }
 
+        if (propertyPath.Length > MaxIncludePathLength)
+        {
+            throw new ArgumentException($"Include path exceeds maximum length of {MaxIncludePathLength}.", nameof(propertyPath));
+        }
+
+        var segments = propertyPath.Split('.', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (segments.Length > MaxIncludeDepth)
+        {
+            throw new ArgumentException($"Include path exceeds maximum depth of {MaxIncludeDepth}.", nameof(propertyPath));
+        }
+
         var parameter = Expression.Parameter(typeof(TEntity), "e");
         Expression current = parameter;
-        foreach (var segment in propertyPath.Split('.', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        foreach (var segment in segments)
         {
-            current = Expression.PropertyOrField(current, segment);
+            current = Expression.Property(current, segment);
         }
 
         var body = Expression.Convert(current, typeof(object));
@@ -25,7 +40,17 @@ public class KyrolusQueryExpressionBuilder<TEntity>
 
     public static Expression<Func<TEntity, object?>>[]? ConvertIncludePropertiesToExpressions(List<string>? includeProperties)
     {
-        return includeProperties?
+        if (includeProperties is null)
+        {
+            return null;
+        }
+
+        if (includeProperties.Count > MaxIncludePaths)
+        {
+            throw new ArgumentException($"Include path count exceeds maximum of {MaxIncludePaths}.", nameof(includeProperties));
+        }
+
+        return includeProperties
             .Select(BuildIncludeExpression)
             .Where(static expression => expression is not null)
             .Select(static expression => expression!)

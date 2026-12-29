@@ -118,7 +118,7 @@ public static class KyrolusDynamicQueryExtensions
                 Expression.Call(propertyAccess, typeof(string).GetMethod(nameof(string.StartsWith), [typeof(string)])!, constant),
             KyrolusFilterOperator.EndsWith when property.PropertyType == typeof(string) =>
                 Expression.Call(propertyAccess, typeof(string).GetMethod(nameof(string.EndsWith), [typeof(string)])!, constant),
-            _ => Expression.Equal(propertyAccess, constant)
+            _ => throw new ArgumentOutOfRangeException(nameof(op), op, "Unsupported filter operator.")
         };
 
         var lambda = Expression.Lambda<Func<TEntity, bool>>(body, param);
@@ -131,13 +131,13 @@ public static class KyrolusDynamicQueryExtensions
         if (targetType.IsInstanceOfType(value)) return value;
 
         if (targetType == typeof(Guid) && value is string strGuid)
-            return Guid.TryParse(strGuid, out var g) ? g : default;
+            return Guid.TryParse(strGuid, out var g) ? g : throw new FormatException($"Invalid Guid filter value '{strGuid}'.");
 
         if (targetType == typeof(DateOnly) && value is string strDate)
-            return DateOnly.TryParse(strDate, CultureInfo.InvariantCulture, out var d) ? d : default;
+            return DateOnly.TryParse(strDate, CultureInfo.InvariantCulture, out var d) ? d : throw new FormatException($"Invalid DateOnly filter value '{strDate}'.");
 
         if (targetType == typeof(TimeOnly) && value is string strTime)
-            return TimeOnly.TryParse(strTime, CultureInfo.InvariantCulture, out var t) ? t : default;
+            return TimeOnly.TryParse(strTime, CultureInfo.InvariantCulture, out var t) ? t : throw new FormatException($"Invalid TimeOnly filter value '{strTime}'.");
 
         if (targetType.IsEnum)
         {

@@ -42,8 +42,8 @@ public class KyrolusCompositeKeyRepositoryAsync<TDbContext, TEntity>(
         ArgumentException.ThrowIfKeyValuesIsNotValid(keyValues, keyPropertyNames.Length);
         ArgumentException.ThrowIfUpdatesIsNotValid(updates);
         return await ExecuteWithNotificationsAsync(nameof(PatchAsync), (keyValues, updates), async ct =>
-            await PatchInternalAsync(keyValues, updates, cancellationToken).ConfigureAwait(false),
-            e => new { KeyValues = keyValues, Updates = updates }, ex => new { Exception = ex.Message }, cancellationToken).ConfigureAwait(false);
+            await PatchInternalAsync(keyValues, updates, ct).ConfigureAwait(false),
+            e => new { KeyValues = keyValues, Updates = updates }, ex => new { ExceptionType = ex.GetType().Name }, cancellationToken).ConfigureAwait(false);
     }
     [RequiresUnreferencedCode("Uses expression tree builders; referenced members must be preserved when trimming.")]
     public Task<RepositoryOperationResult<TEntity>> TryPatchAsync(object?[]? keyValues, Dictionary<string, object> updates, CancellationToken cancellationToken = default)
@@ -54,7 +54,7 @@ public class KyrolusCompositeKeyRepositoryAsync<TDbContext, TEntity>(
         ArgumentException.ThrowIfKeyValuesIsNotValid(keyValues, keyPropertyNames.Length);
         return ExecuteWithNotificationsAsync(nameof(RemoveAsync), keyValues, async ct =>
             await RemoveInternalAsync(keyValues, false, ct).ConfigureAwait(false),
-            kv => new { KeyValues = kv }, ex => new { Exception = ex.Message }, cancellationToken);
+            kv => new { KeyValues = kv }, ex => new { ExceptionType = ex.GetType().Name }, cancellationToken);
     }
     [RequiresUnreferencedCode("Uses expression tree builders; referenced members must be preserved when trimming.")]
     public Task<RepositoryOperationResult<bool>> TryRemoveAsync(object?[]? keyValues, CancellationToken cancellationToken = default)

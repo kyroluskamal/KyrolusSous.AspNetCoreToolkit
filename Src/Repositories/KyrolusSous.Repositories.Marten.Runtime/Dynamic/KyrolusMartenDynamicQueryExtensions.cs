@@ -24,7 +24,18 @@ public static class KyrolusMartenDynamicQueryExtensions
             return query;
         }
 
+        const int maxSortExpressionLength = 256;
+        const int maxSortFields = 16;
+        if (sortExpression.Length > maxSortExpressionLength)
+        {
+            throw new ArgumentException($"Sort expression exceeds maximum length of {maxSortExpressionLength}.", nameof(sortExpression));
+        }
+
         var segments = sortExpression.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (segments.Length > maxSortFields)
+        {
+            throw new ArgumentException($"Sort expression exceeds maximum of {maxSortFields} fields.", nameof(sortExpression));
+        }
         IOrderedQueryable<TDocument>? orderedQuery = null;
 
         for (var i = 0; i < segments.Length; i++)
@@ -42,7 +53,7 @@ public static class KyrolusMartenDynamicQueryExtensions
             var propertyAccess = Expression.Property(param, property);
             var lambda = Expression.Lambda(propertyAccess, param);
 
-            var methodName = i == 0
+            var methodName = orderedQuery is null
                 ? (isDescending ? "OrderByDescending" : "OrderBy")
                 : (isDescending ? "ThenByDescending" : "ThenBy");
 
@@ -86,7 +97,7 @@ public static class KyrolusMartenDynamicQueryExtensions
             "gte" or ">=" => Expression.GreaterThanOrEqual(propertyAccess, constant),
             "lt" or "<" => Expression.LessThan(propertyAccess, constant),
             "lte" or "<=" => Expression.LessThanOrEqual(propertyAccess, constant),
-            _ => Expression.Equal(propertyAccess, constant)
+            _ => throw new ArgumentException($"Unsupported filter operator '{op}'.", nameof(op))
         };
 
         var lambda = Expression.Lambda<Func<TDocument, bool>>(body, param);
@@ -99,13 +110,13 @@ public static class KyrolusMartenDynamicQueryExtensions
         if (targetType.IsInstanceOfType(value)) return value;
 
         if (targetType == typeof(Guid) && value is string strGuid)
-            return Guid.TryParse(strGuid, out var g) ? g : default;
+            return Guid.TryParse(strGuid, out var g) ? g : throw new FormatException($"Invalid Guid filter value '{strGuid}'.");
 
         if (targetType == typeof(DateOnly) && value is string strDate)
-            return DateOnly.TryParse(strDate, CultureInfo.InvariantCulture, out var d) ? d : default;
+            return DateOnly.TryParse(strDate, CultureInfo.InvariantCulture, out var d) ? d : throw new FormatException($"Invalid DateOnly filter value '{strDate}'.");
 
         if (targetType == typeof(TimeOnly) && value is string strTime)
-            return TimeOnly.TryParse(strTime, CultureInfo.InvariantCulture, out var t) ? t : default;
+            return TimeOnly.TryParse(strTime, CultureInfo.InvariantCulture, out var t) ? t : throw new FormatException($"Invalid TimeOnly filter value '{strTime}'.");
 
         if (targetType.IsEnum)
         {

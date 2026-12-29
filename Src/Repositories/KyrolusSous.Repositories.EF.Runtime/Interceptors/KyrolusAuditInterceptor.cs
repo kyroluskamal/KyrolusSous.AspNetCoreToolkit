@@ -92,6 +92,30 @@ public sealed class KyrolusAuditInterceptor(
         }
     }
 
+    private static readonly string[] SensitivePropertyKeywords =
+    [
+        "password", "passwd", "secret", "token", "apikey", "api_key", "api-key",
+        "privatekey", "private_key", "connectionstring", "connection_string",
+        "credential", "ssn", "socialsecurity", "social_security", "authorization",
+        "passphrase", "accesskey", "access_key", "sharedaccesskey", "sharedaccesssignature"
+    ];
+
+    private const string RedactedPlaceholder = "[REDACTED]";
+
+    private static bool IsSensitiveProperty(string propertyName)
+    {
+        var normalized = propertyName.ToLowerInvariant();
+        foreach (var keyword in SensitivePropertyKeywords)
+        {
+            if (normalized.Contains(keyword, StringComparison.Ordinal))
+                return true;
+        }
+        return false;
+    }
+
+    private static object? RedactIfSensitive(string propertyName, object? value)
+        => value is not null && IsSensitiveProperty(propertyName) ? RedactedPlaceholder : value;
+
     private static KyrolusAuditEntry CreateAuditEntry(
         Microsoft.EntityFrameworkCore.ChangeTracking.EntityEntry entry,
         string action,
@@ -118,16 +142,16 @@ public sealed class KyrolusAuditInterceptor(
 
             if (action == "Insert")
             {
-                audit.NewValues[propName] = prop.CurrentValue;
+                audit.NewValues[propName] = RedactIfSensitive(propName, prop.CurrentValue);
             }
             else if (action == "Delete")
             {
-                audit.OldValues[propName] = prop.OriginalValue;
+                audit.OldValues[propName] = RedactIfSensitive(propName, prop.OriginalValue);
             }
             else if (action == "Update" && prop.IsModified)
             {
-                audit.OldValues[propName] = prop.OriginalValue;
-                audit.NewValues[propName] = prop.CurrentValue;
+                audit.OldValues[propName] = RedactIfSensitive(propName, prop.OriginalValue);
+                audit.NewValues[propName] = RedactIfSensitive(propName, prop.CurrentValue);
                 audit.ChangedColumns.Add(propName);
             }
         }

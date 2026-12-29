@@ -38,10 +38,11 @@ public class KyrolusMartenRepositoryAsync<TSession, TEntity, TKey>(TSession root
         {
             return Session;
         }
-        var method = typeof(IDocumentSession).GetMethod("ForTenant", new[] { typeof(string) });
-        if (method is null) return Session;
+        var method = typeof(IDocumentSession).GetMethod("ForTenant", new[] { typeof(string) })
+            ?? typeof(IDocumentSession).GetInterfaces().Select(i => i.GetMethod("ForTenant", new[] { typeof(string) })).FirstOrDefault(m => m is not null);
+        if (method is null) throw new InvalidOperationException($"Cannot resolve tenant-scoped session for tenant '{resolvedTenant}'.");
         var resolved = method.Invoke(Session, [resolvedTenant]);
-        return resolved as IDocumentSession ?? Session;
+        return resolved as IDocumentSession ?? throw new InvalidOperationException($"Failed to resolve tenant-scoped session for tenant '{resolvedTenant}'.");
     }
     protected IDocumentSession ResolveSession(MartenQueryOptions<TEntity> options) => ResolveSession(options.TenantId);
     protected string BuildCacheKey(string? tenantId, TKey id, string? policySuffix = null)
@@ -49,7 +50,7 @@ public class KyrolusMartenRepositoryAsync<TSession, TEntity, TKey>(TSession root
         var scope = ResolveCacheScope(tenantId);
         var scopePart = string.IsNullOrWhiteSpace(scope) ? string.Empty : $":scope={Uri.EscapeDataString(scope)}";
         var policyPart = string.IsNullOrWhiteSpace(policySuffix) ? string.Empty : $":policy={Uri.EscapeDataString(policySuffix)}";
-        return $"{typeof(TEntity).Name}:id{scopePart}{policyPart}:{id}";
+        return $"{typeof(TEntity).Name}:id{scopePart}{policyPart}:{Uri.EscapeDataString(Convert.ToString(id, System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty)}";
     }
     protected string BuildCacheAllKey(string? tenantId, string? policySuffix = null)
     {
@@ -84,7 +85,7 @@ public class KyrolusMartenRepositoryAsync<TSession, TEntity, TKey>(TSession root
             parts.Add($"{name}={value}");
         }
 
-        return string.Join("|", parts);
+        var joined = string.Join("|", parts); return string.IsNullOrEmpty(joined) ? string.Empty : Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(joined)));
     }
     private static string EscapeKeyPart(object? value)
     {
@@ -128,11 +129,13 @@ public class KyrolusMartenRepositoryAsync<TSession, TEntity, TKey>(TSession root
     }
     private string? ResolveCacheScope(string? tenantId)
     {
-        if (cacheKeyContext is not null && !string.IsNullOrWhiteSpace(cacheKeyContext.ScopeKey))
-            return cacheKeyContext.ScopeKey;
         var resolvedTenant = ResolveTenantId(tenantId);
-        if (!string.IsNullOrWhiteSpace(resolvedTenant))
-            return $"tenant={resolvedTenant}";
+        if (string.IsNullOrWhiteSpace(resolvedTenant)) resolvedTenant = TryResolveSessionTenantId(Session);
+        var hasScope = cacheKeyContext is not null && !string.IsNullOrWhiteSpace(cacheKeyContext.ScopeKey);
+        var hasTenant = !string.IsNullOrWhiteSpace(resolvedTenant);
+        if (hasScope && hasTenant) return $"tenant={resolvedTenant}|scope={cacheKeyContext!.ScopeKey}";
+        if (hasScope) return cacheKeyContext!.ScopeKey;
+        if (hasTenant) return $"tenant={resolvedTenant}";
         return null;
     }
 
@@ -474,12 +477,12 @@ public class KyrolusMartenRepositoryAsync<TSession, TEntity, TKey>(TSession root
         var opts = options ?? new MartenQueryOptions<TEntity>();
         var request = page ?? new MartenPageRequest();
         var pageNumber = request.PageNumber < 1 ? 1 : request.PageNumber;
-        var pageSize = request.PageSize < 1 ? 20 : request.PageSize;
+        var pageSize = request.PageSize < 1 ? 20 : Math.Min(request.PageSize, 1000);
 
         var baseQuery = BuildQuery(opts, out var session);
         var projected = selector(baseQuery);
         var total = await projected.CountAsync(cancellationToken).ConfigureAwait(false);
-        var items = await projected.Skip((pageNumber - 1) * pageSize).Take(pageSize).ToListAsync(cancellationToken).ConfigureAwait(false);
+        var offset = (long)(pageNumber - 1) * pageSize; var items = offset > int.MaxValue ? new List<TProjection>() : await projected.Skip((int)offset).Take(pageSize).ToListAsync(cancellationToken).ConfigureAwait(false);
         await ApplyIncludesIfEntityProjection(items, opts, session, cancellationToken).ConfigureAwait(false);
         return new PageResult<TProjection>(items, total, pageNumber, pageSize);
     }
@@ -489,11 +492,11 @@ public class KyrolusMartenRepositoryAsync<TSession, TEntity, TKey>(TSession root
         var opts = options ?? new MartenQueryOptions<TEntity>();
         var request = page ?? new MartenPageRequest();
         var pageNumber = request.PageNumber < 1 ? 1 : request.PageNumber;
-        var pageSize = request.PageSize < 1 ? 20 : request.PageSize;
+        var pageSize = request.PageSize < 1 ? 20 : Math.Min(request.PageSize, 1000);
 
         var query = BuildQuery(opts, out var session);
         var total = await query.CountAsync(cancellationToken).ConfigureAwait(false);
-        var items = await query.Skip((pageNumber - 1) * pageSize).Take(pageSize).ToListAsync(cancellationToken).ConfigureAwait(false);
+        var offset = (long)(pageNumber - 1) * pageSize; var items = offset > int.MaxValue ? new List<TEntity>() : await query.Skip((int)offset).Take(pageSize).ToListAsync(cancellationToken).ConfigureAwait(false);
         await ApplyIncludesAsync(items, opts.IncludeProperties, opts.IncludeExpressions, session, cancellationToken).ConfigureAwait(false);
         return new PageResult<TEntity>(items, total, pageNumber, pageSize);
     }
@@ -501,7 +504,8 @@ public class KyrolusMartenRepositoryAsync<TSession, TEntity, TKey>(TSession root
     {
         ArgumentNullException.ThrowIfNull(entity);
         await EnsurePolicyInitializedAsync(cancellationToken).ConfigureAwait(false);
-        Session.Store(entity);
+        var session = ResolveSession((string?)null);
+        session.Store(entity);
         await InvalidateCacheAsync(entity, null, cancellationToken).ConfigureAwait(false);
         return entity;
     }
@@ -510,7 +514,8 @@ public class KyrolusMartenRepositoryAsync<TSession, TEntity, TKey>(TSession root
         ArgumentNullException.ThrowIfNull(entities);
         await EnsurePolicyInitializedAsync(cancellationToken).ConfigureAwait(false);
         var array = entities.ToArray();
-        Session.Store(array);
+        var session = ResolveSession((string?)null);
+        session.Store(array);
         await InvalidateCacheAsync(array, null, cancellationToken).ConfigureAwait(false);
         return array;
     }
@@ -582,7 +587,14 @@ public class KyrolusMartenRepositoryAsync<TSession, TEntity, TKey>(TSession root
         var session = ResolveSession(tenantId);
         var matchCount = await session.Query<TEntity>().Where(filter).CountAsync(cancellationToken).ConfigureAwait(false);
         var patch = session.Patch<TEntity>(filter);
-        foreach (var kv in updates) patch.Set(kv.Key, kv.Value);
+        foreach (var kv in updates)
+        {
+            if (string.Equals(kv.Key, "Id", StringComparison.OrdinalIgnoreCase) || string.Equals(kv.Key, "TenantId", StringComparison.OrdinalIgnoreCase) || string.Equals(kv.Key, "Version", StringComparison.OrdinalIgnoreCase) || string.Equals(kv.Key, "IsDeleted", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException($"Property '{kv.Key}' cannot be modified via patch.");
+            var prop = typeof(TEntity).GetProperty(kv.Key, BindingFlags.IgnoreCase | BindingFlags.Public | BindingFlags.Instance);
+            if (prop is null || !prop.CanWrite) throw new InvalidOperationException($"Property '{kv.Key}' is not a writable property on '{typeof(TEntity).Name}'.");
+            patch.Set(prop.Name, kv.Value);
+        }
         return matchCount;
     }
     public virtual async Task<bool> RemoveAsync(TEntity entity, Guid? expectedVersion = null, string? tenantId = null, CancellationToken cancellationToken = default)
@@ -722,6 +734,8 @@ public class KyrolusMartenRepositoryAsync<TSession, TEntity, TKey>(TSession root
     }
     protected static void ApplyProperty(TEntity entity, string propertyName, object? rawValue)
     {
+        if (string.Equals(propertyName, "Id", StringComparison.OrdinalIgnoreCase) || string.Equals(propertyName, "TenantId", StringComparison.OrdinalIgnoreCase) || string.Equals(propertyName, "Version", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException($"Property '{propertyName}' cannot be modified via patch.");
         var prop = typeof(TEntity).GetProperty(propertyName, BindingFlags.IgnoreCase | BindingFlags.Public | BindingFlags.Instance);
         if (prop is null || !prop.CanWrite) return;
 

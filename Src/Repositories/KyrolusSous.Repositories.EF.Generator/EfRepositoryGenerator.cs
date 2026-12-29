@@ -999,7 +999,7 @@ namespace KyrolusSous.Repositories.EF.Generator
                                 return ExecuteWithNotificationsAsync(nameof(BulkInsertAsync), entities, async (ct) =>
                                 {
                                     var collection = entities as ICollection<{{{T(request.EntityType)}}}> ?? entities.ToList();
-                                    if (bulkExecutor is not null)
+                                    if (bulkExecutor is not null && globalQueryFilter is null && !softDeleteEnabled)
                                     {
                                         var affected = await bulkExecutor.BulkInsertAsync(collection, ct).ConfigureAwait(false);
                                         if (cache is not null) await InvalidateCachesAsync(collection, ct).ConfigureAwait(false);
@@ -1019,7 +1019,7 @@ namespace KyrolusSous.Repositories.EF.Generator
                                 return ExecuteWithNotificationsAsync(nameof(BulkUpsertAsync), entities, async (ct) =>
                                 {
                                     var collection = entities as ICollection<{{{T(request.EntityType)}}}> ?? entities.ToList();
-                                    if (bulkExecutor is not null)
+                                    if (bulkExecutor is not null && globalQueryFilter is null && !softDeleteEnabled)
                                     {
                                         var affected = await bulkExecutor.BulkUpsertAsync(collection, matchOn, ct).ConfigureAwait(false);
                                         if (cache is not null) await InvalidateCachesAsync(collection, ct).ConfigureAwait(false);
@@ -1053,7 +1053,7 @@ namespace KyrolusSous.Repositories.EF.Generator
                                         affectedKeys = await query.Select(e => new object?[] { {{{string.Join(", ", request.KeyPropertyNames.Select(n => $"e.{n}"))}}} }).ToListAsync(cancellationToken).ConfigureAwait(false);
                                     }
                                     int affected;
-                                    if (bulkExecutor is not null)
+                                    if (bulkExecutor is not null && globalQueryFilter is null && !softDeleteEnabled)
                                     {
                                         affected = await bulkExecutor.ExecuteUpdateAsync(filter, setPropertyCalls, effectiveSplit, ct).ConfigureAwait(false);
                                     }
@@ -1089,7 +1089,7 @@ namespace KyrolusSous.Repositories.EF.Generator
                                         affectedKeys = await query.Select(e => new object?[] { {{{string.Join(", ", request.KeyPropertyNames.Select(n => $"e.{n}"))}}} }).ToListAsync(cancellationToken).ConfigureAwait(false);
                                     }
                                     int affected;
-                                    if (bulkExecutor is not null)
+                                    if (bulkExecutor is not null && globalQueryFilter is null && !softDeleteEnabled)
                                     {
                                         affected = await bulkExecutor.ExecuteDeleteAsync(filter, effectiveSplit, ct).ConfigureAwait(false);
                                     }
@@ -1219,7 +1219,7 @@ namespace KyrolusSous.Repositories.EF.Generator
                                 ArgumentNullException.ThrowIfNull(entity);
                                 return await ExecuteWithNotificationsAsync(nameof(RemoveAsync), entity, async (ct) =>
                                 {
-                                    var entityInDb = await set.FirstOrDefaultAsync(BuildKeyPredicateFromEntity(entity, {{{keyNamesLiteral}}}), ct);
+                                    var entityInDb = await BuildBaseQuery(false).FirstOrDefaultAsync(BuildKeyPredicateFromEntity(entity, {{{keyNamesLiteral}}}), ct);
                                     var removed = RemoveInternal(entityInDb);
                                     if (removed) await InvalidateCachesAsync(entity, ct).ConfigureAwait(false);
                                     return removed;
@@ -1286,7 +1286,7 @@ public async Task<{{{T(request.EntityType)}}}> UpdateAsync({{{T(request.EntityTy
     return await ExecuteWithNotificationsAsync(nameof(UpdateAsync), entity, async (ct) =>
             {
                 var keyDetails = {{{keyDisplayFromEntity}}};
-                var existing = await set.FirstOrDefaultAsync(BuildKeyPredicateFromEntity(entity, {{{keyNamesLiteral}}}), ct) ?? throw new InvalidOperationException($"Entity with key {keyDetails} not found in the database.");
+                var existing = await BuildBaseQuery(false).FirstOrDefaultAsync(BuildKeyPredicateFromEntity(entity, {{{keyNamesLiteral}}}), ct) ?? throw new InvalidOperationException($"Entity with key {keyDetails} not found in the database.");
                 set.Update(entity);
                 {{{rowVersionUpdate}}}
                 await InvalidateCachesAsync(entity, ct).ConfigureAwait(false);
@@ -1846,7 +1846,7 @@ public async Task<IEnumerable<{{{T(request.EntityType)}}}>> UpdateRangeAsync(IEn
                 private string? ResolveCacheScope()
                 {
                     if (cacheKeyContext is null) return null;
-                    if (!string.IsNullOrWhiteSpace(cacheKeyContext.ScopeKey)) return cacheKeyContext.ScopeKey;
+                    var hasScope = !string.IsNullOrWhiteSpace(cacheKeyContext.ScopeKey); var hasTenant = !string.IsNullOrWhiteSpace(cacheKeyContext.TenantId); if (hasScope && hasTenant) return $"tenant={cacheKeyContext.TenantId}|scope={cacheKeyContext.ScopeKey}"; if (hasScope) return cacheKeyContext.ScopeKey;
                     if (!string.IsNullOrWhiteSpace(cacheKeyContext.TenantId)) return $"tenant={cacheKeyContext.TenantId}";
                     return null;
                 }

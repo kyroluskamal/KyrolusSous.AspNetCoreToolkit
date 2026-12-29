@@ -84,14 +84,11 @@ public class KyrolusEfRepositoryBaseTests
             KyrolusEFRepositoryBase<Dummy>.BuildIncludeExpression("Child.DoesNotExist"));
     }
 
-    [Fact(DisplayName = "BuildIncludeExpression can access fields (PropertyOrField)")]
+    [Fact(DisplayName = "BuildIncludeExpression rejects fields (property-only)")]
     public void BuildIncludeExpression_AccessesFields()
     {
-        var expr = KyrolusEFRepositoryBase<DummyWithField>.BuildIncludeExpression("Child.Value");
-        expr.ShouldNotBeNull();
-
-        var compiled = expr!.Compile();
-        compiled(new DummyWithField { Child = new ChildField { Value = 77 } }).ShouldBe(77);
+        Should.Throw<ArgumentException>(() =>
+            KyrolusEFRepositoryBase<DummyWithField>.BuildIncludeExpression("Child.Value"));
     }
 
     // -------------------------
@@ -431,7 +428,7 @@ public class KyrolusEfRepositoryBaseTests
 
     private class DummyWithField
     {
-        public ChildField? Child; // field (not property)
+        public ChildField? Child = null; // field (not property)
     }
 
     private class ChildField

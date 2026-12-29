@@ -46,6 +46,12 @@ public class KyrolusSpecification<TEntity> : IKyrolusSpecification<TEntity>
     {
         if (!string.IsNullOrWhiteSpace(includeString))
         {
+            if (_includeStrings.Count >= KyrolusEFRepositoryBase<TEntity>.MaxIncludePaths)
+                throw new ArgumentException($"Include path count exceeds maximum of {KyrolusEFRepositoryBase<TEntity>.MaxIncludePaths}.", nameof(includeString));
+            if (includeString.Length > KyrolusEFRepositoryBase<TEntity>.MaxIncludePathLength)
+                throw new ArgumentException($"Include path exceeds maximum length of {KyrolusEFRepositoryBase<TEntity>.MaxIncludePathLength}.", nameof(includeString));
+            if (includeString.Split('.', StringSplitOptions.RemoveEmptyEntries).Length > KyrolusEFRepositoryBase<TEntity>.MaxIncludeDepth)
+                throw new ArgumentException($"Include path exceeds maximum depth of {KyrolusEFRepositoryBase<TEntity>.MaxIncludeDepth}.", nameof(includeString));
             _includeStrings.Add(includeString);
         }
         return this;
@@ -67,6 +73,9 @@ public class KyrolusSpecification<TEntity> : IKyrolusSpecification<TEntity>
 
     public KyrolusSpecification<TEntity> ApplyPaging(int skip, int take)
     {
+        ArgumentOutOfRangeException.ThrowIfNegative(skip);
+        ArgumentOutOfRangeException.ThrowIfLessThan(take, 1);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(take, 1000);
         Skip = skip;
         Take = take;
         IsPagingEnabled = true;
