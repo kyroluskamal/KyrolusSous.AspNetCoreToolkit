@@ -29,7 +29,7 @@ public static class KyrolusMartenRuntimeServiceCollectionExtensions
         }
 
         services.TryAddSingleton(KyrolusMartenNoopObserver.Instance);
-        services.TryAddSingleton(KyrolusMartenAllowAllAuthorization.Instance);
+        services.TryAddSingleton(KyrolusMartenDenyAllAuthorization.Instance);
         services.TryAddSingleton(KyrolusMartenNoopValidation.Instance);
         services.TryAddSingleton(KyrolusMartenNoSoftDeletePolicy.Instance);
         services.TryAddSingleton<IKyrolusCacheProvider>(KyrolusNullCacheProvider.Instance);

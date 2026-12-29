@@ -61,7 +61,9 @@ public sealed class KyrolusMartenUnitOfWork<TSession>(
                 PolicyProvider: serviceProvider.GetService<IKyrolusMartenRepositoryPolicyProvider>(),
                 ResiliencePolicy: serviceProvider.GetService<IKyrolusMartenResiliencePolicy>(),
                 Tracing: serviceProvider.GetService<IKyrolusMartenTracing>());
-            return ActivatorUtilities.CreateInstance(serviceProvider, innerType, session, deps);
+            var instance = ActivatorUtilities.CreateInstance(serviceProvider, innerType, session, deps);
+            var decoratorType = typeof(Repository.Decorators.KyrolusMartenSoftDeleteRepositoryDecorator<,,>).MakeGenericType(args);
+            return Activator.CreateInstance(decoratorType, instance, deps.CacheProvider, deps.ResiliencePolicy, deps.Tracing);
         }
         return null;
     }

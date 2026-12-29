@@ -43,7 +43,7 @@ public sealed class KyrolusEfDistributedCacheProvider : IKyrolusCacheProvider
             return Task.CompletedTask;
         }
 
-        return SetPayloadAsync(cacheKey, value, entryOptions, cancellationToken);
+        return SetPayloadAsync(ScopeKey(cacheKey, options), value, entryOptions, cancellationToken);
     }
 
     public Task RemoveAsync(string cacheKey, CancellationToken cancellationToken = default)
@@ -93,7 +93,7 @@ public sealed class KyrolusEfDistributedCacheProvider : IKyrolusCacheProvider
         {
             var entryOptions = BuildEntryOptions(item.Value, options);
             if (entryOptions is null) continue;
-            tasks.Add(SetPayloadAsync(item.Key, item.Value, entryOptions, cancellationToken));
+            tasks.Add(SetPayloadAsync(ScopeKey(item.Key, options), item.Value, entryOptions, cancellationToken));
         }
 
         return Task.WhenAll(tasks);
@@ -107,7 +107,7 @@ public sealed class KyrolusEfDistributedCacheProvider : IKyrolusCacheProvider
         var tasks = new List<Task>(cacheKeys.Count);
         foreach (var key in cacheKeys)
         {
-            tasks.Add(cache.RemoveAsync(key, cancellationToken));
+            tasks.Add(cache.RemoveAsync(ValidateKey(key), cancellationToken));
         }
 
         return Task.WhenAll(tasks);
@@ -124,7 +124,8 @@ public sealed class KyrolusEfDistributedCacheProvider : IKyrolusCacheProvider
     {
         ArgumentNullException.ThrowIfNull(factory);
 
-        var payload = await GetPayloadAsync(cacheKey, cancellationToken).ConfigureAwait(false);
+        var scopedKey = ScopeKey(cacheKey, options);
+        var payload = await GetPayloadAsync(scopedKey, cancellationToken).ConfigureAwait(false);
         if (payload is not null)
         {
             if (IsNullPayload(payload)) return default!;
@@ -138,8 +139,25 @@ public sealed class KyrolusEfDistributedCacheProvider : IKyrolusCacheProvider
             return value;
         }
 
-        await SetPayloadAsync(cacheKey, value, entryOptions, cancellationToken).ConfigureAwait(false);
+        await SetPayloadAsync(scopedKey, value, entryOptions, cancellationToken).ConfigureAwait(false);
         return value;
+    }
+
+    private static string ScopeKey(string cacheKey, KyrolusCacheEntryOptions? options)
+    {
+        var validated = ValidateKey(cacheKey);
+        if (options is null) return validated;
+
+        var hasTenant = !string.IsNullOrWhiteSpace(options.TenantId);
+        var hasRegion = !string.IsNullOrWhiteSpace(options.Region);
+        if (!hasTenant && !hasRegion) return validated;
+
+        var prefix = string.Empty;
+        if (hasTenant && !validated.Contains($"tenant={options.TenantId}", StringComparison.Ordinal))
+            prefix += $"tenant={Uri.EscapeDataString(options.TenantId!)}:";
+        if (hasRegion && !validated.Contains(options.Region!, StringComparison.Ordinal))
+            prefix += $"region={Uri.EscapeDataString(options.Region!)}:";
+        return prefix.Length == 0 ? validated : prefix + validated;
     }
 
     private async Task<byte[]?> GetPayloadAsync(string cacheKey, CancellationToken cancellationToken)

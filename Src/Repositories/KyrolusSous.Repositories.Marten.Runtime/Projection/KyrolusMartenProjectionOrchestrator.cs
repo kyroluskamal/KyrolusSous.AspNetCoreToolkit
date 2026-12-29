@@ -9,6 +9,7 @@ public sealed class KyrolusMartenProjectionOrchestrator : IKyrolusMartenProjecti
     private readonly IDocumentStore store;
     private readonly ILogger<KyrolusMartenProjectionOrchestrator>? logger;
     private readonly KyrolusMartenDaemonOptions daemonOptions;
+    private readonly SemaphoreSlim daemonLock = new(1, 1);
     private object? daemon;
 
     public KyrolusMartenProjectionOrchestrator(
@@ -23,7 +24,8 @@ public sealed class KyrolusMartenProjectionOrchestrator : IKyrolusMartenProjecti
 
     public async Task EnqueueRebuildAsync(string projectionName, CancellationToken cancellationToken = default)
     {
-        var d = await GetDaemonAsync().ConfigureAwait(false);
+        ArgumentException.ThrowIfNullOrWhiteSpace(projectionName);
+        var d = await GetDaemonAsync(cancellationToken).ConfigureAwait(false);
         var rebuild = (d.GetType().GetMethod("RebuildProjection", [typeof(string), typeof(CancellationToken)])
                      ?? d.GetType().GetMethod("RebuildProjection", [typeof(string)])) ?? throw new NotSupportedException("RebuildProjection not available on projection daemon.");
 
@@ -44,7 +46,8 @@ public sealed class KyrolusMartenProjectionOrchestrator : IKyrolusMartenProjecti
 
     public async Task EnsureUpToDateAsync(string projectionName, CancellationToken cancellationToken = default)
     {
-        var d = await GetDaemonAsync().ConfigureAwait(false);
+        ArgumentException.ThrowIfNullOrWhiteSpace(projectionName);
+        var d = await GetDaemonAsync(cancellationToken).ConfigureAwait(false);
         var timeout = daemonOptions.WaitForNonStaleTimeout;
         var token = cancellationToken;
         if (timeout.HasValue)
@@ -66,18 +69,27 @@ public sealed class KyrolusMartenProjectionOrchestrator : IKyrolusMartenProjecti
             return;
         }
 
-        logger?.LogInformation("Projection daemon does not expose WaitForNonStaleData; skipping freshness check for {Projection}", projectionName);
+        throw new NotSupportedException($"Projection daemon does not expose WaitForNonStaleData; cannot guarantee freshness for '{projectionName}'.");
     }
 
-    private async Task<object> GetDaemonAsync()
+    private async Task<object> GetDaemonAsync(CancellationToken cancellationToken = default)
     {
         if (daemon != null) return daemon;
 
-        var settings = CreateDaemonSettings();
-        daemon = await BuildDaemonAsync(settings).ConfigureAwait(false);
-        await StartDaemonAsync(daemon).ConfigureAwait(false);
-        await RebuildIfRequestedAsync(daemon).ConfigureAwait(false);
-        return daemon!;
+        await daemonLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (daemon != null) return daemon;
+            var settings = CreateDaemonSettings();
+            daemon = await BuildDaemonAsync(settings).ConfigureAwait(false);
+            await StartDaemonAsync(daemon).ConfigureAwait(false);
+            await RebuildIfRequestedAsync(daemon).ConfigureAwait(false);
+            return daemon!;
+        }
+        finally
+        {
+            daemonLock.Release();
+        }
     }
 
     private object? CreateDaemonSettings()

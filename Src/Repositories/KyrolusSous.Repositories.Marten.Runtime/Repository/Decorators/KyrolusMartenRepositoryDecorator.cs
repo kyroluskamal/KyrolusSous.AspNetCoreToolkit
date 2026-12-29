@@ -36,7 +36,7 @@ public class KyrolusMartenRepositoryDecorator<TSession, TEntity, TKey> : IKyrolu
     public void SetObserver(IKyrolusMartenObserver? observer) => inner.SetObserver(observer);
     public string? ResolveTenantId(IKyrolusTenantResolver? resolver) => inner.ResolveTenantId(resolver);
 
-    private Task<T> ExecAsync<T>(string op, Func<Task<T>> action, object? target = null, CancellationToken ct = default)
+    protected Task<T> ExecAsync<T>(string op, Func<Task<T>> action, object? target = null, CancellationToken ct = default)
     {
         return TraceAsync(op, target, () =>
         {
