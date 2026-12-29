@@ -642,7 +642,7 @@ public static partial class RepositoryRuntimeDiagnostics
         var cachedDaemonOrchestrator = new KyrolusMartenProjectionOrchestrator(store);
         var cachedDaemonInstance = new object();
         daemonField.SetValue(cachedDaemonOrchestrator, cachedDaemonInstance);
-        if (ReferenceEquals(await ((Task<object>)getDaemonAsyncMethod.Invoke(cachedDaemonOrchestrator, [])!).ConfigureAwait(false), cachedDaemonInstance))
+        if (ReferenceEquals(await ((Task<object>)getDaemonAsyncMethod.Invoke(cachedDaemonOrchestrator, [cancellationToken])!).ConfigureAwait(false), cachedDaemonInstance))
         {
             checks++;
         }
@@ -681,7 +681,8 @@ public static partial class RepositoryRuntimeDiagnostics
 
         var noWaitOrchestrator = new KyrolusMartenProjectionOrchestrator(store);
         daemonField.SetValue(noWaitOrchestrator, new RuntimeNoWaitProjectionDaemon());
-        await noWaitOrchestrator.EnsureUpToDateAsync("no-wait-daemon", cancellationToken).ConfigureAwait(false);
+        await ExpectThrowsAsync<NotSupportedException>(
+            () => noWaitOrchestrator.EnsureUpToDateAsync("no-wait-daemon", cancellationToken)).ConfigureAwait(false);
         checks++;
 
         var publicSingleArgRebuildDaemon = new RuntimeSingleArgRebuildDaemon();

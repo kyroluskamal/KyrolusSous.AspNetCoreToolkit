@@ -78,8 +78,17 @@ public sealed class KyrolusJwtTokenService : IKyrolusJwtTokenService
                 }
 
                 var trimmedType = claim.Type.Trim();
-                if (KyrolusClaimSanitizer.ProtectedJwtCoreClaimTypes.Contains(trimmedType)
-                    || KyrolusClaimSanitizer.IsSensitiveClaimType(trimmedType))
+                var isMultiValuedAuthClaim =
+                    string.Equals(trimmedType, ClaimTypes.Role, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(trimmedType, "role", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(trimmedType, "roles", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(trimmedType, "permission", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(trimmedType, "permissions", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(trimmedType, "scope", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(trimmedType, "scp", StringComparison.OrdinalIgnoreCase);
+
+                if (KyrolusClaimSanitizer.IsSensitiveClaimType(trimmedType)
+                    || (!isMultiValuedAuthClaim && KyrolusClaimSanitizer.ProtectedJwtCoreClaimTypes.Contains(trimmedType)))
                 {
                     continue;
                 }

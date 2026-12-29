@@ -495,7 +495,7 @@ public class KyrolusRepositoryAsync<
         return await ExecuteWithNotificationsAsync(nameof(ExecuteUpdateAsync), filter, async ct =>
         {
             var effectiveSplit = useSplitQuery ?? splitQueryDefault;
-            if (bulkExecutor is not null && globalQueryFilter is null && !softDeleteEnabled)
+            if (bulkExecutor is not null && globalQueryFilter is null)
             {
                 var count = await bulkExecutor.ExecuteUpdateAsync(filter, setPropertyCalls, effectiveSplit, ct).ConfigureAwait(false);
                 await InvalidateListCachesAsync(ct).ConfigureAwait(false);
@@ -513,7 +513,7 @@ public class KyrolusRepositoryAsync<
     => await ExecuteWithNotificationsAsync(nameof(ExecuteDeleteAsync), filter, async ct =>
     {
         var effectiveSplit = useSplitQuery ?? splitQueryDefault;
-        if (bulkExecutor is not null && globalQueryFilter is null && !softDeleteEnabled)
+        if (bulkExecutor is not null && globalQueryFilter is null)
         {
             var count = await bulkExecutor.ExecuteDeleteAsync(filter, effectiveSplit, ct).ConfigureAwait(false);
             await InvalidateListCachesAsync(ct).ConfigureAwait(false);

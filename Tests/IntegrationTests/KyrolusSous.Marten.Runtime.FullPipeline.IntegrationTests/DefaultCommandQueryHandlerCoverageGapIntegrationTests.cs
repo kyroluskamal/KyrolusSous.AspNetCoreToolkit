@@ -851,7 +851,7 @@ public sealed class DefaultCommandQueryHandlerCoverageGapIntegrationTests(TestAp
 
         var body = await response.Content.ReadAsStringAsync();
         response.StatusCode.ShouldBe(HttpStatusCode.BadRequest, body);
-        body.ShouldContain("Unknown");
+        body.ShouldContain("bad_request");
     }
 
 

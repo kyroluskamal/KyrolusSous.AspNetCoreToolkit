@@ -504,8 +504,7 @@ public class KyrolusMartenRepositoryAsync<TSession, TEntity, TKey>(TSession root
     {
         ArgumentNullException.ThrowIfNull(entity);
         await EnsurePolicyInitializedAsync(cancellationToken).ConfigureAwait(false);
-        var session = ResolveSession((string?)null);
-        session.Store(entity);
+        Session.Store(entity);
         await InvalidateCacheAsync(entity, null, cancellationToken).ConfigureAwait(false);
         return entity;
     }
@@ -514,8 +513,7 @@ public class KyrolusMartenRepositoryAsync<TSession, TEntity, TKey>(TSession root
         ArgumentNullException.ThrowIfNull(entities);
         await EnsurePolicyInitializedAsync(cancellationToken).ConfigureAwait(false);
         var array = entities.ToArray();
-        var session = ResolveSession((string?)null);
-        session.Store(array);
+        Session.Store(array);
         await InvalidateCacheAsync(array, null, cancellationToken).ConfigureAwait(false);
         return array;
     }
