@@ -371,6 +371,16 @@ public sealed class KyrolusGatewayEnterpriseFeaturesTests
 
         var destinations = new List<DestinationState> { d1, d2 };
         var context = new DefaultHttpContext();
+        context.Features.Set<IReverseProxyFeature>(CreateProxyFeature(new RouteConfig
+        {
+            RouteId = "canary-route",
+            ClusterId = cluster.ClusterId,
+            Match = new RouteMatch { Path = "/api/{**catch-all}" },
+            Metadata = new Dictionary<string, string>
+            {
+                [KyrolusGatewayMetadataKeys.Weighted.CanaryHeader] = "X-Canary-Destination"
+            }
+        }));
         context.Request.Headers["X-Canary-Destination"] = "canary-v2";
 
         var picked = policy.PickDestination(context, cluster, destinations);
