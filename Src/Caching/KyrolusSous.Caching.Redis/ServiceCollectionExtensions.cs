@@ -390,11 +390,16 @@ public static class ServiceCollectionExtensions
     {
         ArgumentNullException.ThrowIfNull(services);
 
-        services.TryAddSingleton(sp => new KyrolusRedisAsyncOptionsValidator(
-            sp.GetRequiredService<IOptions<KyrolusRedisCacheOptions>>(),
-            sp.GetService<IConnectionMultiplexer>(),
-            verifyConnectivity,
-            connectivityTimeout));
+        services.TryAddSingleton(sp =>
+        {
+            var options = sp.GetService<KyrolusRedisCacheOptions>()
+                ?? sp.GetRequiredService<IOptions<KyrolusRedisCacheOptions>>().Value;
+            return new KyrolusRedisAsyncOptionsValidator(
+                Options.Create(options),
+                sp.GetService<IConnectionMultiplexer>(),
+                verifyConnectivity,
+                connectivityTimeout);
+        });
 
         services.AddSingleton<IAsyncValidateOptions<KyrolusRedisCacheOptions>>(
             sp => sp.GetRequiredService<KyrolusRedisAsyncOptionsValidator>());

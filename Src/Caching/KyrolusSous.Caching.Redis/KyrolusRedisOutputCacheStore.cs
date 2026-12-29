@@ -14,10 +14,11 @@ public sealed class KyrolusRedisOutputCacheStore : IOutputCacheStore
 {
     private const string TagInvalidationScript =
         "local tagKey = KEYS[1] " +
+        "local entryTagsPrefix = ARGV[1] " +
         "local keys = redis.call('SMEMBERS', tagKey) " +
         "for i=1,#keys do " +
         "  local key = keys[i] " +
-        "  local entryTagsKey = key .. ':tags' " +
+        "  local entryTagsKey = entryTagsPrefix .. key " +
         "  local tagKeys = redis.call('SMEMBERS', entryTagsKey) " +
         "  for j=1,#tagKeys do " +
         "    redis.call('SREM', tagKeys[j], key) " +
@@ -123,10 +124,15 @@ public sealed class KyrolusRedisOutputCacheStore : IOutputCacheStore
 
         var (region, tenantId) = ResolveNamespace();
         var tagKey = keyFactory.BuildTagKey($"output:tag:{tag}", region, tenantId);
+        const string sentinel = "__kyrolus_entry_key__";
+        var template = keyFactory.BuildEntryTagsKey(sentinel);
+        var entryTagsPrefix = template.EndsWith(sentinel, StringComparison.Ordinal)
+            ? template[..^sentinel.Length]
+            : template;
         await database.ScriptEvaluateAsync(
             TagInvalidationScript,
             [tagKey],
-            [],
+            [(RedisValue)entryTagsPrefix],
             options.WriteCommandFlags).ConfigureAwait(false);
     }
 }

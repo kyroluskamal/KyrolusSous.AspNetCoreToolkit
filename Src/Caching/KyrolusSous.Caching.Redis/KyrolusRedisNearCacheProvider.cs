@@ -276,6 +276,20 @@ public sealed class KyrolusRedisNearCacheProvider : IKyrolusCacheProvider, IDisp
         return value;
     }
 
+    public async Task<bool> SetIfNotExistsAsync<T>(string cacheKey, T value, KyrolusCacheEntryOptions? options = null, CancellationToken cancellationToken = default)
+    {
+        var created = await l2.SetIfNotExistsAsync(cacheKey, value, options, cancellationToken).ConfigureAwait(false);
+        if (!created)
+        {
+            return false;
+        }
+
+        var resolvedKey = ResolveKey(cacheKey, options);
+        l1.Set(resolvedKey, value, default, BuildL1Options(options));
+        PublishInvalidation(KyrolusCacheInvalidationKind.Key, resolvedKey);
+        return true;
+    }
+
     public async Task<long> IncrementAsync(string cacheKey, long value = 1, TimeSpan? expirationTime = null, CancellationToken cancellationToken = default)
     {
         var result = await l2.IncrementAsync(cacheKey, value, expirationTime, cancellationToken).ConfigureAwait(false);
@@ -590,19 +604,20 @@ public sealed class KyrolusRedisNearCacheProvider : IKyrolusCacheProvider, IDisp
                 memoryOptions.SlidingExpiration = ApplyJitter(sliding.Value);
             }
 
-            TimeSpan? absolute = null;
-            if (entryOptions?.AbsoluteExpirationRelativeToNow is { } entryAbs && options.DefaultL1Ttl is { } defaultAbs)
+            TimeSpan? entryTtl = entryOptions?.AbsoluteExpirationRelativeToNow;
+            if (!entryTtl.HasValue && expirationTime > TimeSpan.Zero)
             {
-                absolute = entryAbs < defaultAbs ? entryAbs : defaultAbs;
+                entryTtl = expirationTime;
+            }
+
+            TimeSpan? absolute;
+            if (entryTtl.HasValue && options.DefaultL1Ttl.HasValue)
+            {
+                absolute = entryTtl.Value < options.DefaultL1Ttl.Value ? entryTtl.Value : options.DefaultL1Ttl.Value;
             }
             else
             {
-                absolute = entryOptions?.AbsoluteExpirationRelativeToNow ?? options.DefaultL1Ttl;
-            }
-
-            if (!absolute.HasValue && expirationTime > TimeSpan.Zero)
-            {
-                absolute = expirationTime;
+                absolute = entryTtl ?? options.DefaultL1Ttl;
             }
 
             if (!absolute.HasValue && !sliding.HasValue)
@@ -676,7 +691,12 @@ public sealed class KyrolusRedisNearCacheProvider : IKyrolusCacheProvider, IDisp
 
         private static bool IsGlobMatch(string input, string pattern)
         {
-            if (string.IsNullOrEmpty(pattern) || pattern == "*")
+            if (string.IsNullOrEmpty(pattern))
+            {
+                return false;
+            }
+
+            if (pattern == "*")
             {
                 return true;
             }

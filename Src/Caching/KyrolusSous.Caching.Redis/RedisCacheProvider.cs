@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace KyrolusSous.Caching.Redis;
 
 /// <summary>
@@ -985,7 +987,18 @@ public sealed class KyrolusRedisCacheProvider : IKyrolusCacheProvider
         await database.KeyDeleteAsync(BuildNegativeKey(resolvedKey), writeFlags).ConfigureAwait(false);
         await TrackKeyAsync(resolvedKey).ConfigureAwait(false);
         if (options?.SlidingExpiration is { } sliding)
-            await database.StringSetAsync(BuildSlidingKey(resolvedKey), sliding.Ticks, ttl, flags: writeFlags).ConfigureAwait(false);
+        {
+            var absTicks = DateTimeOffset.UtcNow.Add(ttl).UtcTicks;
+            await database.StringSetAsync(
+                BuildSlidingKey(resolvedKey),
+                $"{sliding.Ticks.ToString(CultureInfo.InvariantCulture)}|{absTicks.ToString(CultureInfo.InvariantCulture)}",
+                ttl,
+                flags: writeFlags).ConfigureAwait(false);
+        }
+        else
+        {
+            await database.KeyDeleteAsync(BuildSlidingKey(resolvedKey), writeFlags).ConfigureAwait(false);
+        }
         if (options?.Tags is { Count: > 0 } tags)
             await ApplyTagsAsync([resolvedKey], tags, options, ttl).ConfigureAwait(false);
     }
@@ -1001,7 +1014,14 @@ public sealed class KyrolusRedisCacheProvider : IKyrolusCacheProvider
         await database.KeyDeleteAsync(BuildNegativeKey(resolvedKey), writeFlags).ConfigureAwait(false);
         await TrackKeyAsync(resolvedKey).ConfigureAwait(false);
         if (options?.SlidingExpiration is { } sliding)
-            await database.StringSetAsync(BuildSlidingKey(resolvedKey), sliding.Ticks, ttl, flags: writeFlags).ConfigureAwait(false);
+        {
+            var absTicks = DateTimeOffset.UtcNow.Add(ttl).UtcTicks;
+            await database.StringSetAsync(
+                BuildSlidingKey(resolvedKey),
+                $"{sliding.Ticks.ToString(CultureInfo.InvariantCulture)}|{absTicks.ToString(CultureInfo.InvariantCulture)}",
+                ttl,
+                flags: writeFlags).ConfigureAwait(false);
+        }
         if (options?.Tags is { Count: > 0 } tags)
             await ApplyTagsAsync([resolvedKey], tags, options, ttl).ConfigureAwait(false);
         return true;
@@ -1148,12 +1168,42 @@ public sealed class KyrolusRedisCacheProvider : IKyrolusCacheProvider
         if (slidingValue.IsNullOrEmpty) return;
 
         var slidingText = slidingValue.ToString();
-        if (!long.TryParse(slidingText, out var ticks)) return;
+        var separatorIndex = slidingText.IndexOf('|');
+        long slidingTicks;
+        long? absoluteDeadlineTicks = null;
 
-        var sliding = TimeSpan.FromTicks(ticks);
+        if (separatorIndex >= 0)
+        {
+            if (!long.TryParse(slidingText.AsSpan(0, separatorIndex), NumberStyles.None, CultureInfo.InvariantCulture, out slidingTicks) || slidingTicks <= 0)
+                return;
+            if (!long.TryParse(slidingText.AsSpan(separatorIndex + 1), NumberStyles.None, CultureInfo.InvariantCulture, out var parsedAbs) || parsedAbs <= 0)
+                return;
+            absoluteDeadlineTicks = parsedAbs;
+        }
+        else
+        {
+            if (!long.TryParse(slidingText, NumberStyles.None, CultureInfo.InvariantCulture, out slidingTicks) || slidingTicks <= 0)
+                return;
+        }
+
+        var refreshedTtl = TimeSpan.FromTicks(slidingTicks);
+        if (absoluteDeadlineTicks.HasValue)
+        {
+            var remaining = new DateTimeOffset(absoluteDeadlineTicks.Value, TimeSpan.Zero) - DateTimeOffset.UtcNow;
+            if (remaining <= TimeSpan.Zero)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                await database.KeyDeleteAsync([resolvedKey, slidingKey], writeFlags).ConfigureAwait(false);
+                return;
+            }
+
+            if (remaining < refreshedTtl)
+                refreshedTtl = remaining;
+        }
+
         cancellationToken.ThrowIfCancellationRequested();
-        await database.KeyExpireAsync(resolvedKey, sliding, writeFlags).ConfigureAwait(false);
-        await database.KeyExpireAsync(slidingKey, sliding, writeFlags).ConfigureAwait(false);
+        await database.KeyExpireAsync(resolvedKey, refreshedTtl, writeFlags).ConfigureAwait(false);
+        await database.KeyExpireAsync(slidingKey, refreshedTtl, writeFlags).ConfigureAwait(false);
     }
 
     private async Task ApplyExpiryAsync(IEnumerable<RedisKey> keys, TimeSpan ttl)
@@ -1342,6 +1392,21 @@ public sealed class KyrolusRedisCacheProvider : IKyrolusCacheProvider
             Exception: exception));
     }
 
+    private const int MaxTelemetryTagLength = 256;
+
+    private static string SanitizeTagValue(string value)
+    {
+        var length = Math.Min(value.Length, MaxTelemetryTagLength);
+        var chars = new char[length];
+        for (var i = 0; i < length; i++)
+        {
+            var ch = value[i];
+            chars[i] = char.IsControl(ch) ? '_' : ch;
+        }
+
+        return new string(chars);
+    }
+
     private static Activity? StartActivity(KyrolusCacheOperation operation, string key, string? region, string? tenantId)
     {
         var activity = KyrolusCacheInstrumentation.ActivitySource.StartActivity($"cache.{operation}");
@@ -1349,11 +1414,11 @@ public sealed class KyrolusRedisCacheProvider : IKyrolusCacheProvider
 
         activity.SetTag("cache.operation", operation.ToString());
         activity.SetTag("cache.provider", ProviderName);
-        activity.SetTag("cache.key", key);
+        activity.SetTag("cache.key", SanitizeTagValue(key));
         if (!string.IsNullOrWhiteSpace(region))
-            activity.SetTag("cache.region", region);
+            activity.SetTag("cache.region", SanitizeTagValue(region));
         if (!string.IsNullOrWhiteSpace(tenantId))
-            activity.SetTag("cache.tenant", tenantId);
+            activity.SetTag("cache.tenant", SanitizeTagValue(tenantId));
         return activity;
     }
 
@@ -1442,15 +1507,19 @@ public sealed class KyrolusRedisCacheProvider : IKyrolusCacheProvider
             cancellationToken.ThrowIfCancellationRequested();
             var payload = serializer.Serialize(value);
             var result = await database.HashSetAsync(resolvedKey, (RedisValue)field, (RedisValue)payload, flags: writeFlags).ConfigureAwait(false);
-            if (expirationTime.HasValue && expirationTime.Value > TimeSpan.Zero)
+            await TrackKeyAsync(resolvedKey).ConfigureAwait(false);
+            var effectiveTtl = expirationTime.HasValue && expirationTime.Value > TimeSpan.Zero
+                ? expirationTime.Value
+                : options.DefaultTtl ?? KyrolusCacheDefaults.DefaultTtl;
+            if (effectiveTtl > TimeSpan.Zero)
             {
-                await database.KeyExpireAsync(resolvedKey, expirationTime.Value, writeFlags).ConfigureAwait(false);
+                await database.KeyExpireAsync(resolvedKey, effectiveTtl, writeFlags).ConfigureAwait(false);
             }
             sw.Stop();
             KyrolusCacheInstrumentation.RecordLatency(KyrolusCacheOperation.Set, ProviderName, sw.Elapsed);
             KyrolusCacheInstrumentation.RecordSet(KyrolusCacheOperation.Set, ProviderName);
             await ObserveAsync(new KyrolusCacheObserverContext(Key: cacheKey, Operation: KyrolusCacheOperation.Set, Observation: KyrolusCacheObservation.Set, ValueType: typeof(TField), Duration: sw.Elapsed, Region: region, TenantId: tenantId, Exception: null)).ConfigureAwait(false);
-            return true;
+            return result;
         }
         catch (Exception ex) when (IsGracefulFallback(ex))
         {

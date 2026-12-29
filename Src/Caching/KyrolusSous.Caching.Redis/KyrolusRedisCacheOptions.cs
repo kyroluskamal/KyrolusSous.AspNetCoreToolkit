@@ -203,6 +203,12 @@ public sealed class KyrolusRedisCacheOptions
     public bool EnableGracefulFallback { get; set; }
 
     /// <summary>
+    /// Optional shared secret used by <see cref="KyrolusRedisPubSub"/> to authenticate Pub/Sub messages
+    /// with HMAC-SHA256 bound to the resolved channel name.
+    /// </summary>
+    public string? PubSubSigningKey { get; set; }
+
+    /// <summary>
     /// Gets or sets configuration settings for the Redis Circuit Breaker.
     /// </summary>
     public KyrolusRedisCircuitBreakerOptions CircuitBreaker { get; set; } = new();

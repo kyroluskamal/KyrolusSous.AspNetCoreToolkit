@@ -75,32 +75,38 @@ public interface IKyrolusCacheProvider
     /// <summary>
     /// Atomically increments a numerical counter in the cache (Redis INCRBY).
     /// </summary>
-    Task<long> IncrementAsync(string cacheKey, long value = 1, TimeSpan? expirationTime = null, CancellationToken cancellationToken = default) => Task.FromResult(value);
+    Task<long> IncrementAsync(string cacheKey, long value = 1, TimeSpan? expirationTime = null, CancellationToken cancellationToken = default)
+        => throw new NotSupportedException($"{GetType().Name} does not support IncrementAsync.");
 
     /// <summary>
     /// Atomically decrements a numerical counter in the cache (Redis DECRBY).
     /// </summary>
-    Task<long> DecrementAsync(string cacheKey, long value = 1, TimeSpan? expirationTime = null, CancellationToken cancellationToken = default) => Task.FromResult(-value);
+    Task<long> DecrementAsync(string cacheKey, long value = 1, TimeSpan? expirationTime = null, CancellationToken cancellationToken = default)
+        => throw new NotSupportedException($"{GetType().Name} does not support DecrementAsync.");
 
     /// <summary>
     /// Asynchronously sets a field value inside a Redis Hash structure (HSET).
     /// </summary>
-    Task<bool> HashSetAsync<TField>(string cacheKey, string field, TField value, TimeSpan? expirationTime = null, CancellationToken cancellationToken = default) => Task.FromResult(true);
+    Task<bool> HashSetAsync<TField>(string cacheKey, string field, TField value, TimeSpan? expirationTime = null, CancellationToken cancellationToken = default)
+        => throw new NotSupportedException($"{GetType().Name} does not support HashSetAsync.");
 
     /// <summary>
     /// Asynchronously retrieves a specific field value from a Redis Hash structure (HGET).
     /// </summary>
-    Task<TField?> HashGetAsync<TField>(string cacheKey, string field, CancellationToken cancellationToken = default) => Task.FromResult<TField?>(default);
+    Task<TField?> HashGetAsync<TField>(string cacheKey, string field, CancellationToken cancellationToken = default)
+        => throw new NotSupportedException($"{GetType().Name} does not support HashGetAsync.");
 
     /// <summary>
     /// Asynchronously retrieves all fields and values from a Redis Hash map structure (HGETALL).
     /// </summary>
-    Task<IDictionary<string, TField?>> HashGetAllAsync<TField>(string cacheKey, CancellationToken cancellationToken = default) => Task.FromResult<IDictionary<string, TField?>>(new Dictionary<string, TField?>());
+    Task<IDictionary<string, TField?>> HashGetAllAsync<TField>(string cacheKey, CancellationToken cancellationToken = default)
+        => throw new NotSupportedException($"{GetType().Name} does not support HashGetAllAsync.");
 
     /// <summary>
     /// Asynchronously deletes a specific field from a Redis Hash map structure (HDEL).
     /// </summary>
-    Task<bool> HashDeleteAsync(string cacheKey, string field, CancellationToken cancellationToken = default) => Task.FromResult(true);
+    Task<bool> HashDeleteAsync(string cacheKey, string field, CancellationToken cancellationToken = default)
+        => throw new NotSupportedException($"{GetType().Name} does not support HashDeleteAsync.");
 
     /// <summary>
     /// Atomically stores <paramref name="value"/> under <paramref name="cacheKey"/> only if the key is

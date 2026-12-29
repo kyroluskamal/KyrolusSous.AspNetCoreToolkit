@@ -8,13 +8,13 @@ namespace KyrolusSous.Caching.Abstractions;
 /// </summary>
 public sealed class KyrolusDataProtectionCachePayloadTransformer : IKyrolusCachePayloadTransformer
 {
-    private const string DefaultPurpose = "KyrolusSous.Caching.PayloadProtection";
     private readonly IDataProtector _protector;
 
-    public KyrolusDataProtectionCachePayloadTransformer(IDataProtectionProvider dataProtectionProvider, string purpose = DefaultPurpose)
+    public KyrolusDataProtectionCachePayloadTransformer(IDataProtectionProvider dataProtectionProvider, string purpose)
     {
         ArgumentNullException.ThrowIfNull(dataProtectionProvider);
-        _protector = dataProtectionProvider.CreateProtector(string.IsNullOrWhiteSpace(purpose) ? DefaultPurpose : purpose);
+        ArgumentException.ThrowIfNullOrWhiteSpace(purpose);
+        _protector = dataProtectionProvider.CreateProtector(purpose);
     }
 
     public KyrolusDataProtectionCachePayloadTransformer(IDataProtector protector)

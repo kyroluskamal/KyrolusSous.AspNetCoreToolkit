@@ -60,6 +60,17 @@ public sealed class KyrolusRedisNearCacheOptions
     public bool SubscribeInvalidations { get; set; } = true;
 
     /// <summary>
+    /// Shared secret used to authenticate Redis Pub/Sub invalidation messages via HMAC-SHA256.
+    /// </summary>
+    public string? InvalidationSigningKey { get; set; }
+
+    /// <summary>
+    /// When <see langword="true"/> (default), invalidation messages must carry a valid HMAC-SHA256 signature
+    /// bound to the channel name using <see cref="InvalidationSigningKey"/>.
+    /// </summary>
+    public bool RequireSignedInvalidationMessages { get; set; } = true;
+
+    /// <summary>
     /// Sets the invalidation channel name fluently.
     /// </summary>
     public KyrolusRedisNearCacheOptions WithInvalidationChannel(string channel)

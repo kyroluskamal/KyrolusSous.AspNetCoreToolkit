@@ -9,14 +9,18 @@ public sealed class KyrolusRedisInvalidationBusTests
         var subscriber = Substitute.For<ISubscriber>();
         muxer.GetSubscriber(Arg.Any<object>()).Returns(subscriber);
 
-        var bus = new KyrolusRedisInvalidationBus(muxer);
+        var bus = new KyrolusRedisInvalidationBus(muxer, new KyrolusRedisInvalidationOptions
+        {
+            SigningKey = "test-signing-key-12345"
+        });
         var message = new KyrolusCacheInvalidationMessage(KyrolusCacheInvalidationKind.Key, ["user:101"]);
 
         await bus.PublishAsync(message);
 
         await subscriber.Received(1).PublishAsync(
             Arg.Any<RedisChannel>(),
-            Arg.Is<RedisValue>(v => v.ToString().Contains("\"Kind\":1", StringComparison.Ordinal)
+            Arg.Is<RedisValue>(v => v.ToString().StartsWith("v2|", StringComparison.Ordinal)
+                                    && v.ToString().Contains("\"Kind\":1", StringComparison.Ordinal)
                                     && v.ToString().Contains("user:101", StringComparison.Ordinal)),
             Arg.Any<CommandFlags>());
     }

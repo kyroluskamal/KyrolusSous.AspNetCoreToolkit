@@ -20,7 +20,7 @@ public sealed class KyrolusDataProtectionCachePayloadTransformerTests
     [Fact(DisplayName = "Data Protection Cache Payload Transformer Protects And Unprotects Successfully")]
     public void DataProtection_Roundtrip_Success()
     {
-        var transformer = new KyrolusDataProtectionCachePayloadTransformer(_dataProtectionProvider);
+        var transformer = new KyrolusDataProtectionCachePayloadTransformer(_dataProtectionProvider, "Kyrolus.Caching.Tests");
         var original = Encoding.UTF8.GetBytes("Super secret payload for user caching");
 
         var encrypted = transformer.Transform(original);
@@ -35,7 +35,7 @@ public sealed class KyrolusDataProtectionCachePayloadTransformerTests
     [Fact(DisplayName = "Data Protection Cache Payload Transformer Handles Empty Payload")]
     public void DataProtection_HandlesEmptyPayload()
     {
-        var transformer = new KyrolusDataProtectionCachePayloadTransformer(_dataProtectionProvider);
+        var transformer = new KyrolusDataProtectionCachePayloadTransformer(_dataProtectionProvider, "Kyrolus.Caching.Tests");
         var empty = Array.Empty<byte>();
 
         var encrypted = transformer.Transform(empty);
@@ -48,7 +48,7 @@ public sealed class KyrolusDataProtectionCachePayloadTransformerTests
     [Fact(DisplayName = "Data Protection Cache Payload Transformer Throws On Null Payload")]
     public void DataProtection_ThrowsOnNullPayload()
     {
-        var transformer = new KyrolusDataProtectionCachePayloadTransformer(_dataProtectionProvider);
+        var transformer = new KyrolusDataProtectionCachePayloadTransformer(_dataProtectionProvider, "Kyrolus.Caching.Tests");
 
         Should.Throw<ArgumentNullException>(() => transformer.Transform(null!));
         Should.Throw<ArgumentNullException>(() => transformer.Restore(null!));

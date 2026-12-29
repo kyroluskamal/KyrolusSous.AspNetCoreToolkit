@@ -1,3 +1,6 @@
+using System.Security.Cryptography;
+using System.Text;
+
 namespace KyrolusSous.Caching.Redis;
 
 /// <summary>
@@ -55,6 +58,67 @@ public sealed class KyrolusRedisPubSub : IKyrolusRedisPubSub
         return (region, tenantId);
     }
 
+    private const string SignedPrefix = "v2";
+
+    private byte[]? GetSigningKeyBytes()
+        => string.IsNullOrWhiteSpace(options.PubSubSigningKey)
+            ? null
+            : Encoding.UTF8.GetBytes(options.PubSubSigningKey);
+
+    private static string ComputeSignature(byte[] keyBytes, string resolvedChannel, byte[] body)
+    {
+        var channelBytes = Encoding.UTF8.GetBytes($"{SignedPrefix}|{resolvedChannel}|");
+        var input = new byte[channelBytes.Length + body.Length];
+        Buffer.BlockCopy(channelBytes, 0, input, 0, channelBytes.Length);
+        Buffer.BlockCopy(body, 0, input, channelBytes.Length, body.Length);
+        return Convert.ToBase64String(HMACSHA256.HashData(keyBytes, input));
+    }
+
+    private byte[] WrapPayload(string resolvedChannel, byte[] body)
+    {
+        var keyBytes = GetSigningKeyBytes();
+        if (keyBytes is null)
+        {
+            return body;
+        }
+
+        var mac = ComputeSignature(keyBytes, resolvedChannel, body);
+        var header = Encoding.UTF8.GetBytes($"{SignedPrefix}|{mac}|");
+        var envelope = new byte[header.Length + body.Length];
+        Buffer.BlockCopy(header, 0, envelope, 0, header.Length);
+        Buffer.BlockCopy(body, 0, envelope, header.Length, body.Length);
+        return envelope;
+    }
+
+    private byte[]? UnwrapPayload(string resolvedChannel, byte[] raw)
+    {
+        var keyBytes = GetSigningKeyBytes();
+        if (keyBytes is null)
+        {
+            return raw;
+        }
+
+        var firstSep = Array.IndexOf(raw, (byte)'|');
+        var secondSep = firstSep >= 0 ? Array.IndexOf(raw, (byte)'|', firstSep + 1) : -1;
+        if (firstSep < 0 || secondSep < 0)
+        {
+            return null;
+        }
+
+        var prefix = Encoding.ASCII.GetString(raw, 0, firstSep);
+        if (!string.Equals(prefix, SignedPrefix, StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        var providedMac = Encoding.ASCII.GetBytes(Encoding.ASCII.GetString(raw, firstSep + 1, secondSep - firstSep - 1));
+        var bodyLength = raw.Length - secondSep - 1;
+        var body = new byte[bodyLength];
+        Buffer.BlockCopy(raw, secondSep + 1, body, 0, bodyLength);
+        var expectedMac = Encoding.ASCII.GetBytes(ComputeSignature(keyBytes, resolvedChannel, body));
+        return CryptographicOperations.FixedTimeEquals(expectedMac, providedMac) ? body : null;
+    }
+
     /// <inheritdoc />
     public async Task PublishAsync<T>(string channel, T message, CancellationToken cancellationToken = default)
     {
@@ -63,7 +127,7 @@ public sealed class KyrolusRedisPubSub : IKyrolusRedisPubSub
 
         var (region, tenantId) = ResolveNamespace();
         var resolvedChannel = keyFactory.BuildKey(channel, region, tenantId).ToString();
-        var payload = serializer.Serialize(message);
+        var payload = WrapPayload(resolvedChannel, serializer.Serialize(message));
 
         await subscriber.PublishAsync(
             RedisChannel.Literal(resolvedChannel),
@@ -87,7 +151,9 @@ public sealed class KyrolusRedisPubSub : IKyrolusRedisPubSub
             if (value.IsNullOrEmpty) return;
             try
             {
-                var deserialized = serializer.Deserialize<T>(value!);
+                var unwrapped = UnwrapPayload(resolvedChannel, (byte[])value!);
+                if (unwrapped is null) return;
+                var deserialized = serializer.Deserialize<T>(unwrapped);
                 if (deserialized is not null)
                 {
                     await handler(deserialized).ConfigureAwait(false);

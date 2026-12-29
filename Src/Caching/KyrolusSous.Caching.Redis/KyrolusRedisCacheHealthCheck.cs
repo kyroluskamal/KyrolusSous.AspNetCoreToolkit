@@ -39,9 +39,9 @@ public sealed class KyrolusRedisCacheHealthCheck(
                 ? HealthCheckResult.Healthy("Redis ping succeeded.", new Dictionary<string, object> { ["latency_ms"] = latency.TotalMilliseconds })
                 : HealthCheckResult.Healthy("Redis ping succeeded.");
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            return new HealthCheckResult(options.FailureStatus, "Redis ping failed.", ex);
+            return new HealthCheckResult(options.FailureStatus, "Redis ping failed.");
         }
     }
 }

@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 
 namespace KyrolusSous.Caching.Redis;
@@ -75,15 +77,46 @@ public sealed class KyrolusRedisInvalidationBus : IKyrolusCacheInvalidationBus
         return new RedisSubscription(queue);
     }
 
+    private const string SignedPrefix = "v2";
     private const int MaxPayloadLength = 64 * 1024;
     private const int MaxValuesCount = 1024;
 
-    private static string EncodeMessage(KyrolusCacheInvalidationMessage message)
+    private byte[]? GetSigningKeyBytes()
     {
-        return JsonSerializer.Serialize(new InvalidationPayload((int)message.Kind, message.Values.ToArray()));
+        if (!string.IsNullOrWhiteSpace(options.SigningKey))
+        {
+            return Encoding.UTF8.GetBytes(options.SigningKey);
+        }
+
+        if (options.RequireSignedMessages)
+        {
+            throw new InvalidOperationException(
+                "KyrolusRedisInvalidationOptions.SigningKey must be configured when RequireSignedMessages is true.");
+        }
+
+        return null;
     }
 
-    private static bool TryDecodeMessage(RedisValue message, out KyrolusCacheInvalidationMessage parsed)
+    private static string ComputeSignature(byte[] keyBytes, string channelName, string json)
+    {
+        var input = Encoding.UTF8.GetBytes($"{SignedPrefix}|{channelName}|{json}");
+        return Convert.ToBase64String(HMACSHA256.HashData(keyBytes, input));
+    }
+
+    private string EncodeMessage(KyrolusCacheInvalidationMessage message)
+    {
+        var json = JsonSerializer.Serialize(new InvalidationPayload((int)message.Kind, message.Values.ToArray()));
+        var keyBytes = GetSigningKeyBytes();
+        if (keyBytes is null)
+        {
+            return json;
+        }
+
+        var mac = ComputeSignature(keyBytes, channel.ToString(), json);
+        return $"{SignedPrefix}|{mac}|{json}";
+    }
+
+    private bool TryDecodeMessage(RedisValue message, out KyrolusCacheInvalidationMessage parsed)
     {
         parsed = null!;
         if (message.IsNullOrEmpty)
@@ -99,7 +132,39 @@ public sealed class KyrolusRedisInvalidationBus : IKyrolusCacheInvalidationBus
                 return false;
             }
 
-            var payload = JsonSerializer.Deserialize<InvalidationPayload>(text);
+            var keyBytes = GetSigningKeyBytes();
+            string json;
+            if (keyBytes is not null)
+            {
+                var firstSep = text.IndexOf('|');
+                var secondSep = firstSep >= 0 ? text.IndexOf('|', firstSep + 1) : -1;
+                if (firstSep < 0 || secondSep < 0)
+                {
+                    return false;
+                }
+
+                var prefix = text[..firstSep];
+                if (!string.Equals(prefix, SignedPrefix, StringComparison.Ordinal))
+                {
+                    return false;
+                }
+
+                var providedMac = text[(firstSep + 1)..secondSep];
+                json = text[(secondSep + 1)..];
+                var expectedMac = ComputeSignature(keyBytes, channel.ToString(), json);
+                if (!CryptographicOperations.FixedTimeEquals(
+                        Encoding.ASCII.GetBytes(expectedMac),
+                        Encoding.ASCII.GetBytes(providedMac)))
+                {
+                    return false;
+                }
+            }
+            else
+            {
+                json = text;
+            }
+
+            var payload = JsonSerializer.Deserialize<InvalidationPayload>(json);
             if (payload is null ||
                 !Enum.IsDefined(typeof(KyrolusCacheInvalidationKind), payload.Kind) ||
                 payload.Values is null ||
