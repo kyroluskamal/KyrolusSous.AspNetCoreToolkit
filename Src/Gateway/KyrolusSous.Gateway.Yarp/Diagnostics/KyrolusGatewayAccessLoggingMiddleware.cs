@@ -140,25 +140,31 @@ public sealed class KyrolusGatewayAccessLoggingMiddleware
         };
     }
 
+    private const int MaxLogFieldLength = 256;
+
     private static string SanitizeLogValue(string? value)
     {
         if (string.IsNullOrEmpty(value)) return string.Empty;
 
-        var needsSanitization = false;
-        for (var i = 0; i < value.Length; i++)
+        var length = Math.Min(value.Length, MaxLogFieldLength);
+        var needsSanitization = length < value.Length;
+        if (!needsSanitization)
         {
-            if (char.IsControl(value[i]))
+            for (var i = 0; i < length; i++)
             {
-                needsSanitization = true;
-                break;
+                if (char.IsControl(value[i]))
+                {
+                    needsSanitization = true;
+                    break;
+                }
             }
         }
 
         if (!needsSanitization) return value;
 
-        return string.Create(value.Length, value, static (span, src) =>
+        return string.Create(length, value, static (span, src) =>
         {
-            for (var i = 0; i < src.Length; i++)
+            for (var i = 0; i < span.Length; i++)
             {
                 span[i] = char.IsControl(src[i]) ? '_' : src[i];
             }

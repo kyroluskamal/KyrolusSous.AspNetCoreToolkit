@@ -233,7 +233,12 @@ public sealed class KyrolusEdgeCacheMiddleware : IDisposable
         // Bypass authenticated or credentialed requests to prevent cross-user / cross-tenant data leakage
         if (context.User?.Identity is { IsAuthenticated: true } ||
             context.Request.Headers.ContainsKey("Authorization") ||
-            context.Request.Headers.ContainsKey("Cookie"))
+            context.Request.Headers.ContainsKey("Proxy-Authorization") ||
+            context.Request.Headers.ContainsKey("X-Api-Key") ||
+            context.Request.Headers.ContainsKey("Cookie") ||
+            (metadata.TryGetValue(KyrolusGatewayMetadataKeys.ApiKey.HeaderName, out var apiKeyHeader) &&
+             !string.IsNullOrWhiteSpace(apiKeyHeader) &&
+             context.Request.Headers.ContainsKey(apiKeyHeader)))
         {
             return true;
         }

@@ -47,6 +47,13 @@ public sealed class KyrolusTenantRoutingTransformProvider : ITransformProvider
             {
                 context.Errors.Add(new ArgumentException($"Route '{context.Route.RouteId}' has invalid metadata '{KyrolusGatewayMetadataKeys.Tenant.AllowSubdomainFallback}' value '{sub}'. Expected 'true' or 'false'."));
             }
+
+            if (metadata.TryGetValue(KyrolusGatewayMetadataKeys.Tenant.AllowSuperAdminBypass, out var sa) &&
+                !string.IsNullOrWhiteSpace(sa) &&
+                !bool.TryParse(sa, out _))
+            {
+                context.Errors.Add(new ArgumentException($"Route '{context.Route.RouteId}' has invalid metadata '{KyrolusGatewayMetadataKeys.Tenant.AllowSuperAdminBypass}' value '{sa}'. Expected 'true' or 'false'."));
+            }
         }
     }
 
@@ -69,6 +76,11 @@ public sealed class KyrolusTenantRoutingTransformProvider : ITransformProvider
                                      routeMetadata.TryGetValue(KyrolusGatewayMetadataKeys.Tenant.AllowSubdomainFallback, out var allowSub) &&
                                      bool.TryParse(allowSub, out var parsedAllowSub) &&
                                      parsedAllowSub;
+
+        var allowSuperAdminBypass = routeMetadata != null &&
+                                    routeMetadata.TryGetValue(KyrolusGatewayMetadataKeys.Tenant.AllowSuperAdminBypass, out var allowSa) &&
+                                    bool.TryParse(allowSa, out var parsedAllowSa) &&
+                                    parsedAllowSa;
 
         var routeHosts = context.Route?.Match.Hosts;
         var allowedSubdomainSuffixes = ExtractAllowedSubdomainSuffixes(routeHosts);
@@ -112,11 +124,11 @@ public sealed class KyrolusTenantRoutingTransformProvider : ITransformProvider
                 resolvedTenant = await resolver.ResolveTenantIdAsync(httpContext).ConfigureAwait(false);
             }
 
-            // 3. Enforce tenant-claim binding for authenticated callers (except SuperAdmin)
-            if (isAuthenticated && !string.IsNullOrWhiteSpace(resolvedTenant) && !httpContext.User!.IsInRole("SuperAdmin"))
+            // 3. Enforce tenant-claim binding for authenticated callers (SuperAdmin bypass requires explicit opt-in)
+            if (isAuthenticated && !string.IsNullOrWhiteSpace(resolvedTenant) && !(allowSuperAdminBypass && httpContext.User!.IsInRole("SuperAdmin")))
             {
-                var claimTenant = httpContext.User.FindFirst("tenant_id")?.Value
-                               ?? httpContext.User.FindFirst("tenant")?.Value;
+                var claimTenant = httpContext.User!.FindFirst("tenant_id")?.Value
+                               ?? httpContext.User!.FindFirst("tenant")?.Value;
                 if (string.IsNullOrWhiteSpace(claimTenant) ||
                     !string.Equals(claimTenant, resolvedTenant, StringComparison.OrdinalIgnoreCase))
                 {

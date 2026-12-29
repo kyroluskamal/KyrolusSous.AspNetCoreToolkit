@@ -44,6 +44,12 @@ public static class KyrolusGatewayMetadataKeys
         /// Controls whether unauthenticated subdomain fallback resolution is permitted when no explicit tenant resolver is registered (<c>"true"</c> or <c>"false"</c>).
         /// </summary>
         public const string AllowSubdomainFallback = $"{Prefix}Tenant:AllowSubdomainFallback";
+
+        /// <summary>
+        /// Controls whether callers in the <c>SuperAdmin</c> role may bypass tenant-claim binding on this route (<c>"true"</c> or <c>"false"</c>).
+        /// Defaults to <c>false</c> (fail closed).
+        /// </summary>
+        public const string AllowSuperAdminBypass = $"{Prefix}Tenant:AllowSuperAdminBypass";
     }
 
     /// <summary>
