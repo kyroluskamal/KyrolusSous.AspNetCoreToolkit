@@ -101,6 +101,7 @@ builder.Services.AddScoped<IDocumentSession>(sp =>
     return store.LightweightSession(tenantId);
 });
 
+builder.Services.AddSingleton<IKyrolusMartenAuthorization>(KyrolusSous.Repositories.Marten.Abstractions.Authorization.KyrolusMartenAllowAllAuthorization.Instance);
 builder.Services.AddKyrolusMartenRuntime();
 builder.Services.AddSingleton<IKyrolusMartenSoftDeletePolicy>(KyrolusMartenSoftDeletePolicy.IsDeleted());
 builder.Services.AddScoped<IKyrolusTenantResolver, HttpTenantResolver>();

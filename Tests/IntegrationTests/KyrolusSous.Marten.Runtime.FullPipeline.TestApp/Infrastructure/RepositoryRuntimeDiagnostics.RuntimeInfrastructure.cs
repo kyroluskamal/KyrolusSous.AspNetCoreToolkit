@@ -786,7 +786,7 @@ public static partial class RepositoryRuntimeDiagnostics
         }
 
         if (ReferenceEquals(scopedProvider.GetRequiredService<IKyrolusMartenObserver>(), KyrolusMartenNoopObserver.Instance) &&
-            ReferenceEquals(scopedProvider.GetRequiredService<IKyrolusMartenAuthorization>(), KyrolusMartenAllowAllAuthorization.Instance) &&
+            ReferenceEquals(scopedProvider.GetRequiredService<IKyrolusMartenAuthorization>(), KyrolusMartenDenyAllAuthorization.Instance) &&
             ReferenceEquals(scopedProvider.GetRequiredService<IKyrolusMartenValidation>(), KyrolusMartenNoopValidation.Instance) &&
             ReferenceEquals(scopedProvider.GetRequiredService<IKyrolusMartenSoftDeletePolicy>(), KyrolusMartenNoSoftDeletePolicy.Instance))
         {
