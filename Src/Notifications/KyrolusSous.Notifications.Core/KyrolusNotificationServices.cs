@@ -17,6 +17,35 @@ public sealed class KyrolusTemplateRenderer : IKyrolusTemplateRenderer
     private static readonly Regex VariableRegex = new(@"\{\{\s*([a-zA-Z0-9_]+)\s*\}\}", RegexOptions.Compiled, TimeSpan.FromMilliseconds(500));
     private static readonly Regex ConditionRegex = new(@"\{\{#if\s+([a-zA-Z0-9_]+)\}\}(.*?)\{\{/if\}\}", RegexOptions.Compiled | RegexOptions.Singleline, TimeSpan.FromMilliseconds(500));
 
+    private static readonly string[] SensitivePropertySubstrings =
+    [
+        "password",
+        "passwd",
+        "secret",
+        "token",
+        "apikey",
+        "api_key",
+        "connectionstring",
+        "credential",
+        "privatekey",
+        "accesskey",
+        "clientsecret",
+        "authkey"
+    ];
+
+    private static bool IsSensitiveProperty(string name)
+    {
+        for (var i = 0; i < SensitivePropertySubstrings.Length; i++)
+        {
+            if (name.Contains(SensitivePropertySubstrings[i], StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     public Task<string> RenderAsync(string templateContent, object model, CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrEmpty(templateContent) || model is null)
@@ -30,8 +59,8 @@ public sealed class KyrolusTemplateRenderer : IKyrolusTemplateRenderer
         }
 
         var properties = model.GetType().GetProperties(BindingFlags.Public | BindingFlags.Instance)
-            .Where(p => p.CanRead && p.GetIndexParameters().Length == 0)
-            .ToDictionary(p => p.Name, p => p.GetValue(model), StringComparer.OrdinalIgnoreCase);
+            .Where(p => p.CanRead && p.GetIndexParameters().Length == 0 && !IsSensitiveProperty(p.Name))
+            .ToDictionary(p => p.Name, p => p, StringComparer.OrdinalIgnoreCase);
 
         // Process conditional blocks
         var processed = ConditionRegex.Replace(templateContent, match =>
@@ -39,8 +68,9 @@ public sealed class KyrolusTemplateRenderer : IKyrolusTemplateRenderer
             var propName = match.Groups[1].Value;
             var innerContent = match.Groups[2].Value;
 
-            if (properties.TryGetValue(propName, out var val))
+            if (properties.TryGetValue(propName, out var prop))
             {
+                var val = prop.GetValue(model);
                 if (val is bool b && b) return innerContent;
                 if (val is not null and not false and not 0 and not "") return innerContent;
             }
@@ -52,9 +82,13 @@ public sealed class KyrolusTemplateRenderer : IKyrolusTemplateRenderer
         processed = VariableRegex.Replace(processed, match =>
         {
             var propName = match.Groups[1].Value;
-            if (properties.TryGetValue(propName, out var val) && val is not null)
+            if (properties.TryGetValue(propName, out var prop))
             {
-                return WebUtility.HtmlEncode(val.ToString() ?? string.Empty);
+                var val = prop.GetValue(model);
+                if (val is not null)
+                {
+                    return WebUtility.HtmlEncode(val.ToString() ?? string.Empty);
+                }
             }
 
             return match.Value; // Keep unmatched tokens intact
@@ -78,6 +112,22 @@ public sealed class KyrolusResilientNotificationDispatcher(
     private readonly IReadOnlyList<IKyrolusPushSender> _pushSenders = pushSenders.ToList();
     private readonly ILogger<KyrolusResilientNotificationDispatcher>? _logger = logger;
 
+    private const int MaxLogErrorLength = 256;
+
+    private static string SanitizeForLog(string? value)
+    {
+        if (string.IsNullOrEmpty(value)) return string.Empty;
+
+        var length = Math.Min(value.Length, MaxLogErrorLength);
+        return string.Create(length, value, static (span, src) =>
+        {
+            for (var i = 0; i < span.Length; i++)
+            {
+                span[i] = char.IsControl(src[i]) ? ' ' : src[i];
+            }
+        });
+    }
+
     public async Task<KyrolusNotificationResult> DispatchEmailAsync(KyrolusEmailMessage message, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(message);
@@ -99,7 +149,7 @@ public sealed class KyrolusResilientNotificationDispatcher(
                 }
 
                 failureCount++;
-                _logger?.LogWarning("Email delivery failed on provider {Sender}: {Error}. Attempting next fallback.", sender.GetType().Name, result.ErrorMessage);
+                _logger?.LogWarning("Email delivery failed on provider {Sender}: {Error}. Attempting next fallback.", sender.GetType().Name, SanitizeForLog(result.ErrorMessage));
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -136,7 +186,7 @@ public sealed class KyrolusResilientNotificationDispatcher(
                 }
 
                 failureCount++;
-                _logger?.LogWarning("SMS delivery failed on provider {Sender}: {Error}. Attempting next fallback.", sender.GetType().Name, result.ErrorMessage);
+                _logger?.LogWarning("SMS delivery failed on provider {Sender}: {Error}. Attempting next fallback.", sender.GetType().Name, SanitizeForLog(result.ErrorMessage));
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -173,7 +223,7 @@ public sealed class KyrolusResilientNotificationDispatcher(
                 }
 
                 failureCount++;
-                _logger?.LogWarning("Push delivery failed on provider {Sender}: {Error}. Attempting next fallback.", sender.GetType().Name, result.ErrorMessage);
+                _logger?.LogWarning("Push delivery failed on provider {Sender}: {Error}. Attempting next fallback.", sender.GetType().Name, SanitizeForLog(result.ErrorMessage));
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -197,23 +247,46 @@ public sealed class KyrolusInMemoryInAppNotificationStore : IKyrolusInAppNotific
 {
     private const int MaxUsers = 10000;
     private const int MaxNotificationsPerUser = 500;
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, List<KyrolusInAppNotification>> _userNotifications = new(StringComparer.OrdinalIgnoreCase);
+    private readonly object _capacityLock = new();
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<(string TenantId, string UserId), List<KyrolusInAppNotification>> _userNotifications = new();
 
-    private static string BuildKey(string? tenantId, string userId) =>
-        string.IsNullOrWhiteSpace(tenantId) ? userId : $"{tenantId}\0{userId}";
+    private static (string TenantId, string UserId) BuildKey(string? tenantId, string userId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(userId);
+        if (userId.Contains('\0'))
+        {
+            throw new ArgumentException("UserId must not contain NUL characters.", nameof(userId));
+        }
+
+        if (tenantId is not null && tenantId.Contains('\0'))
+        {
+            throw new ArgumentException("TenantId must not contain NUL characters.", nameof(tenantId));
+        }
+
+        var normalizedTenant = string.IsNullOrWhiteSpace(tenantId) ? string.Empty : tenantId;
+        return (normalizedTenant, userId);
+    }
 
     public Task<KyrolusInAppNotification> SaveNotificationAsync(KyrolusInAppNotification notification, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(notification);
-        ArgumentException.ThrowIfNullOrWhiteSpace(notification.UserId);
-
         var key = BuildKey(notification.TenantId, notification.UserId);
-        if (_userNotifications.Count >= MaxUsers && !_userNotifications.ContainsKey(key))
+
+        List<KyrolusInAppNotification> list;
+        lock (_capacityLock)
         {
-            throw new InvalidOperationException($"In-memory notification store user capacity ({MaxUsers}) exceeded.");
+            if (!_userNotifications.TryGetValue(key, out list!))
+            {
+                if (_userNotifications.Count >= MaxUsers)
+                {
+                    throw new InvalidOperationException($"In-memory notification store user capacity ({MaxUsers}) exceeded.");
+                }
+
+                list = [];
+                _userNotifications[key] = list;
+            }
         }
 
-        var list = _userNotifications.GetOrAdd(key, _ => []);
         lock (list)
         {
             if (list.Count >= MaxNotificationsPerUser)
@@ -228,8 +301,12 @@ public sealed class KyrolusInMemoryInAppNotificationStore : IKyrolusInAppNotific
     }
 
     public Task<IReadOnlyList<KyrolusInAppNotification>> GetNotificationsAsync(string userId, bool unreadOnly = false, CancellationToken cancellationToken = default)
+        => GetNotificationsAsync(null, userId, unreadOnly, cancellationToken);
+
+    public Task<IReadOnlyList<KyrolusInAppNotification>> GetNotificationsAsync(string? tenantId, string userId, bool unreadOnly = false, CancellationToken cancellationToken = default)
     {
-        if (!_userNotifications.TryGetValue(userId, out var list))
+        var key = BuildKey(tenantId, userId);
+        if (!_userNotifications.TryGetValue(key, out var list))
         {
             return Task.FromResult<IReadOnlyList<KyrolusInAppNotification>>([]);
         }
@@ -242,8 +319,12 @@ public sealed class KyrolusInMemoryInAppNotificationStore : IKyrolusInAppNotific
     }
 
     public Task<bool> MarkAsReadAsync(string notificationId, string userId, CancellationToken cancellationToken = default)
+        => MarkAsReadAsync(null, notificationId, userId, cancellationToken);
+
+    public Task<bool> MarkAsReadAsync(string? tenantId, string notificationId, string userId, CancellationToken cancellationToken = default)
     {
-        if (!_userNotifications.TryGetValue(userId, out var list))
+        var key = BuildKey(tenantId, userId);
+        if (!_userNotifications.TryGetValue(key, out var list))
         {
             return Task.FromResult(false);
         }
@@ -263,8 +344,12 @@ public sealed class KyrolusInMemoryInAppNotificationStore : IKyrolusInAppNotific
     }
 
     public Task<int> MarkAllAsReadAsync(string userId, CancellationToken cancellationToken = default)
+        => MarkAllAsReadAsync(null, userId, cancellationToken);
+
+    public Task<int> MarkAllAsReadAsync(string? tenantId, string userId, CancellationToken cancellationToken = default)
     {
-        if (!_userNotifications.TryGetValue(userId, out var list))
+        var key = BuildKey(tenantId, userId);
+        if (!_userNotifications.TryGetValue(key, out var list))
         {
             return Task.FromResult(0);
         }

@@ -81,6 +81,15 @@ public interface IKyrolusInAppNotificationStore
     Task<IReadOnlyList<KyrolusInAppNotification>> GetNotificationsAsync(string userId, bool unreadOnly = false, CancellationToken cancellationToken = default);
     Task<bool> MarkAsReadAsync(string notificationId, string userId, CancellationToken cancellationToken = default);
     Task<int> MarkAllAsReadAsync(string userId, CancellationToken cancellationToken = default);
+
+    Task<IReadOnlyList<KyrolusInAppNotification>> GetNotificationsAsync(string? tenantId, string userId, bool unreadOnly = false, CancellationToken cancellationToken = default)
+        => throw new NotSupportedException($"{GetType().Name} does not support tenant-scoped GetNotificationsAsync.");
+
+    Task<bool> MarkAsReadAsync(string? tenantId, string notificationId, string userId, CancellationToken cancellationToken = default)
+        => throw new NotSupportedException($"{GetType().Name} does not support tenant-scoped MarkAsReadAsync.");
+
+    Task<int> MarkAllAsReadAsync(string? tenantId, string userId, CancellationToken cancellationToken = default)
+        => throw new NotSupportedException($"{GetType().Name} does not support tenant-scoped MarkAllAsReadAsync.");
 }
 
 public interface IKyrolusNotificationQueue
