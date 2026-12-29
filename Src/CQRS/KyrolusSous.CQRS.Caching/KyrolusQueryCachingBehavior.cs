@@ -47,9 +47,13 @@ public sealed class KyrolusQueryCachingBehavior<TRequest, TResponse>(
             return await next(cancellationToken).ConfigureAwait(false);
         }
 
-        cacheKey = ScopeKey(cacheKey, cacheable);
+        var scopedKey = ScopeKey(cacheKey, cacheable);
+        if (scopedKey is null)
+        {
+            return await next(cancellationToken).ConfigureAwait(false);
+        }
 
-        var cached = await _cacheProvider.GetAsync<TResponse>(cacheKey, cancellationToken).ConfigureAwait(false);
+        var cached = await _cacheProvider.GetAsync<TResponse>(scopedKey, cancellationToken).ConfigureAwait(false);
         if (cached is not null)
         {
             return cached;
@@ -58,7 +62,7 @@ public sealed class KyrolusQueryCachingBehavior<TRequest, TResponse>(
         var response = await next(cancellationToken).ConfigureAwait(false);
         if (response is not null)
         {
-            await _cacheProvider.SetAsync(cacheKey, response, cancellationToken: cancellationToken).ConfigureAwait(false);
+            await _cacheProvider.SetAsync(scopedKey, response, cancellationToken: cancellationToken).ConfigureAwait(false);
         }
 
         return response;
@@ -76,17 +80,30 @@ public sealed class KyrolusQueryCachingBehavior<TRequest, TResponse>(
     /// <see cref="IKyrolusCacheableRequest.IsSharedAcrossUsers"/> is the explicit opt-out for data that really
     /// is the same for everyone (a product catalog, a public report).
     /// </remarks>
-    private string ScopeKey(string cacheKey, IKyrolusCacheableRequest cacheable)
+    private string? ScopeKey(string cacheKey, IKyrolusCacheableRequest cacheable)
     {
-        if (cacheable.IsSharedAcrossUsers || _userContext is null)
+        if (cacheable.IsSharedAcrossUsers)
         {
             return cacheKey;
         }
 
+        if (_userContext is null)
+        {
+            return null;
+        }
+
         var tenant = string.IsNullOrWhiteSpace(_userContext.TenantId) ? "-" : _userContext.TenantId;
         var user = string.IsNullOrWhiteSpace(_userContext.UserId) ? "-" : _userContext.UserId;
-        return $"tenant:{tenant}:user:{user}:{cacheKey}";
+        if (tenant == "-" && user == "-")
+        {
+            return null;
+        }
+
+        return $"tenant:{EscapeSegment(tenant)}:user:{EscapeSegment(user)}:{cacheKey}";
     }
+
+    private static string EscapeSegment(string value)
+        => value.Replace("%", "%25", StringComparison.Ordinal).Replace(":", "%3A", StringComparison.Ordinal);
 
     /// <summary>
     /// Logs, once per closed generic type, when this behavior is backed by

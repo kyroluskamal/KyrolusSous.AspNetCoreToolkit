@@ -4,7 +4,7 @@ public class UpdateRangeCommand<TResponse>(
     IEnumerable<TResponse> entities,
     string? tenantId = null,
     bool cacheable = false)
-    : CacheableRequest(cacheable), IKyrolusCommand<IEnumerable<TResponse>>
+    : CacheableRequest(cacheable), IKyrolusCommand<IEnumerable<TResponse>>, IKyrolusTenantScopedRequest
     where TResponse : notnull
 {
     public IEnumerable<TResponse> Entities { get; set; } = entities;

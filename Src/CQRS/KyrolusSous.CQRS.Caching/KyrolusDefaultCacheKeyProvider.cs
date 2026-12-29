@@ -37,9 +37,13 @@ public sealed class KyrolusDefaultCacheKeyProvider : IKyrolusCacheKeyProvider
         }
 
         var requestName = request.GetType().Name;
+        var fingerprint = BuildPropertiesFingerprint(request);
+        var digest = Convert.ToHexStringLower(
+            System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(fingerprint)));
+
         if (requestName.StartsWith("GetAll", StringComparison.Ordinal))
         {
-            return $"{entityName}_GetAll";
+            return $"{entityName}_GetAll_{digest}";
         }
 
         if (requestName.StartsWith("GetById", StringComparison.Ordinal) || requestName.Contains("ById", StringComparison.Ordinal))
@@ -47,7 +51,7 @@ public sealed class KyrolusDefaultCacheKeyProvider : IKyrolusCacheKeyProvider
             var id = TryGetPropertyValue(request, "Id") ?? TryGetPropertyValue(request, "Key");
             if (id is not null)
             {
-                return $"{entityName}_GetById_{id}";
+                return $"{entityName}_GetById_{id}_{digest}";
             }
         }
 
@@ -55,23 +59,16 @@ public sealed class KyrolusDefaultCacheKeyProvider : IKyrolusCacheKeyProvider
         var pageSize = TryGetPropertyValue(request, "PageSize");
         if (pageNumber is not null && pageSize is not null)
         {
-            return $"{entityName}_{requestName}_p{pageNumber}_s{pageSize}";
+            return $"{entityName}_{requestName}_p{pageNumber}_s{pageSize}_{digest}";
         }
 
         var cursor = TryGetPropertyValue(request, "Cursor") ?? TryGetPropertyValue(request, "NextToken");
         if (cursor is not null)
         {
-            return $"{entityName}_{requestName}_c{cursor}";
+            return $"{entityName}_{requestName}_c_{digest}";
         }
 
-        // None of the shapes above apply - this is some other filtered query (e.g.
-        // GetOrdersByStatusQuery(string Status)) whose cache key must still depend on whatever makes
-        // one instance different from another, or every instance of the request type collapses onto
-        // this same "{entityName}_{requestName}" key regardless of the actual filter values, and the
-        // second caller silently gets served the first caller's (wrong) cached result. Folding every
-        // public property's value into the key is a blunt but reliable way to make that happen without
-        // knowing which property matters for any given request type.
-        return $"{entityName}_{requestName}_{BuildPropertiesFingerprint(request)}";
+        return $"{entityName}_{requestName}_{digest}";
     }
 
     public string? GetCachePattern(object request)

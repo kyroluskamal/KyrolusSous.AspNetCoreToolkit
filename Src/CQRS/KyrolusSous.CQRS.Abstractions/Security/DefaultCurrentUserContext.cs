@@ -12,11 +12,14 @@ public class KyrolusDefaultCurrentUserContext : IKyrolusCurrentUserContext
     public KyrolusDefaultCurrentUserContext(ClaimsPrincipal? user = null, string? tenantId = null)
     {
         _user = user;
-        TenantId = tenantId ?? user?.FindFirst("tenant_id")?.Value ?? user?.FindFirst("tenant")?.Value;
+        var isAuthenticated = _user?.Identity?.IsAuthenticated ?? false;
+        TenantId = !string.IsNullOrWhiteSpace(tenantId)
+            ? tenantId
+            : (isAuthenticated ? ResolveSingleTenantClaim(_user) : null);
 
         _roles = new Lazy<HashSet<string>>(() =>
         {
-            if (_user is null) return [];
+            if (_user is null || !(_user.Identity?.IsAuthenticated ?? false)) return [];
             return _user.FindAll(ClaimTypes.Role)
                 .Concat(_user.FindAll("role"))
                 .Concat(_user.FindAll("roles"))
@@ -28,7 +31,7 @@ public class KyrolusDefaultCurrentUserContext : IKyrolusCurrentUserContext
 
         _permissions = new Lazy<HashSet<string>>(() =>
         {
-            if (_user is null) return [];
+            if (_user is null || !(_user.Identity?.IsAuthenticated ?? false)) return [];
             return _user.FindAll("permission")
                 .Concat(_user.FindAll("permissions"))
                 .Concat(_user.FindAll("scope"))
@@ -40,8 +43,22 @@ public class KyrolusDefaultCurrentUserContext : IKyrolusCurrentUserContext
     }
 
     public KyrolusDefaultCurrentUserContext(IServiceProvider? serviceProvider)
-        : this(TryExtractUser(serviceProvider), TryExtractTenant(serviceProvider))
+        : this(TryExtractUser(serviceProvider))
     {
+    }
+
+    private static string? ResolveSingleTenantClaim(ClaimsPrincipal? user)
+    {
+        if (user is null) return null;
+
+        var values = user.FindAll("tenant_id")
+            .Concat(user.FindAll("tenant"))
+            .Select(static c => c.Value?.Trim())
+            .Where(static v => !string.IsNullOrWhiteSpace(v))
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+
+        return values.Length == 1 ? values[0] : null;
     }
 
     private static ClaimsPrincipal? TryExtractUser(IServiceProvider? serviceProvider)
@@ -69,17 +86,15 @@ public class KyrolusDefaultCurrentUserContext : IKyrolusCurrentUserContext
         }
     }
 
-    private static string? TryExtractTenant(IServiceProvider? serviceProvider)
-    {
-        var user = TryExtractUser(serviceProvider);
-        return user?.FindFirst("tenant_id")?.Value ?? user?.FindFirst("tenant")?.Value;
-    }
+    /// <inheritdoc />
+    public string? UserId => IsAuthenticated
+        ? (_user?.FindFirst(ClaimTypes.NameIdentifier)?.Value ?? _user?.FindFirst("sub")?.Value)
+        : null;
 
     /// <inheritdoc />
-    public string? UserId => _user?.FindFirst(ClaimTypes.NameIdentifier)?.Value ?? _user?.FindFirst("sub")?.Value;
-
-    /// <inheritdoc />
-    public string? UserName => _user?.Identity?.Name ?? _user?.FindFirst("name")?.Value ?? _user?.FindFirst(ClaimTypes.Name)?.Value;
+    public string? UserName => IsAuthenticated
+        ? (_user?.Identity?.Name ?? _user?.FindFirst("name")?.Value ?? _user?.FindFirst(ClaimTypes.Name)?.Value)
+        : null;
 
     /// <inheritdoc />
     public string? TenantId { get; }

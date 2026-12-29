@@ -41,6 +41,46 @@ public sealed record ElasticUpdatePartialCommand<TDocument, TId>(
     {
         get
         {
+            if (PartialDocument is null)
+            {
+                yield break;
+            }
+
+            if (PartialDocument is System.Text.Json.JsonElement jsonElement)
+            {
+                if (jsonElement.ValueKind != System.Text.Json.JsonValueKind.Object)
+                {
+                    yield break;
+                }
+
+                foreach (var property in jsonElement.EnumerateObject())
+                {
+                    yield return property.Name;
+                }
+
+                yield break;
+            }
+
+            if (PartialDocument is System.Text.Json.Nodes.JsonObject jsonObject)
+            {
+                foreach (var kvp in jsonObject)
+                {
+                    yield return kvp.Key;
+                }
+
+                yield break;
+            }
+
+            if (PartialDocument is IDictionary<string, object?> genericObjDict)
+            {
+                foreach (var key in genericObjDict.Keys)
+                {
+                    yield return key;
+                }
+
+                yield break;
+            }
+
             if (PartialDocument is System.Collections.IDictionary dictionary)
             {
                 foreach (var key in dictionary.Keys)
@@ -48,6 +88,11 @@ public sealed record ElasticUpdatePartialCommand<TDocument, TId>(
                     if (key is string name)
                     {
                         yield return name;
+                    }
+                    else
+                    {
+                        throw new KyrolusSous.CQRS.Abstractions.Security.KyrolusSecurityException(
+                            $"[Kyrolus CQRS Security] Non-string dictionary key in {nameof(ElasticUpdatePartialCommand<TDocument, TId>)} is not permitted.");
                     }
                 }
 

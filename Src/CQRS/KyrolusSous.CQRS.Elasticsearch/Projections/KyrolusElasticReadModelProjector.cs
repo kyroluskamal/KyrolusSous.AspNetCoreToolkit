@@ -18,11 +18,12 @@ public class KyrolusElasticReadModelProjector<TDocument, TId>(
         ArgumentNullException.ThrowIfNull(model);
 
         var id = ExtractDocumentId(model);
+        var safeId = SanitizeLogValue(id?.ToString());
 
         logger?.LogDebug(
             "[Kyrolus CQRS Elasticsearch] Auto-projecting read model '{DocumentType}' with Id '{Id}' to Elasticsearch index '{IndexName}'",
             typeof(TDocument).Name,
-            id,
+            safeId,
             repository.IndexName);
 
         // Unconditional overwrite is intentional here: a read-model projection must always reflect the
@@ -35,8 +36,17 @@ public class KyrolusElasticReadModelProjector<TDocument, TId>(
             logger?.LogWarning(
                 "[Kyrolus CQRS Elasticsearch] Projection for '{DocumentType}' with Id '{Id}' returned false from Elasticsearch repository",
                 typeof(TDocument).Name,
-                id);
+                safeId);
         }
+    }
+
+    private static string SanitizeLogValue(string? value)
+    {
+        if (string.IsNullOrEmpty(value)) return string.Empty;
+        var sb = new System.Text.StringBuilder(Math.Min(value.Length, 128));
+        for (var i = 0; i < value.Length && sb.Length < 128; i++)
+            sb.Append(char.IsControl(value[i]) ? ' ' : value[i]);
+        return sb.ToString();
     }
 
     private static TId ExtractDocumentId(TDocument model)

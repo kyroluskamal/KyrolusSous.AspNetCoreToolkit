@@ -41,19 +41,28 @@ public sealed class ElasticAutocompleteQueryHandler<TDocument, TId>(
             }
         }
 
+        var prop = typeof(TDocument).GetProperty(
+            query.TargetField,
+            System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.IgnoreCase);
+        if (prop is null || prop.GetIndexParameters().Length > 0)
+        {
+            throw new KyrolusSecurityException(
+                $"[Kyrolus CQRS Security] Field '{query.TargetField}' is not a valid non-indexer public property on '{typeof(TDocument).Name}'.");
+        }
+
         var limit = Math.Clamp(query.MaxSuggestions, 1, 50);
 
         logger?.LogDebug(
             "[Kyrolus CQRS Elasticsearch] Executing autocomplete on '{DocumentType}' field '{Field}' with prefix '{Prefix}'",
             typeof(TDocument).Name,
-            query.TargetField,
+            prop.Name,
             query.Prefix);
 
         var searchResult = await repository.SearchAsync(s => s
             .Size(limit)
             .Query(q => q
                 .Prefix(p => p
-                    .Field(new Field(query.TargetField))
+                    .Field(new Field(prop.Name))
                     .Value(query.Prefix))), cancellationToken).ConfigureAwait(false);
 
         if (searchResult.Documents.Count == 0 && query.Fuzzy)
@@ -62,19 +71,15 @@ public sealed class ElasticAutocompleteQueryHandler<TDocument, TId>(
                 .Size(limit)
                 .Query(q => q
                     .Match(m => m
-                        .Field(new Field(query.TargetField))
+                        .Field(new Field(prop.Name))
                         .Query(query.Prefix)
                         .Fuzziness(new Fuzziness("AUTO")))), cancellationToken).ConfigureAwait(false);
         }
 
-        var prop = typeof(TDocument).GetProperty(
-            query.TargetField,
-            System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.IgnoreCase);
-
         var suggestions = new List<string>();
         foreach (var doc in searchResult.Documents)
         {
-            var value = prop?.GetValue(doc)?.ToString();
+            var value = prop.GetValue(doc)?.ToString();
             if (!string.IsNullOrWhiteSpace(value) && !suggestions.Contains(value, StringComparer.OrdinalIgnoreCase))
             {
                 suggestions.Add(value);

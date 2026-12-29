@@ -30,30 +30,35 @@ public sealed class KyrolusTenantScopingBehavior<TRequest, TResponse>(
     {
         ArgumentNullException.ThrowIfNull(next);
 
-        if (request is IKyrolusTenantScopedRequest { TenantId: { Length: > 0 } requestedTenant })
+        if (request is IKyrolusTenantScopedRequest { TenantId: { } rawRequestedTenant } && !string.IsNullOrWhiteSpace(rawRequestedTenant))
         {
-            var currentTenant = _userContext?.TenantId;
+            var requestedTenant = rawRequestedTenant.Trim();
+            var currentTenant = _userContext?.TenantId?.Trim();
+            var isAuthenticated = _userContext?.IsAuthenticated ?? false;
 
-            // Fails closed: a request naming a tenant with no usable current tenant to compare
-            // against (context missing, or the authenticated caller has no tenant claim at all - a
-            // misconfigured identity provider, or simply an unauthenticated call slipping past
-            // whatever ran before this behavior) is rejected rather than let through unchecked. The
-            // previous version only compared when BOTH sides were non-empty, so a caller with no
-            // tenant claim bypassed the guard entirely instead of being the case it exists for.
-            if (string.IsNullOrEmpty(currentTenant) || !string.Equals(requestedTenant, currentTenant, StringComparison.Ordinal))
+            if (!isAuthenticated || string.IsNullOrWhiteSpace(currentTenant) || !string.Equals(requestedTenant, currentTenant, StringComparison.Ordinal))
             {
                 _logger?.LogWarning(
                     "[Kyrolus CQRS Security] User '{UserId}' of tenant '{CurrentTenant}' attempted to access tenant '{RequestedTenant}' via {RequestType}",
-                    _userContext?.UserId,
-                    currentTenant ?? "(none)",
-                    requestedTenant,
+                    SanitizeForLog(_userContext?.UserId),
+                    SanitizeForLog(currentTenant) ?? "(none)",
+                    SanitizeForLog(requestedTenant),
                     typeof(TRequest).Name);
 
                 throw new KyrolusSecurityException(
-                    $"Request for tenant '{requestedTenant}' is not permitted for the current tenant '{currentTenant ?? "(none)"}'.");
+                    $"Request for tenant '{SanitizeForLog(requestedTenant)}' is not permitted for the current tenant '{SanitizeForLog(currentTenant) ?? "(none)"}'.");
             }
         }
 
         return next(cancellationToken);
+    }
+
+    private static string? SanitizeForLog(string? value)
+    {
+        if (string.IsNullOrEmpty(value)) return value;
+        var sb = new StringBuilder(Math.Min(value.Length, 128));
+        for (var i = 0; i < value.Length && sb.Length < 128; i++)
+            sb.Append(char.IsControl(value[i]) ? ' ' : value[i]);
+        return sb.ToString();
     }
 }

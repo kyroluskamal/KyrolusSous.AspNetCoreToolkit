@@ -15,13 +15,20 @@ namespace KyrolusSous.CQRS.EF.Command.Bulk;
 /// </remarks>
 internal static class EfProtectedPropertyGuard
 {
-    public static bool IsProtectedFromUpdate(PropertyInfo prop)
+    public static bool IsProtectedFromUpdate(PropertyInfo prop, Type? entityType = null)
     {
+        if (string.Equals(prop.Name, "Id", StringComparison.OrdinalIgnoreCase)) return true;
+        if (string.Equals(prop.Name, nameof(IKyrolusTenantOwnedEntity.TenantId), StringComparison.OrdinalIgnoreCase) &&
+            entityType is not null &&
+            typeof(IKyrolusTenantOwnedEntity).IsAssignableFrom(entityType))
+        {
+            return true;
+        }
         if (prop.IsDefined(typeof(KeyAttribute), inherit: true)) return true;
         if (prop.IsDefined(typeof(TimestampAttribute), inherit: true)) return true;
         if (prop.IsDefined(typeof(ConcurrencyCheckAttribute), inherit: true)) return true;
         var generated = prop.GetCustomAttribute<DatabaseGeneratedAttribute>(inherit: true);
-        return generated is { DatabaseGeneratedOption: DatabaseGeneratedOption.Computed };
+        return generated is { DatabaseGeneratedOption: DatabaseGeneratedOption.Computed or DatabaseGeneratedOption.Identity };
     }
 
     /// <summary>
@@ -30,9 +37,9 @@ internal static class EfProtectedPropertyGuard
     /// </summary>
     public static void ThrowIfProtected(PropertyInfo prop, Type entityType, string operationName)
     {
-        if (!IsProtectedFromUpdate(prop)) return;
+        if (!IsProtectedFromUpdate(prop, entityType)) return;
         throw new KyrolusSecurityException(
             $"[Kyrolus CQRS Security] Property '{prop.Name}' on '{entityType.Name}' is a key, " +
-            $"concurrency-token, or database-generated column and cannot be updated via {operationName}.");
+            $"tenant identifier, concurrency-token, or database-generated column and cannot be updated via {operationName}.");
     }
 }

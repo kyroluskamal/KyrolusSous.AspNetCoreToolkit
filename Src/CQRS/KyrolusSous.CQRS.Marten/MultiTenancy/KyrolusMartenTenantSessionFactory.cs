@@ -69,7 +69,7 @@ public sealed class KyrolusMartenTenantSessionFactory(
     private string ResolveTenantIdOrThrow()
     {
         var tenantId = _userContext.TenantId;
-        if (string.IsNullOrEmpty(tenantId))
+        if (string.IsNullOrWhiteSpace(tenantId))
         {
             throw new KyrolusSecurityException(
                 "[Kyrolus CQRS Security] Cannot open a tenant-scoped Marten session: the current user " +

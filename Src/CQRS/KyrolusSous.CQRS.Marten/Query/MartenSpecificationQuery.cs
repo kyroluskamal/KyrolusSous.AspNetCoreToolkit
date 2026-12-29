@@ -21,7 +21,7 @@ public class MartenSpecificationQuery<TEntity, TResult>(
     Expression<Func<TEntity, TResult>>? selector = null,
     string? tenantId = null,
     bool cacheable = false)
-    : CacheableRequest(cacheable), IKyrolusSpecificationQuery<TEntity, TResult>
+    : CacheableRequest(cacheable), IKyrolusSpecificationQuery<TEntity, TResult>, IKyrolusTenantScopedRequest
     where TEntity : class
     where TResult : notnull
 {

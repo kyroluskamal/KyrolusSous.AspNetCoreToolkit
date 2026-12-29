@@ -88,7 +88,14 @@ public sealed class GetSeekQueryHandler<TDbcontext, TResponse, TKey>(IKyrolusUni
             var soft = TryResolveSoftRepository();
             if (soft is not null)
             {
-                var graph = KyrolusIncludeMerge.MergeGraph(query.IncludeGraph, query.IncludeExpressions);
+                if (query.Selector is not null)
+        {
+            throw new InvalidOperationException(
+                "[Kyrolus CQRS] GetSeekQuery.Selector is not supported when browsing soft-deleted " +
+                "records (IncludeDeleted=true) - drop the projection, or query without IncludeDeleted.");
+        }
+
+        var graph = KyrolusIncludeMerge.MergeGraph(query.IncludeGraph, query.IncludeExpressions);
                 var items = await soft.GetAllIncludingDeletedAsync(
                     query.Filter,
                     orderBy,
@@ -156,6 +163,13 @@ public sealed class GetSeekQueryHandler<TDbcontext, TResponse, TKey>(IKyrolusUni
         // KyrolusSous.Repositories.EF.Abstractions) has no paged/limited overload, only this one,
         // which always materializes every matching row. Fixing that requires adding a paged variant
         // to the Repositories library itself, outside this project's scope.
+        if (query.Selector is not null)
+        {
+            throw new InvalidOperationException(
+                "[Kyrolus CQRS] GetSeekQuery.Selector is not supported when browsing soft-deleted " +
+                "records (IncludeDeleted=true) - drop the projection, or query without IncludeDeleted.");
+        }
+
         var graph = KyrolusIncludeMerge.MergeGraph(query.IncludeGraph, query.IncludeExpressions);
         var items = await soft.GetAllIncludingDeletedAsync(
             filter,

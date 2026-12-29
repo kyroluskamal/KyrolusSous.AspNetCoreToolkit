@@ -106,7 +106,8 @@ public sealed class KyrolusDefaultCacheKeyProviderTests
 
         var key = provider.GetCacheKey(new GetAllOrdersQuery());
 
-        key.ShouldBe("String_GetAll");
+        key.ShouldStartWith("String_GetAll_");
+        key.Length.ShouldBe("String_GetAll_".Length + 64);
     }
 
     [Fact(DisplayName = "GetCacheKey: ById-shaped query keeps its original key format, unaffected by the fingerprint fallback")]
@@ -117,7 +118,9 @@ public sealed class KyrolusDefaultCacheKeyProviderTests
 
         var key = provider.GetCacheKey(new GetOrderByIdQuery(id));
 
-        key.ShouldBe($"String_GetById_{id}");
+        var prefix = $"String_GetById_{id}_";
+        key.ShouldStartWith(prefix);
+        key.Length.ShouldBe(prefix.Length + 64);
     }
 
     [Fact(DisplayName = "GetCacheKey: paged query keeps its original key format, unaffected by the fingerprint fallback")]
@@ -127,7 +130,8 @@ public sealed class KyrolusDefaultCacheKeyProviderTests
 
         var key = provider.GetCacheKey(new GetOrdersPagedQuery(2, 25));
 
-        key.ShouldBe("String_GetOrdersPagedQuery_p2_s25");
+        key.ShouldStartWith("String_GetOrdersPagedQuery_p2_s25_");
+        key.Length.ShouldBe("String_GetOrdersPagedQuery_p2_s25_".Length + 64);
     }
 
     [Fact(DisplayName = "GetCacheKey: cursor-shaped query keeps its original key format, unaffected by the fingerprint fallback")]
@@ -137,6 +141,7 @@ public sealed class KyrolusDefaultCacheKeyProviderTests
 
         var key = provider.GetCacheKey(new GetOrdersCursorQuery("abc123"));
 
-        key.ShouldBe("String_GetOrdersCursorQuery_cabc123");
+        key.ShouldStartWith("String_GetOrdersCursorQuery_c_");
+        key.Length.ShouldBe("String_GetOrdersCursorQuery_c_".Length + 64);
     }
 }

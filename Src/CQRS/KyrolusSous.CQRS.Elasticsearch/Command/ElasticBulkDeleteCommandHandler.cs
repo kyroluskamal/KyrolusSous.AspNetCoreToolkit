@@ -14,15 +14,16 @@ public sealed class ElasticBulkDeleteCommandHandler<TDocument, TId>(
         ArgumentNullException.ThrowIfNull(command);
         ArgumentNullException.ThrowIfNull(command.Ids);
 
-        var ids = command.Ids.ToList();
-        if (ids.Count > KyrolusElasticBulkLimits.MaxBatchSize)
+        var ids = new List<TId>();
+        foreach (var id in command.Ids)
         {
-            // See KyrolusElasticBulkLimits.MaxBatchSize for why this is capped even though Elasticsearch's
-            // _bulk API has no hard parameter-count wall. Thrown, not clamped: silently dropping ids from a
-            // bulk delete would leave documents behind that the caller believed were removed.
-            throw new InvalidOperationException(
-                $"[Kyrolus CQRS Elasticsearch] Bulk delete batch of {ids.Count} ids exceeds the maximum of " +
-                $"{KyrolusElasticBulkLimits.MaxBatchSize}. Split the batch into smaller chunks.");
+            if (ids.Count >= KyrolusElasticBulkLimits.MaxBatchSize)
+            {
+                throw new InvalidOperationException(
+                    $"[Kyrolus CQRS Elasticsearch] Bulk delete batch exceeds the maximum of " +
+                    $"{KyrolusElasticBulkLimits.MaxBatchSize}. Split the batch into smaller chunks.");
+            }
+            ids.Add(id);
         }
 
         logger?.LogDebug(

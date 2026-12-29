@@ -19,10 +19,12 @@ public class PatchCommandHandler<TDbcontext, TResponse, TKey>(IKyrolusUnitOfWork
         foreach (var name in command.Updates.Keys)
         {
             var prop = typeof(TResponse).GetProperty(name, BindingFlags.Public | BindingFlags.Instance | BindingFlags.IgnoreCase);
-            if (prop is not null)
+            if (prop is null || !prop.CanWrite)
             {
-                EfProtectedPropertyGuard.ThrowIfProtected(prop, typeof(TResponse), "Patch");
+                throw new KyrolusSous.CQRS.Abstractions.Security.KyrolusSecurityException(
+                    $"[Kyrolus CQRS Security] Property '{name}' on '{typeof(TResponse).Name}' is not a writable public property and cannot be updated via Patch.");
             }
+            EfProtectedPropertyGuard.ThrowIfProtected(prop, typeof(TResponse), "Patch");
         }
 
         var repo = unitOfWork.GetRepository<IKyrolusCompositeKeyRepositoryAsync<TDbcontext, TResponse, TKey>>();

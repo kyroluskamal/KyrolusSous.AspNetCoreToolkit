@@ -16,9 +16,6 @@ public sealed record ElasticHybridSearchQuery<TDocument>(
     public bool Cacheable { get; set; }
 
     /// <inheritdoc />
-    public bool IsSharedAcrossUsers => true;
-
-    /// <inheritdoc />
     public string ThrottleKey => $"elastic:hybrid:{typeof(TDocument).Name}";
 
     /// <inheritdoc />

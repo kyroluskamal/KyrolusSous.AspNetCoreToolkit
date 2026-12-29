@@ -31,6 +31,14 @@ public sealed class ElasticSearchQueryHandler<TDocument, TId>(
             {
                 EnsureFieldAllowed(query.SortField, allowedFields);
             }
+
+            if (query.HighlightFields is { Count: > 0 } highlightsToCheck)
+            {
+                foreach (var highlight in highlightsToCheck)
+                {
+                    EnsureFieldAllowed(highlight, allowedFields);
+                }
+            }
         }
 
         var page = Math.Max(1, query.Page);
@@ -52,6 +60,15 @@ public sealed class ElasticSearchQueryHandler<TDocument, TId>(
                 if (query.Fields is { Count: > 0 } fields)
                 {
                     builder.Search(query.SearchTerm, fields.ToArray());
+                }
+                else if (query.AllowedFields is { } allowed)
+                {
+                    if (allowed.Count == 0)
+                    {
+                        throw new KyrolusSecurityException(
+                            $"[Kyrolus CQRS Security] AllowedFields is empty for {nameof(ElasticSearchQuery<TDocument>)}; refusing unrestricted search.");
+                    }
+                    builder.Search(query.SearchTerm, [.. allowed]);
                 }
                 else
                 {

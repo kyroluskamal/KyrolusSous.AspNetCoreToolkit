@@ -5,7 +5,7 @@ public class UpdateCommand<TResponse>(
     Guid? expectedVersion = null,
     string? tenantId = null,
     bool cacheable = false)
-    : CacheableRequest(cacheable), IKyrolusCommand<TResponse>
+    : CacheableRequest(cacheable), IKyrolusCommand<TResponse>, IKyrolusTenantScopedRequest
     where TResponse : notnull
 {
     public TResponse Entity { get; set; } = entity;

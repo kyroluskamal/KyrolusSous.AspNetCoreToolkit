@@ -10,7 +10,7 @@ public sealed class ExecuteDeleteCommand<TResponse, TKey>(
     Expression<Func<TResponse, bool>> filter,
     bool cacheable = false,
     bool? useSplitQuery = null)
-    : CacheableRequest(cacheable), IKyrolusCommand<int>
+    : CacheableRequest(cacheable), IKyrolusCommand<int>, IKyrolusTenantScopedRequest
     where TResponse : class
     where TKey : notnull, IEquatable<TKey>
 {

@@ -43,9 +43,6 @@ public sealed record ElasticSearchQuery<TDocument>(
     public bool Cacheable { get; set; }
 
     /// <inheritdoc />
-    public bool IsSharedAcrossUsers => true;
-
-    /// <inheritdoc />
     public string ThrottleKey => $"elastic:search:{typeof(TDocument).Name}";
 
     /// <inheritdoc />

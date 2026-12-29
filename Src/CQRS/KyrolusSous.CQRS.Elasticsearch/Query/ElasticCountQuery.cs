@@ -9,7 +9,4 @@ public sealed record ElasticCountQuery<TDocument> : IKyrolusQuery<long>, IKyrolu
 {
     /// <inheritdoc />
     public bool Cacheable { get; set; }
-
-    /// <inheritdoc />
-    public bool IsSharedAcrossUsers => true;
 }

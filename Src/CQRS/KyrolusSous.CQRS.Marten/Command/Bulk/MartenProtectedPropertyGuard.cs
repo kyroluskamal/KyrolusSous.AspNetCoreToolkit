@@ -25,10 +25,16 @@ internal static class MartenProtectedPropertyGuard
 {
     public static bool IsProtectedFromUpdate(PropertyInfo prop, Type entityType)
     {
-        if (string.Equals(prop.Name, "Id", StringComparison.Ordinal)) return true;
+        if (string.Equals(prop.Name, "Id", StringComparison.OrdinalIgnoreCase)) return true;
         if (prop.IsDefined(typeof(JasperFx.IdentityAttribute), inherit: true)) return true;
 
-        if (string.Equals(prop.Name, "Version", StringComparison.Ordinal) &&
+        if (string.Equals(prop.Name, nameof(IKyrolusTenantOwnedEntity.TenantId), StringComparison.OrdinalIgnoreCase) &&
+            typeof(IKyrolusTenantOwnedEntity).IsAssignableFrom(entityType))
+        {
+            return true;
+        }
+
+        if (string.Equals(prop.Name, "Version", StringComparison.OrdinalIgnoreCase) &&
             (typeof(JasperFx.Metadata.IVersioned).IsAssignableFrom(entityType) ||
              typeof(JasperFx.IRevisioned).IsAssignableFrom(entityType) ||
              typeof(JasperFx.ILongVersioned).IsAssignableFrom(entityType)))

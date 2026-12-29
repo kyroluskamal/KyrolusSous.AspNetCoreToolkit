@@ -18,9 +18,6 @@ public sealed record ElasticVectorSearchQuery<TDocument>(
     public bool Cacheable { get; set; }
 
     /// <inheritdoc />
-    public bool IsSharedAcrossUsers => true;
-
-    /// <inheritdoc />
     public string ThrottleKey => $"elastic:vector:{typeof(TDocument).Name}";
 
     /// <inheritdoc />

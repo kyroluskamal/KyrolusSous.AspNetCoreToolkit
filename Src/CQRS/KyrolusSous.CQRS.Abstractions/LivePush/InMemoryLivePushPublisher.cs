@@ -9,8 +9,19 @@ public sealed class KyrolusLoggerLivePushPublisher(ILogger<KyrolusLoggerLivePush
 
     public Task PublishLiveAsync(string channel, object? data, CancellationToken cancellationToken = default)
     {
-        _logger.LogInformation("[Kyrolus CQRS LivePush] Broadcast to channel '{Channel}': {@Data}", channel, data);
+        var safeChannel = SanitizeChannel(channel);
+        var safeData = KyrolusSous.CQRS.Abstractions.Behaviors.KyrolusSensitiveDataRedactor.Sanitize(data);
+        _logger.LogInformation("[Kyrolus CQRS LivePush] Broadcast to channel '{Channel}': {@Data}", safeChannel, safeData);
         return Task.CompletedTask;
+    }
+
+    private static string SanitizeChannel(string? channel)
+    {
+        if (string.IsNullOrEmpty(channel)) return string.Empty;
+        var sb = new StringBuilder(Math.Min(channel.Length, 128));
+        for (var i = 0; i < channel.Length && sb.Length < 128; i++)
+            sb.Append(char.IsControl(channel[i]) ? ' ' : channel[i]);
+        return sb.ToString();
     }
 }
 

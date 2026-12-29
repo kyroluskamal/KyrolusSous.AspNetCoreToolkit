@@ -7,7 +7,7 @@ public class RemoveByEntityCommand<TResponse>(
     Guid? expectedVersion = null,
     string? tenantId = null,
     bool cacheable = false)
-    : CacheableRequest(cacheable), IKyrolusCommand
+    : CacheableRequest(cacheable), IKyrolusCommand, IKyrolusTenantScopedRequest
     where TResponse : notnull
 {
     public TResponse Entity { get; set; } = entity;

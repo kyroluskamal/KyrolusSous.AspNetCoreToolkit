@@ -10,7 +10,4 @@ public sealed record ElasticGetByIdQuery<TDocument, TId>(TId Id) : IKyrolusQuery
 {
     /// <inheritdoc />
     public bool Cacheable { get; set; }
-
-    /// <inheritdoc />
-    public bool IsSharedAcrossUsers => true;
 }

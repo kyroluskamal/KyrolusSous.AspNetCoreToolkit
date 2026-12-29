@@ -97,73 +97,60 @@ public sealed class KyrolusIdempotencyBehavior<TRequest, TResponse>(
 
         if (!claimed)
         {
+            var safeKey = SanitizeKeyForLog(idempotencyKey);
             var existing = await _cacheProvider.GetAsync<KyrolusIdempotencyRecord<TResponse>>(cacheKey, cancellationToken).ConfigureAwait(false);
             if (existing is { Completed: true })
             {
                 _logger?.LogInformation(
                     "[Kyrolus CQRS] Idempotent hit: Command {RequestType} with key '{IdempotencyKey}' was previously executed. Returning cached response.",
                     typeof(TRequest).Name,
-                    idempotencyKey);
+                    safeKey);
                 return existing.Response!;
             }
 
-            // Claimed by someone else and not finished yet - a concurrent duplicate, not a retry
-            // after completion. Running the handler here too would be the exact double-execution
-            // this behavior exists to prevent, so this is reported rather than silently retried.
             _logger?.LogWarning(
                 "[Kyrolus CQRS] Idempotency conflict: {RequestType} with key '{IdempotencyKey}' is already in progress.",
                 typeof(TRequest).Name,
-                idempotencyKey);
-            throw new KyrolusIdempotencyConflictException(idempotencyKey);
+                safeKey);
+            throw new KyrolusIdempotencyConflictException(safeKey);
         }
 
-        // Renews the claim's short TTL for as long as `next()` is genuinely still running, so a
-        // legitimately slow handler never has its claim expire mid-flight (see
-        // KyrolusIdempotencyLimits.InProgressClaimTtl's remarks). This CTS is deliberately its own,
-        // NOT linked to `cancellationToken`: the goal is "keep renewing until next() actually returns
-        // or throws", regardless of whether the caller's token gets cancelled first - a handler that
-        // keeps doing real work past cancellation (or hasn't observed it yet) must still be protected.
-        // The try/finally below guarantees the loop is always cancelled and awaited to completion
-        // before this method returns, so no renewal timer is ever left running past Handle's lifetime.
         using var renewalCts = new CancellationTokenSource();
         var renewalTask = RenewClaimPeriodicallyAsync(_cacheProvider, cacheKey, claimOptions, renewalCts.Token);
 
         try
         {
             var response = await next(cancellationToken).ConfigureAwait(false);
+            await StopRenewalAsync(renewalCts, renewalTask).ConfigureAwait(false);
             await _cacheProvider
-                .SetAsync(cacheKey, new KyrolusIdempotencyRecord<TResponse> { Completed = true, Response = response }, completedOptions, cancellationToken)
+                .SetAsync(cacheKey, new KyrolusIdempotencyRecord<TResponse> { Completed = true, Response = response }, completedOptions, CancellationToken.None)
                 .ConfigureAwait(false);
             return response;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            // The handler may already have finished its real work by the time cancellation surfaced
-            // (the caller gave up waiting for the response, not before it happened) - releasing the
-            // claim here would let a retry with the same key run it again.
+            await StopRenewalAsync(renewalCts, renewalTask).ConfigureAwait(false);
             throw;
         }
         catch
         {
-            // The handler failed - release the claim so a genuine retry with the same key can proceed
-            // instead of being stuck behind a claim that will never complete.
-            await _cacheProvider.RemoveAsync(cacheKey, cancellationToken).ConfigureAwait(false);
+            await StopRenewalAsync(renewalCts, renewalTask).ConfigureAwait(false);
+            await _cacheProvider.RemoveAsync(cacheKey, CancellationToken.None).ConfigureAwait(false);
             throw;
         }
-        finally
-        {
-            // Stop renewing the instant next() has returned or thrown (both handled above) - not a
-            // moment later. Awaiting the task here (rather than fire-and-forget cancelling it) is what
-            // guarantees the loop has actually exited before Handle's own Task completes.
+    }
+
+    private static async Task StopRenewalAsync(CancellationTokenSource renewalCts, Task renewalTask)
+    {
+        if (!renewalCts.IsCancellationRequested)
             renewalCts.Cancel();
-            try
-            {
-                await renewalTask.ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                // Expected: this is the loop observing the cancellation requested above and exiting.
-            }
+        try
+        {
+            await renewalTask.ConfigureAwait(false);
+        }
+        catch
+        {
+            // Swallow renewal errors/cancellation so they never mask the command's own outcome.
         }
     }
 
@@ -198,6 +185,10 @@ public sealed class KyrolusIdempotencyBehavior<TRequest, TResponse>(
         {
             // Normal stop condition: the handler finished (successfully or not) before the next
             // renewal tick, and Handle's finally block cancelled renewalToken - this is not an error.
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogWarning(ex, "[Kyrolus CQRS] Failed to renew idempotency claim for {RequestType}.", typeof(TRequest).Name);
         }
     }
 
@@ -245,6 +236,21 @@ public sealed class KyrolusIdempotencyBehavior<TRequest, TResponse>(
     {
         var tenant = string.IsNullOrWhiteSpace(_userContext?.TenantId) ? "-" : _userContext.TenantId;
         var user = string.IsNullOrWhiteSpace(_userContext?.UserId) ? "-" : _userContext.UserId;
-        return $"tenant:{tenant}:user:{user}:idempotency:{typeof(TRequest).FullName ?? typeof(TRequest).Name}:{idempotencyKey}";
+        var typeName = typeof(TRequest).FullName ?? typeof(TRequest).Name;
+        var raw = $"{tenant.Length}:{tenant}|{user.Length}:{user}|{typeName.Length}:{typeName}|{idempotencyKey.Length}:{idempotencyKey}";
+        var digest = Convert.ToHexStringLower(
+            System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(raw)));
+        return $"tenant:{EscapeSegment(tenant)}:user:{EscapeSegment(user)}:idempotency:{digest}";
+    }
+
+    private static string EscapeSegment(string value)
+        => value.Replace("%", "%25", StringComparison.Ordinal).Replace(":", "%3A", StringComparison.Ordinal);
+
+    private static string SanitizeKeyForLog(string value)
+    {
+        var sb = new System.Text.StringBuilder(Math.Min(value.Length, 128));
+        for (var i = 0; i < value.Length && sb.Length < 128; i++)
+            sb.Append(char.IsControl(value[i]) ? ' ' : value[i]);
+        return sb.ToString();
     }
 }

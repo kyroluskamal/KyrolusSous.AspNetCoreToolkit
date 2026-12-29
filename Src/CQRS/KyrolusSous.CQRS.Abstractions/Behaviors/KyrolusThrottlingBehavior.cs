@@ -27,25 +27,47 @@ internal static class KyrolusThrottlingSemaphores
     /// gets a fresh semaphore on its next call - resetting only that one key's own bookkeeping.
     /// </remarks>
     private const int MaxTrackedKeys = 10_000;
-
+    private static readonly Entry OverflowEntry = new(new SemaphoreSlim(5, 5), 5);
     private static readonly ConcurrentDictionary<string, Entry> Entries = new(StringComparer.Ordinal);
+    private static int _evicting;
 
     internal static SemaphoreSlim GetOrAdd(string key, int maxConcurrency) => GetOrAdd(key, maxConcurrency, out _);
 
     internal static SemaphoreSlim GetOrAdd(string key, int maxConcurrency, out int actualMaxConcurrency)
     {
+        if (Entries.TryGetValue(key, out var existing))
+        {
+            actualMaxConcurrency = existing.MaxConcurrency;
+            return existing.Semaphore;
+        }
+
+        if (Entries.Count >= MaxTrackedKeys)
+        {
+            if (Interlocked.CompareExchange(ref _evicting, 1, 0) == 0)
+            {
+                try
+                {
+                    EvictIdle();
+                }
+                finally
+                {
+                    Volatile.Write(ref _evicting, 0);
+                }
+            }
+
+            if (Entries.Count >= MaxTrackedKeys)
+            {
+                actualMaxConcurrency = OverflowEntry.MaxConcurrency;
+                return OverflowEntry.Semaphore;
+            }
+        }
+
         var entry = Entries.GetOrAdd(
             key,
             static (_, mc) => new Entry(new SemaphoreSlim(mc, mc), mc),
             maxConcurrency);
 
         actualMaxConcurrency = entry.MaxConcurrency;
-
-        if (Entries.Count > MaxTrackedKeys)
-        {
-            EvictIdle();
-        }
-
         return entry.Semaphore;
     }
 
@@ -138,19 +160,17 @@ public sealed class KyrolusThrottlingBehavior<TRequest, TResponse>(
             : throttled.ThrottleKey.Trim();
         var maxConcurrency = throttled.MaxConcurrentExecutions <= 0 ? 5 : throttled.MaxConcurrentExecutions;
         var timeout = throttled.ThrottleTimeout;
+        if (timeout <= TimeSpan.Zero || timeout == Timeout.InfiniteTimeSpan || timeout > TimeSpan.FromMinutes(5))
+            timeout = TimeSpan.FromSeconds(30);
 
+        var safeKey = SanitizeKey(throttleKey);
         var semaphore = KyrolusThrottlingSemaphores.GetOrAdd(throttleKey, maxConcurrency, out var actualMaxConcurrency);
 
         if (actualMaxConcurrency != maxConcurrency)
         {
-            // The semaphore for this key was already created (by an earlier caller, possibly a
-            // different request type sharing the same ThrottleKey) with a different MaxConcurrency.
-            // The dictionary tracks one semaphore per key, so this request's value is silently ignored
-            // in favor of whichever value got there first - surfacing that here at least makes the
-            // mismatch observable instead of a silent surprise.
             _logger?.LogWarning(
                 "[Kyrolus CQRS] Throttling key '{ThrottleKey}' is already tracked with MaxConcurrentExecutions={ExistingMax}; this request's MaxConcurrentExecutions={RequestedMax} is ignored for the shared semaphore.",
-                throttleKey,
+                safeKey,
                 actualMaxConcurrency,
                 maxConcurrency);
         }
@@ -161,11 +181,11 @@ public sealed class KyrolusThrottlingBehavior<TRequest, TResponse>(
             _logger?.LogWarning(
                 "[Kyrolus CQRS] Throttling rejected request {RequestType} for key '{ThrottleKey}'. Exceeded limit of {MaxConcurrency} within timeout {TimeoutMs}ms",
                 typeof(TRequest).Name,
-                throttleKey,
+                safeKey,
                 maxConcurrency,
                 timeout.TotalMilliseconds);
 
-            throw new TimeoutException($"[Kyrolus CQRS] Request '{typeof(TRequest).Name}' was throttled. Concurrency limit of {maxConcurrency} reached for key '{throttleKey}'.");
+            throw new TimeoutException($"[Kyrolus CQRS] Request '{typeof(TRequest).Name}' was throttled. Concurrency limit of {maxConcurrency} reached for key '{safeKey}'.");
         }
 
         try
@@ -176,6 +196,14 @@ public sealed class KyrolusThrottlingBehavior<TRequest, TResponse>(
         {
             semaphore.Release();
         }
+    }
+
+    private static string SanitizeKey(string value)
+    {
+        var sb = new StringBuilder(Math.Min(value.Length, 128));
+        for (var i = 0; i < value.Length && sb.Length < 128; i++)
+            sb.Append(char.IsControl(value[i]) ? ' ' : value[i]);
+        return sb.ToString();
     }
 
     /// <summary>

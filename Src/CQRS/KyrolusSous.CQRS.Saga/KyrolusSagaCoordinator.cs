@@ -63,10 +63,16 @@ public sealed class KyrolusSagaCoordinator(
             var existing = await _store.GetByCorrelationIdAsync(correlationId, cancellationToken).ConfigureAwait(false);
             if (existing is not null)
             {
+                if (!string.Equals(existing.SagaName, definition.SagaName, StringComparison.Ordinal))
+                {
+                    throw new InvalidOperationException(
+                        $"[Kyrolus Saga] Correlation id '{SanitizeForLog(correlationId)}' is already associated with a different saga definition.");
+                }
+
                 _logger?.LogInformation(
                     "[Kyrolus Saga] StartAsync called again with correlation id '{CorrelationId}'; returning the " +
                     "existing saga instance {SagaId} instead of starting a second one.",
-                    correlationId,
+                    SanitizeForLog(correlationId),
                     existing.Id);
                 return existing.Id;
             }
@@ -83,11 +89,29 @@ public sealed class KyrolusSagaCoordinator(
             StepSignatureAtStart = definition.StepSignature
         };
 
-        // A brand new id cannot conceivably lose the version race below (nothing else has ever
-        // written it), so the result needs no handling beyond persisting the initial state.
-        await TrySaveAsync(instance, cancellationToken).ConfigureAwait(false);
+        if (!await TrySaveAsync(instance, cancellationToken).ConfigureAwait(false))
+        {
+            if (!string.IsNullOrWhiteSpace(correlationId))
+            {
+                var winner = await _store.GetByCorrelationIdAsync(correlationId, cancellationToken).ConfigureAwait(false);
+                if (winner is not null && string.Equals(winner.SagaName, definition.SagaName, StringComparison.Ordinal))
+                    return winner.Id;
+            }
+
+            throw new InvalidOperationException(
+                $"[Kyrolus Saga] Failed to claim initial state for saga '{definition.SagaName}'.");
+        }
         await RunAsync(definition, instance, cancellationToken).ConfigureAwait(false);
         return instance.Id;
+    }
+
+    private static string SanitizeForLog(string? value)
+    {
+        if (string.IsNullOrEmpty(value)) return string.Empty;
+        var sb = new System.Text.StringBuilder(Math.Min(value.Length, 128));
+        for (var i = 0; i < value.Length && sb.Length < 128; i++)
+            sb.Append(char.IsControl(value[i]) ? ' ' : value[i]);
+        return sb.ToString();
     }
 
     /// <inheritdoc />
@@ -159,6 +183,13 @@ public sealed class KyrolusSagaCoordinator(
         if (!_registry.TryGet(instance.SagaName, out var definition) || definition is null)
             throw new InvalidOperationException($"[Kyrolus Saga] No definition registered for saga '{instance.SagaName}'.");
 
+        if (instance.StepSignatureAtStart is not null &&
+            (instance.StepCountAtStart != definition.StepCount || instance.StepSignatureAtStart != definition.StepSignature))
+        {
+            throw new InvalidOperationException(
+                $"[Kyrolus Saga] Cannot retry compensation for saga '{instance.SagaName}' (instance '{sagaId}'): step definition changed shape.");
+        }
+
         // Deserialize BEFORE flipping status to Compensating and persisting that: if the stored
         // context is corrupt (bad JSON, TContext's shape changed since this row was written), this
         // must fail with the instance still Failed and its original Error message intact - not left
@@ -224,7 +255,7 @@ public sealed class KyrolusSagaCoordinator(
             // failure is the real problem here - a lost race just means someone else's write is left
             // standing instead of being overwritten with this diagnostic, which is fine.
             instance.Status = KyrolusSagaStatus.Failed;
-            instance.Error = $"Failed to deserialize stored context: {ex.Message}";
+            instance.Error = $"Failed to deserialize stored context: {ex.GetType().Name}";
             await TrySaveAsync(instance, cancellationToken).ConfigureAwait(false);
             throw;
         }
@@ -296,7 +327,7 @@ public sealed class KyrolusSagaCoordinator(
                 // as "one past the last step to compensate", matching CompensateAsync's convention.
                 instance.Status = KyrolusSagaStatus.Compensating;
                 instance.CurrentStepIndex = stepIndex;
-                instance.Error = ex.Message;
+                instance.Error = ex.GetType().Name;
                 instance.ContextJson = definition.SerializeContext(context);
                 if (!await TrySaveAsync(instance, cancellationToken).ConfigureAwait(false))
                     return false;
@@ -359,7 +390,7 @@ public sealed class KyrolusSagaCoordinator(
 
                 instance.Status = KyrolusSagaStatus.Failed;
                 instance.CurrentStepIndex = stepIndex + 1; // steps [0..stepIndex] still need compensating
-                instance.Error = $"Compensation failed at step {stepIndex}: {ex.Message}";
+                instance.Error = $"Compensation failed at step {stepIndex}: {ex.GetType().Name}";
                 instance.ContextJson = definition.SerializeContext(context);
                 return await TrySaveAsync(instance, cancellationToken).ConfigureAwait(false);
             }

@@ -7,7 +7,7 @@ public class RemoveByIdCommand<TResponse, TKey>(
     Guid? expectedVersion = null,
     string? tenantId = null,
     bool cacheable = false) :
-    CacheableRequest(cacheable), IKyrolusCommand
+    CacheableRequest(cacheable), IKyrolusCommand, IKyrolusTenantScopedRequest
     where TResponse : class
     where TKey : IEquatable<TKey>
 {

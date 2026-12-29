@@ -101,7 +101,7 @@ public class KyrolusAuditBehaviorTests
         sink.Entries.Count.ShouldBe(1);
         var entry = sink.Entries.First();
         entry.IsSuccess.ShouldBeFalse();
-        entry.ErrorMessage.ShouldBe("Insufficient funds");
+        entry.ErrorMessage.ShouldBe("InvalidOperationException");
     }
 
     [Fact(DisplayName = "Non auditable command should not emit entries")]

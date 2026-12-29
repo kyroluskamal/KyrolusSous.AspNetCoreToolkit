@@ -147,7 +147,7 @@ public sealed class KyrolusSagaTests
         instance.ShouldNotBeNull();
         instance.Status.ShouldBe(KyrolusSagaStatus.Compensated);
         instance.Error.ShouldNotBeNull();
-        instance.Error.ShouldContain("Ship execute failed");
+        instance.Error.ShouldBe("InvalidOperationException");
 
         var context = (TestSagaContext)saga.DeserializeContext(instance.ContextJson);
         // Reserve and Charge executed (Ship never did, so it is never compensated), then undone

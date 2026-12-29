@@ -69,7 +69,7 @@ public sealed class KyrolusIdempotencyBehaviorTests
         // Simulate another in-flight caller: the key is claimed (SetIfNotExistsAsync already
         // succeeded for them) but they have not finished, so no completed record exists yet. No
         // IKyrolusCurrentUserContext is supplied to the behavior below, so tenant/user resolve to "-".
-        cache.Seed($"tenant:-:user:-:idempotency:{typeof(CreateOrderCommand).FullName}:key-123", new KyrolusIdempotencyRecord<string> { Completed = false });
+        cache.Seed(BuildExpectedKey("-", "-", "key-123"), new KyrolusIdempotencyRecord<string> { Completed = false });
 
         var executionCount = 0;
         RequestHandlerDelegate<string> next = _ =>
@@ -253,7 +253,7 @@ public sealed class KyrolusIdempotencyBehaviorTests
 
         // Simulate another in-flight caller for the SAME tenant/user.
         cache.Seed(
-            "tenant:tenant-A:user:user-1:idempotency:" + typeof(CreateOrderCommand).FullName + ":shared-idempotency-key",
+            BuildExpectedKey("tenant-A", "user-1", "shared-idempotency-key"),
             new KyrolusIdempotencyRecord<string> { Completed = false });
 
         await Should.ThrowAsync<KyrolusIdempotencyConflictException>(
@@ -266,7 +266,7 @@ public sealed class KyrolusIdempotencyBehaviorTests
         var cache = new FakeCacheProvider();
         var behavior = new KyrolusIdempotencyBehavior<CreateOrderCommand, string>(cache);
         var command = new CreateOrderCommand("ord-1", 100m, "key-ttl");
-        var cacheKey = "tenant:-:user:-:idempotency:" + typeof(CreateOrderCommand).FullName + ":key-ttl";
+        var cacheKey = BuildExpectedKey("-", "-", "key-ttl");
 
         var claimTtlDuringHandler = default(TimeSpan?);
         var result = await behavior.Handle(
@@ -285,5 +285,14 @@ public sealed class KyrolusIdempotencyBehaviorTests
         var completedTtl = cache.GetOptions(cacheKey)?.AbsoluteExpirationRelativeToNow;
         completedTtl.ShouldBe(command.IdempotencyTtl);
         completedTtl.ShouldNotBe(KyrolusIdempotencyLimits.InProgressClaimTtl);
+    }
+
+    private static string BuildExpectedKey(string tenant, string user, string idempotencyKey)
+    {
+        var typeName = typeof(CreateOrderCommand).FullName ?? typeof(CreateOrderCommand).Name;
+        var raw = $"{tenant.Length}:{tenant}|{user.Length}:{user}|{typeName.Length}:{typeName}|{idempotencyKey.Length}:{idempotencyKey}";
+        var digest = Convert.ToHexStringLower(
+            System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(raw)));
+        return $"tenant:{tenant}:user:{user}:idempotency:{digest}";
     }
 }

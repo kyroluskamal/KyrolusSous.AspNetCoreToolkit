@@ -108,16 +108,24 @@ public static class KyrolusTenantQueryFilterExtensions
     /// why that case matters as much as the happy path.
     /// </param>
     /// <returns>The same <paramref name="modelBuilder"/>, for chaining.</returns>
-    public static ModelBuilder ApplyKyrolusTenantQueryFilters(
+    /// <summary>
+    /// Registers a named EF Core global query filter (<see cref="FilterKey"/>) on every
+    /// <see cref="IKyrolusTenantOwnedEntity"/> type using a <paramref name="currentTenantAccessor"/>
+    /// that receives the <em>executing</em> <typeparamref name="TDbContext"/> instance so tenant state is
+    /// never pinned to the first request's scoped context captured during one-time model creation.
+    /// </summary>
+    public static ModelBuilder ApplyKyrolusTenantQueryFilters<TDbContext>(
         this ModelBuilder modelBuilder,
-        DbContext dbContext,
-        Func<string?> currentTenantAccessor)
+        TDbContext dbContext,
+        Func<TDbContext, string?> currentTenantAccessor)
+        where TDbContext : DbContext
     {
         ArgumentNullException.ThrowIfNull(modelBuilder);
         ArgumentNullException.ThrowIfNull(dbContext);
         ArgumentNullException.ThrowIfNull(currentTenantAccessor);
 
         var isNullOrEmptyMethod = typeof(string).GetMethod(nameof(string.IsNullOrEmpty), [typeof(string)])!;
+        Func<DbContext, string?> resolve = ctx => currentTenantAccessor((TDbContext)ctx);
 
         foreach (var entityType in modelBuilder.Model.GetEntityTypes())
         {
@@ -132,43 +140,39 @@ public static class KyrolusTenantQueryFilterExtensions
                 continue;
             }
 
-            var filter = BuildTenantFilter(clrType, dbContext, currentTenantAccessor, isNullOrEmptyMethod);
+            var filter = BuildTenantFilter(clrType, dbContext, resolve, isNullOrEmptyMethod);
             modelBuilder.Entity(clrType).HasQueryFilter(FilterKey, filter);
         }
 
         return modelBuilder;
     }
 
+    public static ModelBuilder ApplyKyrolusTenantQueryFilters(
+        this ModelBuilder modelBuilder,
+        DbContext dbContext,
+        Func<string?> currentTenantAccessor)
+    {
+        ArgumentNullException.ThrowIfNull(modelBuilder);
+        ArgumentNullException.ThrowIfNull(dbContext);
+        ArgumentNullException.ThrowIfNull(currentTenantAccessor);
+
+        return modelBuilder.ApplyKyrolusTenantQueryFilters(dbContext, _ => currentTenantAccessor());
+    }
+
     private static LambdaExpression BuildTenantFilter(
         Type clrType,
         DbContext dbContext,
-        Func<string?> currentTenantAccessor,
+        Func<DbContext, string?> resolve,
         MethodInfo isNullOrEmptyMethod)
     {
         var parameter = Expression.Parameter(clrType, "e");
 
-        // Prefer the concrete class's own "TenantId" property (what EF actually maps to a column) over
-        // the interface's, so the filter reads as a normal entity property access rather than an
-        // interface cast - both work, but this is what EF's relational translators are most reliably
-        // exercised against.
         var tenantIdProperty = clrType.GetProperty(nameof(IKyrolusTenantOwnedEntity.TenantId), BindingFlags.Public | BindingFlags.Instance);
 
         Expression tenantIdAccess = tenantIdProperty is not null
             ? Expression.Property(parameter, tenantIdProperty)
             : Expression.Property(Expression.Convert(parameter, typeof(IKyrolusTenantOwnedEntity)), nameof(IKyrolusTenantOwnedEntity.TenantId));
 
-        // "resolve" ignores its own argument - its only job is to give the Invoke expression below a
-        // DbContext-typed argument. EF Core specifically rebinds a constant of the model's own DbContext
-        // type, everywhere it appears in a query filter, to whichever instance is actually running the
-        // current query (see the type-level remarks). Because that rebound constant is not something EF
-        // can fold to a fixed value ahead of time, the WHOLE InvocationExpression containing it - not just
-        // the constant itself - is no longer eligible for the one-time partial evaluation that would
-        // otherwise freeze this filter to a single tenant forever, so "resolve" genuinely runs on every
-        // query execution, correctly re-invoking currentTenantAccessor each time. Dropping the dbContext
-        // argument (invoking currentTenantAccessor directly) looks identical in a quick manual test - the
-        // first query against any entity is always correct, since that is the one that compiles the
-        // filter - and then silently stops working for every query after.
-        Func<DbContext, string?> resolve = _ => currentTenantAccessor();
         var dbContextConstant = Expression.Constant(dbContext, dbContext.GetType());
         var resolveConstant = Expression.Constant(resolve, typeof(Func<DbContext, string?>));
         var currentTenant = Expression.Invoke(resolveConstant, dbContextConstant);

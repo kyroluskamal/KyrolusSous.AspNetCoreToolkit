@@ -104,7 +104,11 @@ public sealed class GetPagedQueryHandler<TDbcontext, TResponse, TKey>(IKyrolusUn
             ? await softRepo.GetDeletedOnlyAsync(query.Filter, query.OrderBy, query.IncludeProperties, graph, query.AsNoTracking, query.UseSplitQuery, cancellationToken).ConfigureAwait(false)
             : await softRepo.GetAllIncludingDeletedAsync(query.Filter, query.OrderBy, query.IncludeProperties, graph, query.AsNoTracking, query.UseSplitQuery, cancellationToken).ConfigureAwait(false);
 
-        var items = all.Skip((pageNumber - 1) * pageSize).Take(pageSize).ToList();
+        var offset = (long)(pageNumber - 1) * pageSize;
+        if (offset >= all.Count)
+            return new KyrolusPagedResult<TResponse>([], all.Count, pageNumber, pageSize);
+
+        var items = all.Skip((int)offset).Take(pageSize).ToList();
         return new KyrolusPagedResult<TResponse>(items, all.Count, pageNumber, pageSize);
     }
 

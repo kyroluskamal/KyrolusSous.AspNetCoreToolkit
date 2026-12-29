@@ -5,15 +5,41 @@ namespace KyrolusSous.CQRS.Abstractions.Outbox;
 /// </summary>
 public sealed class KyrolusInMemoryOutboxStore : IKyrolusOutboxStore
 {
+    /// <summary>Maximum number of messages retained in memory by default.</summary>
+    public const int DefaultMaxMessages = 10_000;
+
     private readonly ConcurrentDictionary<Guid, KyrolusOutboxMessage> _messages = new();
+    private readonly int _maxMessages;
+
+    public KyrolusInMemoryOutboxStore(int maxMessages = DefaultMaxMessages)
+    {
+        if (maxMessages <= 0)
+            throw new ArgumentOutOfRangeException(nameof(maxMessages), "Maximum messages must be greater than zero.");
+        _maxMessages = maxMessages;
+    }
 
     public IReadOnlyCollection<KyrolusOutboxMessage> AllMessages => [.. _messages.Values];
 
     public Task SaveAsync(KyrolusOutboxMessage message, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(message);
+        if (!_messages.ContainsKey(message.Id) && _messages.Count >= _maxMessages)
+        {
+            EvictTerminalMessages();
+            if (_messages.Count >= _maxMessages)
+                throw new InvalidOperationException($"In-memory outbox store capacity ({_maxMessages}) exceeded.");
+        }
         _messages[message.Id] = message;
         return Task.CompletedTask;
+    }
+
+    private void EvictTerminalMessages()
+    {
+        foreach (var (id, msg) in _messages)
+        {
+            if (msg.Status is KyrolusOutboxMessageStatus.Processed)
+                _messages.TryRemove(id, out _);
+        }
     }
 
     public Task<IReadOnlyList<KyrolusOutboxMessage>> GetPendingAsync(int batchSize = 50, CancellationToken cancellationToken = default)
@@ -64,10 +90,16 @@ public sealed class KyrolusInMemoryOutboxStore : IKyrolusOutboxStore
     {
         if (_messages.TryGetValue(messageId, out var msg))
         {
-            msg.Status = KyrolusOutboxMessageStatus.Processed;
-            msg.ProcessedOnUtc = processedAtUtc;
-            msg.Error = null;
-            msg.NextRetryAtUtc = null;
+            lock (msg)
+            {
+                if (msg.Status != KyrolusOutboxMessageStatus.Processing)
+                    return Task.CompletedTask;
+
+                msg.Status = KyrolusOutboxMessageStatus.Processed;
+                msg.ProcessedOnUtc = processedAtUtc;
+                msg.Error = null;
+                msg.NextRetryAtUtc = null;
+            }
         }
 
         return Task.CompletedTask;

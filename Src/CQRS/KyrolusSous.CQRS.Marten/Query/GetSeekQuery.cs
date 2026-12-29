@@ -4,7 +4,7 @@ using KyrolusSous.Repositories.Marten.Abstractions.Query;
 namespace KyrolusSous.CQRS.Marten.Query;
 
 public sealed class GetSeekQuery<TResponse, TKey>(int pageSize, string? cursor = null, bool cacheable = false)
-    : CacheableRequest(cacheable), IKyrolusQuery<KyrolusSeekResult<TResponse>>
+    : CacheableRequest(cacheable), IKyrolusQuery<KyrolusSeekResult<TResponse>>, IKyrolusTenantScopedRequest
     where TResponse : class
     where TKey : IEquatable<TKey>
 {

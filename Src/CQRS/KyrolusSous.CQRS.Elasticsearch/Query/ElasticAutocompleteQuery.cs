@@ -23,10 +23,7 @@ public sealed record ElasticAutocompleteQuery<TDocument>(
     public IReadOnlySet<string>? AllowedFields { get; init; }
 
     /// <inheritdoc />
-    public bool Cacheable { get; set; } = true;
-
-    /// <inheritdoc />
-    public bool IsSharedAcrossUsers => true;
+    public bool Cacheable { get; set; }
 
     /// <inheritdoc />
     public string ThrottleKey => $"elastic:autocomplete:{typeof(TDocument).Name}";

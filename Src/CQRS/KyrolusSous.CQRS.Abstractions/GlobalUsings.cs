@@ -14,6 +14,7 @@ global using Microsoft.Extensions.DependencyInjection;
 global using KyrolusSous.CQRS.Abstractions.Behaviors;
 global using Microsoft.Extensions.DependencyInjection.Extensions;
 global using System.Data;
+global using System.Text;
 global using System.Text.Json;
 global using System.Security.Claims;
 global using System.Diagnostics.Metrics;

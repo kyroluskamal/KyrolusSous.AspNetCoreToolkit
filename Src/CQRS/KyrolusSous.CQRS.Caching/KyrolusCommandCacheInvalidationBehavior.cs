@@ -87,9 +87,22 @@ public sealed class KyrolusCommandCacheInvalidationBehavior<TRequest, TResponse>
 
     private string BuildInvalidationPattern(string pattern)
     {
+        var safePattern = EscapeGlob(pattern);
         var tenant = userContext?.TenantId;
         return string.IsNullOrWhiteSpace(tenant)
-            ? $"*{pattern}*"
-            : $"*tenant:{tenant}:*{pattern}*";
+            ? $"*{safePattern}*"
+            : $"*tenant:{EscapeGlob(tenant)}:*{safePattern}*";
+    }
+
+    private static string EscapeGlob(string value)
+    {
+        var sb = new System.Text.StringBuilder(value.Length);
+        foreach (var ch in value)
+        {
+            if (ch is '\\' or '*' or '?' or '[' or ']')
+                sb.Append('\\');
+            sb.Append(ch);
+        }
+        return sb.ToString();
     }
 }

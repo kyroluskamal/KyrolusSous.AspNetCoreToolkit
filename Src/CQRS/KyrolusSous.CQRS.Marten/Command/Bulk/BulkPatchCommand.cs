@@ -7,7 +7,7 @@ public sealed record KyrolusBulkPatchItem(
 public sealed class BulkPatchCommand<TResponse, TKey>(
     IReadOnlyList<KyrolusBulkPatchItem> items,
     bool cacheable = false)
-    : CacheableRequest(cacheable), IKyrolusCommand<int>, IKyrolusPropertyUpdateRequest
+    : CacheableRequest(cacheable), IKyrolusCommand<int>, IKyrolusPropertyUpdateRequest, IKyrolusTenantScopedRequest
     where TResponse : class
     where TKey : IEquatable<TKey>
 {

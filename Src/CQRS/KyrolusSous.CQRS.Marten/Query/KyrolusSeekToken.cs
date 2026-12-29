@@ -13,15 +13,20 @@ internal static class KyrolusSeekToken
         return Base64UrlEncode(Encoding.UTF8.GetBytes(json));
     }
 
+    private const int MaxTokenLength = 4096;
+
     public static bool TryDecode(string token, out SeekTokenPayload payload)
     {
         payload = default!;
-        if (string.IsNullOrWhiteSpace(token)) return false;
+        if (string.IsNullOrWhiteSpace(token) || token.Length > MaxTokenLength) return false;
         if (!TryBase64UrlDecode(token, out var bytes)) return false;
         try
         {
-            payload = JsonSerializer.Deserialize<SeekTokenPayload>(bytes, JsonOptions)!;
-            return payload is not null;
+            var decoded = JsonSerializer.Deserialize<SeekTokenPayload>(bytes, JsonOptions);
+            if (decoded is null || decoded.Keys is null || decoded.Keys.Count > 32)
+                return false;
+            payload = decoded;
+            return true;
         }
         catch
         {

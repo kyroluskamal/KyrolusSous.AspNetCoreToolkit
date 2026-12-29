@@ -73,7 +73,7 @@ public sealed class KyrolusAuditBehavior<TRequest, TResponse>(
                 IsSuccess = true
             };
 
-            await EmitQuietlyAsync(entry, cancellationToken).ConfigureAwait(false);
+            await EmitQuietlyAsync(entry).ConfigureAwait(false);
             return response;
         }
         catch (Exception ex)
@@ -94,10 +94,10 @@ public sealed class KyrolusAuditBehavior<TRequest, TResponse>(
                 Payload = auditable.IncludePayload ? KyrolusSensitiveDataRedactor.Sanitize(request, _extraSensitiveKeywords) : null,
                 DurationMs = sw.ElapsedMilliseconds,
                 IsSuccess = false,
-                ErrorMessage = ex.Message
+                ErrorMessage = ex.GetType().Name
             };
 
-            await EmitQuietlyAsync(failedEntry, cancellationToken).ConfigureAwait(false);
+            await EmitQuietlyAsync(failedEntry).ConfigureAwait(false);
             throw;
         }
     }
@@ -113,17 +113,26 @@ public sealed class KyrolusAuditBehavior<TRequest, TResponse>(
         return result.ResourceNotFound ? null : result.Value;
     }
 
-    private async Task EmitQuietlyAsync(KyrolusAuditEntry entry, CancellationToken cancellationToken)
+    private async Task EmitQuietlyAsync(KyrolusAuditEntry entry)
     {
         try
         {
             if (_auditSink is not null)
-                await _auditSink.EmitAsync(entry, cancellationToken).ConfigureAwait(false);
+                await _auditSink.EmitAsync(entry, CancellationToken.None).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
             // Sinks failing must never crash the primary business transaction
-            _logger?.LogWarning(ex, "[Kyrolus CQRS Audit] Failed to emit audit entry for action '{Action}'", entry.Action);
+            _logger?.LogWarning(ex, "[Kyrolus CQRS Audit] Failed to emit audit entry for action '{Action}'", SanitizeAction(entry.Action));
         }
+    }
+
+    private static string? SanitizeAction(string? value)
+    {
+        if (string.IsNullOrEmpty(value)) return value;
+        var sb = new StringBuilder(Math.Min(value.Length, 128));
+        for (var i = 0; i < value.Length && sb.Length < 128; i++)
+            sb.Append(char.IsControl(value[i]) ? ' ' : value[i]);
+        return sb.ToString();
     }
 }

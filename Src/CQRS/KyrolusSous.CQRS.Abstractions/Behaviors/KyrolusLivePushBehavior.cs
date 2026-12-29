@@ -66,10 +66,19 @@ public sealed class KyrolusLivePushBehavior<TRequest, TResponse>(
             }
             catch (Exception ex)
             {
-                _logger?.LogWarning(ex, "[Kyrolus CQRS LivePush] Failed to broadcast live notification on channel '{Channel}'", liveCommand.Channel);
+                _logger?.LogWarning(ex, "[Kyrolus CQRS LivePush] Failed to broadcast live notification on channel '{Channel}'", SanitizeChannel(liveCommand.Channel));
             }
         }
 
         return response;
+    }
+
+    private static string SanitizeChannel(string? channel)
+    {
+        if (string.IsNullOrEmpty(channel)) return string.Empty;
+        var sb = new StringBuilder(Math.Min(channel.Length, 128));
+        for (var i = 0; i < channel.Length && sb.Length < 128; i++)
+            sb.Append(char.IsControl(channel[i]) ? ' ' : channel[i]);
+        return sb.ToString();
     }
 }

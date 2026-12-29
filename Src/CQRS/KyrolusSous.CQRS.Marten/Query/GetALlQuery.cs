@@ -2,7 +2,7 @@ using KyrolusSous.Repositories.Marten.Abstractions.Query;
 
 namespace KyrolusSous.CQRS.Marten.Query;
 
-public class GetAllQuery<TResponse>(bool cacheable = false) : CacheableRequest(cacheable), IKyrolusQuery<IEnumerable<TResponse>>
+public class GetAllQuery<TResponse>(bool cacheable = false) : CacheableRequest(cacheable), IKyrolusQuery<IEnumerable<TResponse>>, IKyrolusTenantScopedRequest
     where TResponse : class
 {
     public Expression<Func<TResponse, bool>>? Filter { get; set; }

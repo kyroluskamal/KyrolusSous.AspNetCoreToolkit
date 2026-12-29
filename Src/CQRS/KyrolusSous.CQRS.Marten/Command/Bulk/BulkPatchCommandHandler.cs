@@ -61,10 +61,12 @@ public sealed class BulkPatchCommandHandler<TSession, TResponse, TKey>(IKyrolusM
         foreach (var name in propertyNames)
         {
             var prop = typeof(TResponse).GetProperty(name, BindingFlags.Public | BindingFlags.Instance | BindingFlags.IgnoreCase);
-            if (prop is not null)
+            if (prop is null || !prop.CanWrite)
             {
-                MartenProtectedPropertyGuard.ThrowIfProtected(prop, typeof(TResponse), "BulkPatch");
+                throw new KyrolusSous.CQRS.Abstractions.Security.KyrolusSecurityException(
+                    $"[Kyrolus CQRS Security] Property '{name}' on '{typeof(TResponse).Name}' is not a writable public property and cannot be updated via BulkPatch.");
             }
+            MartenProtectedPropertyGuard.ThrowIfProtected(prop, typeof(TResponse), "BulkPatch");
         }
     }
 
@@ -72,7 +74,19 @@ public sealed class BulkPatchCommandHandler<TSession, TResponse, TKey>(IKyrolusM
     {
         if (command.KeyPropertyNames is { Count: > 0 })
         {
-            return command.KeyPropertyNames.Where(static p => !string.IsNullOrWhiteSpace(p)).ToArray();
+            var requested = command.KeyPropertyNames.Where(static p => !string.IsNullOrWhiteSpace(p)).ToArray();
+            if (requested.Length > 1 || (requested.Length == 1 && !string.Equals(requested[0], "Id", StringComparison.OrdinalIgnoreCase)))
+            {
+                var prop = requested.Length == 1
+                    ? typeof(TResponse).GetProperty(requested[0], BindingFlags.Public | BindingFlags.Instance | BindingFlags.IgnoreCase)
+                    : null;
+                if (prop is null || !prop.IsDefined(typeof(JasperFx.IdentityAttribute), inherit: true))
+                {
+                    throw new KyrolusSous.CQRS.Abstractions.Security.KyrolusSecurityException(
+                        $"[Kyrolus CQRS Security] BulkPatch KeyPropertyNames on '{typeof(TResponse).Name}' must reference only the document identity property.");
+                }
+            }
+            return requested.Length > 0 ? requested : ["Id"];
         }
 
         return ["Id"];

@@ -19,11 +19,15 @@ namespace KyrolusSous.CQRS.Abstractions.Behaviors;
 /// </remarks>
 internal static class KyrolusSensitiveDataRedactor
 {
-    /// <summary>Bounds recursion into nested objects - deep enough for realistic DTO graphs, shallow enough that a self-referencing or pathological graph cannot recurse indefinitely.</summary>
     private const int MaxSanitizeDepth = 6;
+    private const int MaxCollectionItems = 100;
+    private const int MaxTotalNodes = 500;
 
     internal const string RedactedPlaceholder = "***REDACTED***";
     internal const string UnavailablePlaceholder = "***UNAVAILABLE***";
+    internal const string MaxDepthPlaceholder = "***MAX_DEPTH***";
+    internal const string TruncatedPlaceholder = "***TRUNCATED***";
+    internal const string CyclePlaceholder = "***CYCLE***";
 
     /// <summary>
     /// Format used in place of a <c>byte[]</c>/<c>Memory&lt;byte&gt;</c>/<c>ReadOnlyMemory&lt;byte&gt;</c>
@@ -34,7 +38,10 @@ internal static class KyrolusSensitiveDataRedactor
 
     private static readonly string[] BuiltInSensitiveKeywords =
     [
-        "password", "secret", "token", "pin", "cvv", "cardnumber", "apikey"
+        "password", "passwd", "pwd", "passphrase", "secret", "token", "authorization",
+        "cookie", "pin", "cvv", "cvc", "cardnumber", "creditcard", "apikey", "accesskey",
+        "accountkey", "sharedaccesskey", "sharedaccesssignature", "connectionstring",
+        "privatekey", "clientsecret", "ssn", "socialsecurity", "credential"
     ];
 
     /// <summary>
@@ -44,25 +51,23 @@ internal static class KyrolusSensitiveDataRedactor
     /// objects, dictionaries and enumerables - and returned as-is.
     /// </summary>
     public static object? Sanitize(object? payload, IReadOnlyList<string>? extraSensitiveKeywords = null)
-        => Sanitize(payload, extraSensitiveKeywords ?? [], depth: 0);
+    {
+        var visited = new HashSet<object>(ReferenceEqualityComparer.Instance);
+        var nodeCount = 0;
+        return Sanitize(payload, extraSensitiveKeywords ?? [], depth: 0, visited, ref nodeCount);
+    }
 
-    private static object? Sanitize(object? payload, IReadOnlyList<string> extraKeywords, int depth)
+    private static object? Sanitize(
+        object? payload,
+        IReadOnlyList<string> extraKeywords,
+        int depth,
+        HashSet<object> visited,
+        ref int nodeCount)
     {
         if (payload is null) return null;
 
-        // A nested DTO's own sensitive properties (a PaymentDetails.CardNumber inside an order
-        // command, say) must be redacted the same as a top-level one - only inspecting top-level
-        // property names would pass nested sensitive data straight through to whatever the caller
-        // does with it, defeating the point of sanitizing at all.
-        if (depth >= MaxSanitizeDepth || IsSimpleType(payload.GetType()))
+        if (IsSimpleType(payload.GetType()))
         {
-            // byte[]/Memory<byte>/ReadOnlyMemory<byte> are classified as "simple" so they are never
-            // handed to SanitizeEnumerable below (see IsSimpleType's remarks for why that matters),
-            // but a simple type is otherwise returned as-is - which for binary data would still mean
-            // returning the raw bytes verbatim to an audit sink or live-push subscriber. That is both
-            // needless log/payload bloat for anything of meaningful size and potentially sensitive in
-            // its own right (an encrypted blob, a document, an image), so it gets a short descriptive
-            // placeholder instead, the same way a sensitive-named property does.
             return payload switch
             {
                 byte[] bytes => string.Format(BinaryPlaceholderFormat, bytes.Length),
@@ -72,30 +77,157 @@ internal static class KyrolusSensitiveDataRedactor
             };
         }
 
-        // A dictionary (e.g. the Updates bag on a Patch/BulkPatch/ExecuteUpdate command) is also
-        // IEnumerable<KeyValuePair<,>>, so this check must run before the general IEnumerable branch
-        // below - otherwise each entry gets reflected as a KeyValuePair and IsSensitive is checked
-        // against the literal names "Key"/"Value" instead of the entry's actual key (e.g. "Password"),
-        // and the real key never gets redacted at all.
-        if (payload is IDictionary dictionary)
-            return SanitizeDictionary(dictionary, extraKeywords, depth);
+        if (depth >= MaxSanitizeDepth)
+            return MaxDepthPlaceholder;
 
-        if (payload is IEnumerable enumerable and not string)
-            return SanitizeEnumerable(enumerable, extraKeywords, depth);
+        if (++nodeCount > MaxTotalNodes)
+            return TruncatedPlaceholder;
 
-        return SanitizeObject(payload, extraKeywords, depth);
+        if (!payload.GetType().IsValueType && !visited.Add(payload))
+            return CyclePlaceholder;
+
+        try
+        {
+            if (payload is System.Text.Json.JsonElement jsonElement)
+                return SanitizeJsonElement(jsonElement, extraKeywords, depth, visited, ref nodeCount);
+
+            if (payload is System.Text.Json.Nodes.JsonObject jsonObject)
+                return SanitizeJsonObject(jsonObject, extraKeywords, depth, visited, ref nodeCount);
+
+            if (payload is IDictionary dictionary)
+                return SanitizeDictionary(dictionary, extraKeywords, depth, visited, ref nodeCount);
+
+            if (payload is IEnumerable<KeyValuePair<string, object?>> stringObjDict)
+                return SanitizeStringKeyPairs(stringObjDict, extraKeywords, depth, visited, ref nodeCount);
+
+            if (payload is IEnumerable<KeyValuePair<string, string?>> stringDict)
+                return SanitizeStringKeyPairs(stringDict, extraKeywords, depth, visited, ref nodeCount);
+
+            if (payload is IEnumerable enumerable and not string)
+                return SanitizeEnumerable(enumerable, extraKeywords, depth, visited, ref nodeCount);
+
+            return SanitizeObject(payload, extraKeywords, depth, visited, ref nodeCount);
+        }
+        finally
+        {
+            if (!payload.GetType().IsValueType)
+                visited.Remove(payload);
+        }
     }
 
-    private static List<object?> SanitizeEnumerable(IEnumerable enumerable, IReadOnlyList<string> extraKeywords, int depth)
+    private static object SanitizeJsonElement(
+        System.Text.Json.JsonElement element,
+        IReadOnlyList<string> extraKeywords,
+        int depth,
+        HashSet<object> visited,
+        ref int nodeCount)
+    {
+        switch (element.ValueKind)
+        {
+            case System.Text.Json.JsonValueKind.Object:
+                var obj = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+                var count = 0;
+                foreach (var prop in element.EnumerateObject())
+                {
+                    if (++count > MaxCollectionItems)
+                    {
+                        obj["__truncated"] = TruncatedPlaceholder;
+                        break;
+                    }
+                    obj[prop.Name] = IsSensitive(prop.Name, extraKeywords)
+                        ? RedactedPlaceholder
+                        : SanitizeJsonElement(prop.Value, extraKeywords, depth + 1, visited, ref nodeCount);
+                }
+                return obj;
+            case System.Text.Json.JsonValueKind.Array:
+                var list = new List<object?>();
+                foreach (var item in element.EnumerateArray())
+                {
+                    if (list.Count >= MaxCollectionItems)
+                    {
+                        list.Add(TruncatedPlaceholder);
+                        break;
+                    }
+                    list.Add(SanitizeJsonElement(item, extraKeywords, depth + 1, visited, ref nodeCount));
+                }
+                return list;
+            case System.Text.Json.JsonValueKind.String:
+                return element.GetString() ?? string.Empty;
+            case System.Text.Json.JsonValueKind.Number:
+                return element.ToString();
+            case System.Text.Json.JsonValueKind.True:
+                return true;
+            case System.Text.Json.JsonValueKind.False:
+                return false;
+            default:
+                return element.ToString();
+        }
+    }
+
+    private static object SanitizeJsonObject(
+        System.Text.Json.Nodes.JsonObject jsonObject,
+        IReadOnlyList<string> extraKeywords,
+        int depth,
+        HashSet<object> visited,
+        ref int nodeCount)
+    {
+        var result = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+        var count = 0;
+        foreach (var (key, value) in jsonObject)
+        {
+            if (++count > MaxCollectionItems)
+            {
+                result["__truncated"] = TruncatedPlaceholder;
+                break;
+            }
+            result[key] = IsSensitive(key, extraKeywords)
+                ? RedactedPlaceholder
+                : Sanitize(value, extraKeywords, depth + 1, visited, ref nodeCount);
+        }
+        return result;
+    }
+
+    private static object SanitizeStringKeyPairs<TValue>(
+        IEnumerable<KeyValuePair<string, TValue>> pairs,
+        IReadOnlyList<string> extraKeywords,
+        int depth,
+        HashSet<object> visited,
+        ref int nodeCount)
+    {
+        var result = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+        var count = 0;
+        foreach (var (key, value) in pairs)
+        {
+            if (++count > MaxCollectionItems)
+            {
+                result["__truncated"] = TruncatedPlaceholder;
+                break;
+            }
+            result[key] = IsSensitive(key, extraKeywords)
+                ? RedactedPlaceholder
+                : Sanitize(value, extraKeywords, depth + 1, visited, ref nodeCount);
+        }
+        return result;
+    }
+
+    private static List<object?> SanitizeEnumerable(
+        IEnumerable enumerable,
+        IReadOnlyList<string> extraKeywords,
+        int depth,
+        HashSet<object> visited,
+        ref int nodeCount)
     {
         var items = new List<object?>();
         foreach (var item in enumerable)
         {
-            // One pathological item (a lazy/computed value that throws on enumeration or on its own
-            // sanitization) must not discard every other item already sanitized in this collection.
+            if (items.Count >= MaxCollectionItems)
+            {
+                items.Add(TruncatedPlaceholder);
+                break;
+            }
             try
             {
-                items.Add(Sanitize(item, extraKeywords, depth + 1));
+                items.Add(Sanitize(item, extraKeywords, depth + 1, visited, ref nodeCount));
             }
             catch
             {
@@ -105,17 +237,28 @@ internal static class KyrolusSensitiveDataRedactor
         return items;
     }
 
-    private static object SanitizeDictionary(IDictionary dictionary, IReadOnlyList<string> extraKeywords, int depth)
+    private static object SanitizeDictionary(
+        IDictionary dictionary,
+        IReadOnlyList<string> extraKeywords,
+        int depth,
+        HashSet<object> visited,
+        ref int nodeCount)
     {
         var result = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+        var count = 0;
         foreach (DictionaryEntry entry in dictionary)
         {
+            if (++count > MaxCollectionItems)
+            {
+                result["__truncated"] = TruncatedPlaceholder;
+                break;
+            }
             var key = entry.Key?.ToString() ?? "null";
             try
             {
                 result[key] = IsSensitive(key, extraKeywords)
                     ? RedactedPlaceholder
-                    : Sanitize(entry.Value, extraKeywords, depth + 1);
+                    : Sanitize(entry.Value, extraKeywords, depth + 1, visited, ref nodeCount);
             }
             catch
             {
@@ -125,10 +268,16 @@ internal static class KyrolusSensitiveDataRedactor
         return result;
     }
 
-    private static object SanitizeObject(object payload, IReadOnlyList<string> extraKeywords, int depth)
+    private static object SanitizeObject(
+        object payload,
+        IReadOnlyList<string> extraKeywords,
+        int depth,
+        HashSet<object> visited,
+        ref int nodeCount)
     {
         var props = payload.GetType().GetProperties(BindingFlags.Public | BindingFlags.Instance);
-        if (props.Length == 0) return payload;
+        var fields = payload.GetType().GetFields(BindingFlags.Public | BindingFlags.Instance);
+        if (props.Length == 0 && fields.Length == 0) return payload;
 
         var dict = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
         foreach (var prop in props)
@@ -142,25 +291,42 @@ internal static class KyrolusSensitiveDataRedactor
                 continue;
             }
 
-            // A single property whose getter throws (a computed property touching a disposed
-            // DbContext navigation, say) must not force the entire object to fall back to being
-            // exposed raw - that would re-expose every sensitive property already redacted above it.
             try
             {
-                dict[name] = Sanitize(prop.GetValue(payload), extraKeywords, depth + 1);
+                dict[name] = Sanitize(prop.GetValue(payload), extraKeywords, depth + 1, visited, ref nodeCount);
             }
             catch
             {
                 dict[name] = UnavailablePlaceholder;
             }
         }
+
+        foreach (var field in fields)
+        {
+            var name = field.Name;
+            if (IsSensitive(name, extraKeywords))
+            {
+                dict[name] = RedactedPlaceholder;
+                continue;
+            }
+
+            try
+            {
+                dict[name] = Sanitize(field.GetValue(payload), extraKeywords, depth + 1, visited, ref nodeCount);
+            }
+            catch
+            {
+                dict[name] = UnavailablePlaceholder;
+            }
+        }
+
         return dict;
     }
 
     /// <remarks>
     /// <c>byte[]</c> (and the <c>Memory&lt;byte&gt;</c>/<c>ReadOnlyMemory&lt;byte&gt;</c> shapes commonly
     /// used alongside it) is classified as simple/opaque rather than left to fall through to the
-    /// general <see cref="IEnumerable"/> branch in <see cref="Sanitize(object?,IReadOnlyList{string},int)"/>.
+    /// general <see cref="IEnumerable"/> branch in <see cref="Sanitize(object?, IReadOnlyList{string}?)"/>.
     /// Without this, a binary property (a file upload, a thumbnail, an encrypted blob) would be routed
     /// into <see cref="SanitizeEnumerable"/>, which iterates ONE BYTE AT A TIME and boxes each into an
     /// <see cref="object"/> - for a multi-megabyte field that is millions of boxing allocations on
@@ -185,9 +351,12 @@ internal static class KyrolusSensitiveDataRedactor
 
     private static bool IsSensitive(string name, IReadOnlyList<string> extraKeywords)
     {
+        var normalized = name.Replace("_", string.Empty, StringComparison.Ordinal)
+                             .Replace("-", string.Empty, StringComparison.Ordinal);
+
         foreach (var keyword in BuiltInSensitiveKeywords)
         {
-            if (name.Contains(keyword, StringComparison.OrdinalIgnoreCase)) return true;
+            if (normalized.Contains(keyword, StringComparison.OrdinalIgnoreCase)) return true;
         }
 
         foreach (var keyword in extraKeywords)

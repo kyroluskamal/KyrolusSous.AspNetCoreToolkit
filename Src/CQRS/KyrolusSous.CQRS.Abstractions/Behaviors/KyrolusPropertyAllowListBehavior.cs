@@ -47,17 +47,27 @@ public sealed class KyrolusPropertyAllowListBehavior<TRequest, TResponse>(
 
                 if (!isAllowed)
                 {
+                    var safeName = SanitizeForLog(name);
                     _logger?.LogWarning(
                         "[Kyrolus CQRS Security] {RequestType} attempted to update disallowed property '{PropertyName}'",
                         typeof(TRequest).Name,
-                        name);
+                        safeName);
 
                     throw new KyrolusSecurityException(
-                        $"Property '{name}' is not in the allow-list for {typeof(TRequest).Name}.");
+                        $"Property '{safeName}' is not in the allow-list for {typeof(TRequest).Name}.");
                 }
             }
         }
 
         return next(cancellationToken);
+    }
+
+    private static string SanitizeForLog(string? value)
+    {
+        if (string.IsNullOrEmpty(value)) return string.Empty;
+        var sb = new StringBuilder(Math.Min(value.Length, 128));
+        for (var i = 0; i < value.Length && sb.Length < 128; i++)
+            sb.Append(char.IsControl(value[i]) ? ' ' : value[i]);
+        return sb.ToString();
     }
 }

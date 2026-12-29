@@ -277,6 +277,7 @@ public sealed class KyrolusCqrsBehaviorsIntegrationTests
         public CachedQuery(string id) => Id = id;
         public string Id { get; set; }
         public bool Cacheable { get; set; } = true;
+        public bool IsSharedAcrossUsers => true;
     }
 
     [Fact(DisplayName = "QueryCachingBehavior: Caches query response")]

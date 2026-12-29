@@ -75,10 +75,12 @@ public sealed class BulkPatchCommandHandler<TDbcontext, TResponse, TKey>(IKyrolu
         foreach (var name in propertyNames)
         {
             var prop = typeof(TResponse).GetProperty(name, BindingFlags.Public | BindingFlags.Instance | BindingFlags.IgnoreCase);
-            if (prop is not null)
+            if (prop is null || !prop.CanWrite)
             {
-                EfProtectedPropertyGuard.ThrowIfProtected(prop, typeof(TResponse), "BulkPatch");
+                throw new KyrolusSous.CQRS.Abstractions.Security.KyrolusSecurityException(
+                    $"[Kyrolus CQRS Security] Property '{name}' on '{typeof(TResponse).Name}' is not a writable public property and cannot be updated via BulkPatch.");
             }
+            EfProtectedPropertyGuard.ThrowIfProtected(prop, typeof(TResponse), "BulkPatch");
         }
     }
 

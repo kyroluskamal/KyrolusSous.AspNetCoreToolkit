@@ -47,7 +47,6 @@ public sealed class KyrolusOutboxProcessor(
             if (cancellationToken.IsCancellationRequested) break;
 
             using var activity = KyrolusCqrsTelemetry.ActivitySource.StartActivity("Outbox message");
-            activity?.SetTag(KyrolusCqrsTelemetry.TagOutboxEventType, message.EventType);
 
             try
             {
@@ -56,7 +55,7 @@ public sealed class KyrolusOutboxProcessor(
                 // publish the same message a second time.
                 if (!await _outboxStore.TryClaimAsync(message.Id, cancellationToken).ConfigureAwait(false))
                 {
-                    RecordOutcome(activity, message.EventType, "skipped-already-claimed");
+                    RecordOutcome(activity, "unregistered", "skipped-already-claimed");
                     continue;
                 }
 
@@ -64,11 +63,13 @@ public sealed class KyrolusOutboxProcessor(
                 {
                     await _outboxStore.MarkFailedAsync(
                         message.Id,
-                        $"Event type '{message.EventType}' is not in the outbox type registry's allow-list.",
+                        "Event type is not in the outbox type registry's allow-list.",
                         cancellationToken).ConfigureAwait(false);
-                    RecordOutcome(activity, message.EventType, "failed");
+                    RecordOutcome(activity, "unregistered", "failed");
                     continue;
                 }
+
+                activity?.SetTag(KyrolusCqrsTelemetry.TagOutboxEventType, message.EventType);
 
                 var eventInstance = JsonSerializer.Deserialize(message.Payload, eventType);
                 if (eventInstance is null)
@@ -95,9 +96,10 @@ public sealed class KyrolusOutboxProcessor(
                 // would already reflect the post-increment value once the call below returns.
                 var willDeadLetter = message.RetryCount + 1 >= KyrolusOutboxLimits.MaxRetryCount;
 
-                await _outboxStore.MarkFailedAsync(message.Id, ex.Message, cancellationToken).ConfigureAwait(false);
-                activity?.SetStatus(ActivityStatusCode.Error, ex.Message);
-                RecordOutcome(activity, message.EventType, willDeadLetter ? "dead-lettered" : "failed");
+                var safeError = ex.GetType().Name;
+                await _outboxStore.MarkFailedAsync(message.Id, safeError, cancellationToken).ConfigureAwait(false);
+                activity?.SetStatus(ActivityStatusCode.Error, safeError);
+                RecordOutcome(activity, "failed", willDeadLetter ? "dead-lettered" : "failed");
             }
         }
 

@@ -86,7 +86,7 @@ public sealed class KyrolusPerformanceAndTelemetryBehavior<TRequest, TResponse>(
         catch (Exception ex)
         {
             sw.Stop();
-            activity?.SetStatus(ActivityStatusCode.Error, ex.Message);
+            activity?.SetStatus(ActivityStatusCode.Error, ex.GetType().FullName ?? ex.GetType().Name);
             activity?.SetTag(KyrolusCqrsTelemetry.TagExecutionDurationMs, sw.ElapsedMilliseconds);
             throw;
         }

@@ -11,7 +11,7 @@ public sealed class ExecuteUpdateCommand<TResponse, TKey>(
     Dictionary<string, object> updates,
     bool cacheable = false,
     bool? useSplitQuery = null)
-    : CacheableRequest(cacheable), IKyrolusCommand<int>, IKyrolusPropertyUpdateRequest
+    : CacheableRequest(cacheable), IKyrolusCommand<int>, IKyrolusPropertyUpdateRequest, IKyrolusTenantScopedRequest
     where TResponse : class
     where TKey : notnull, IEquatable<TKey>
 {
