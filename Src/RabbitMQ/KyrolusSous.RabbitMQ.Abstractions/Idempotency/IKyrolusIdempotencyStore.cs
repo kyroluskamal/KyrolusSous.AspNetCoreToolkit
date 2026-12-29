@@ -10,6 +10,15 @@ public interface IKyrolusIdempotencyStore
     Task<string?> GetResultAsync(string idempotencyKey, CancellationToken cancellationToken = default);
     Task ReleaseLockAsync(string idempotencyKey, CancellationToken cancellationToken = default);
     Task<bool> TryExtendLockAsync(string idempotencyKey, TimeSpan additionalDuration, CancellationToken cancellationToken = default) => Task.FromResult(false);
+
+    Task<bool> TryAcquireLockAsync(string idempotencyKey, TimeSpan lockDuration, string ownerToken, CancellationToken cancellationToken = default)
+        => throw new NotSupportedException($"{GetType().Name} does not support owner-scoped TryAcquireLockAsync.");
+
+    Task<bool> TryExtendLockAsync(string idempotencyKey, TimeSpan additionalDuration, string ownerToken, CancellationToken cancellationToken = default)
+        => Task.FromResult(false);
+
+    Task<bool> ReleaseLockAsync(string idempotencyKey, string ownerToken, CancellationToken cancellationToken = default)
+        => throw new NotSupportedException($"{GetType().Name} does not support owner-scoped ReleaseLockAsync.");
 }
 
 /// <summary>

@@ -100,7 +100,7 @@ namespace KyrolusSous.RabbitMQ.Runtime.Services
             connection.ConnectionShutdownAsync += (sender, ea) =>
             {
                 _logger.LogWarning("RabbitMQ connection shutdown initiated by {Initiator}: {ReplyText} (code {ReplyCode})",
-                    ea.Initiator, ea.ReplyText, ea.ReplyCode);
+                    ea.Initiator, Diagnostics.KyrolusRabbitMQInstrumentation.SanitizeErrorText(ea.ReplyText), ea.ReplyCode);
                 return Task.CompletedTask;
             };
 

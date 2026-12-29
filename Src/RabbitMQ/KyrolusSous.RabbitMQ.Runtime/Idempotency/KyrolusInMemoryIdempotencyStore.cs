@@ -8,7 +8,7 @@ namespace KyrolusSous.RabbitMQ.Runtime.Idempotency;
 /// </summary>
 public class KyrolusInMemoryIdempotencyStore : IKyrolusIdempotencyStore
 {
-    private sealed record LockEntry(DateTimeOffset Expiry);
+    private sealed record LockEntry(DateTimeOffset Expiry, string? OwnerToken = null);
     private sealed record ResultEntry(string Result, DateTimeOffset? Expiry);
 
     private readonly ConcurrentDictionary<string, LockEntry> _locks = new();
@@ -19,6 +19,15 @@ public class KyrolusInMemoryIdempotencyStore : IKyrolusIdempotencyStore
     private long _lastPurgeTicks;
 
     public Task<bool> TryAcquireLockAsync(string idempotencyKey, TimeSpan lockDuration, CancellationToken cancellationToken = default)
+        => TryAcquireLockCoreAsync(idempotencyKey, lockDuration, ownerToken: null, cancellationToken);
+
+    public Task<bool> TryAcquireLockAsync(string idempotencyKey, TimeSpan lockDuration, string ownerToken, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(ownerToken);
+        return TryAcquireLockCoreAsync(idempotencyKey, lockDuration, ownerToken, cancellationToken);
+    }
+
+    private Task<bool> TryAcquireLockCoreAsync(string idempotencyKey, TimeSpan lockDuration, string? ownerToken, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(idempotencyKey);
         if (lockDuration <= TimeSpan.Zero)
@@ -51,7 +60,7 @@ public class KyrolusInMemoryIdempotencyStore : IKyrolusIdempotencyStore
                 }
 
                 // Expired lock: try to update
-                if (_locks.TryUpdate(idempotencyKey, new LockEntry(newExpiry), existing))
+                if (_locks.TryUpdate(idempotencyKey, new LockEntry(newExpiry, ownerToken), existing))
                 {
                     return Task.FromResult(true);
                 }
@@ -59,7 +68,7 @@ public class KyrolusInMemoryIdempotencyStore : IKyrolusIdempotencyStore
             else
             {
                 // Try to insert
-                if (_locks.TryAdd(idempotencyKey, new LockEntry(newExpiry)))
+                if (_locks.TryAdd(idempotencyKey, new LockEntry(newExpiry, ownerToken)))
                 {
                     return Task.FromResult(true);
                 }
@@ -68,6 +77,15 @@ public class KyrolusInMemoryIdempotencyStore : IKyrolusIdempotencyStore
     }
 
     public Task<bool> TryExtendLockAsync(string idempotencyKey, TimeSpan additionalDuration, CancellationToken cancellationToken = default)
+        => TryExtendLockCoreAsync(idempotencyKey, additionalDuration, ownerToken: null, cancellationToken);
+
+    public Task<bool> TryExtendLockAsync(string idempotencyKey, TimeSpan additionalDuration, string ownerToken, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(ownerToken);
+        return TryExtendLockCoreAsync(idempotencyKey, additionalDuration, ownerToken, cancellationToken);
+    }
+
+    private Task<bool> TryExtendLockCoreAsync(string idempotencyKey, TimeSpan additionalDuration, string? ownerToken, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(idempotencyKey);
         if (additionalDuration <= TimeSpan.Zero)
@@ -78,8 +96,13 @@ public class KyrolusInMemoryIdempotencyStore : IKyrolusIdempotencyStore
         var now = DateTimeOffset.UtcNow;
         if (_locks.TryGetValue(idempotencyKey, out var existing) && existing.Expiry > now)
         {
+            if (existing.OwnerToken is not null && !string.Equals(existing.OwnerToken, ownerToken, StringComparison.Ordinal))
+            {
+                return Task.FromResult(false);
+            }
+
             var extendedExpiry = existing.Expiry.Add(additionalDuration);
-            var updated = _locks.TryUpdate(idempotencyKey, new LockEntry(extendedExpiry), existing);
+            var updated = _locks.TryUpdate(idempotencyKey, new LockEntry(extendedExpiry, existing.OwnerToken), existing);
             return Task.FromResult(updated);
         }
 
@@ -138,8 +161,25 @@ public class KyrolusInMemoryIdempotencyStore : IKyrolusIdempotencyStore
     public Task ReleaseLockAsync(string idempotencyKey, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(idempotencyKey);
-        _locks.TryRemove(idempotencyKey, out _);
+        if (_locks.TryGetValue(idempotencyKey, out var existing) && existing.OwnerToken is null)
+        {
+            _locks.TryRemove(new KeyValuePair<string, LockEntry>(idempotencyKey, existing));
+        }
+
         return Task.CompletedTask;
+    }
+
+    public Task<bool> ReleaseLockAsync(string idempotencyKey, string ownerToken, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(idempotencyKey);
+        ArgumentException.ThrowIfNullOrWhiteSpace(ownerToken);
+        if (_locks.TryGetValue(idempotencyKey, out var existing) &&
+            string.Equals(existing.OwnerToken, ownerToken, StringComparison.Ordinal))
+        {
+            return Task.FromResult(_locks.TryRemove(new KeyValuePair<string, LockEntry>(idempotencyKey, existing)));
+        }
+
+        return Task.FromResult(false);
     }
 
     private void MaybePurgeExpired()

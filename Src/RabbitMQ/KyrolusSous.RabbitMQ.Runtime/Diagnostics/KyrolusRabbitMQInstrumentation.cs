@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text.RegularExpressions;
 
 namespace KyrolusSous.RabbitMQ.Runtime.Diagnostics;
 
@@ -69,6 +70,11 @@ public static class KyrolusRabbitMQInstrumentation
         activity.SetTag("error.message", safeMessage);
     }
 
+    private static readonly Regex SecretPattern = new(
+        @"(?i)(password|passwd|pwd|secret|token|apikey|api[_-]?key|authorization|bearer|credential|connection\s*string)\s*[:=]\s*[^\s;,&""']+",
+        RegexOptions.Compiled,
+        TimeSpan.FromMilliseconds(200));
+
     internal static string SanitizeErrorText(string? message, int maxLength = 512)
     {
         if (string.IsNullOrWhiteSpace(message))
@@ -85,6 +91,15 @@ public static class KyrolusRabbitMQInstrumentation
         }
 
         var sanitized = new string(chars);
+        try
+        {
+            sanitized = SecretPattern.Replace(sanitized, "$1=[REDACTED]");
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            sanitized = "[REDACTED]";
+        }
+
         return message.Length > maxLength ? sanitized + "... [Truncated]" : sanitized;
     }
 }

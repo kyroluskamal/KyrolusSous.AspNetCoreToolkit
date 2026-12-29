@@ -33,9 +33,9 @@ public sealed class KyrolusRabbitMQHealthCheck(IKyrolusRabbitMQConnection connec
         {
             return HealthCheckResult.Unhealthy($"RabbitMQ health check timed out after {DefaultProbeTimeout.TotalSeconds} seconds.");
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            return HealthCheckResult.Unhealthy("RabbitMQ health check failed.", ex);
+            return HealthCheckResult.Unhealthy("RabbitMQ health check failed.");
         }
     }
 }

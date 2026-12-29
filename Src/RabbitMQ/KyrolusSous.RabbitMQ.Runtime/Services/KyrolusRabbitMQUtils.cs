@@ -103,7 +103,9 @@ namespace KyrolusSous.RabbitMQ.Runtime.Services
                 body: bytes).ConfigureAwait(false);
 
             _logger.LogDebug("Published message of type {Type} to exchange {Exchange} with routingKey {RoutingKey}",
-                typeof(TEvent).Name, exchange, routingKey);
+                typeof(TEvent).Name,
+                KyrolusRabbitMQInstrumentation.SanitizeErrorText(exchange, 256),
+                KyrolusRabbitMQInstrumentation.SanitizeErrorText(routingKey, 256));
         }
 
         public async Task PublishAsync<TEvent>(
@@ -144,7 +146,9 @@ namespace KyrolusSous.RabbitMQ.Runtime.Services
                 cancellationToken: cancellationToken).ConfigureAwait(false);
 
             _logger.LogDebug("Published message of type {Type} to exchange {Exchange} with correlationId {CorrelationId}",
-                typeof(TEvent).Name, exchange, correlationId);
+                typeof(TEvent).Name,
+                KyrolusRabbitMQInstrumentation.SanitizeErrorText(exchange, 256),
+                KyrolusRabbitMQInstrumentation.SanitizeErrorText(correlationId, 256));
         }
 
         public async Task PublishBatchAsync<TEvent>(
@@ -253,7 +257,7 @@ namespace KyrolusSous.RabbitMQ.Runtime.Services
                 cancellationToken: cancellationToken).ConfigureAwait(false);
 
             _logger.LogDebug("Published delayed message of type {Type} with delay {Delay}ms to queue {Queue}",
-                typeof(TEvent).Name, delayMs, delayQueueName);
+                typeof(TEvent).Name, delayMs, KyrolusRabbitMQInstrumentation.SanitizeErrorText(delayQueueName, 256));
         }
 
         public async Task SetupQueueAsync(
@@ -293,7 +297,8 @@ namespace KyrolusSous.RabbitMQ.Runtime.Services
 
                 if (_options.UseDeadLetterExchange)
                 {
-                    var dlxRoutingKey = $"{_options.DlxRoutingKeyPrefix}{exchange}.{queue.Name}";
+                    var dlxKeyHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{exchange}\0{queue.Name}")))[..24].ToLowerInvariant();
+                    var dlxRoutingKey = $"{_options.DlxRoutingKeyPrefix}{dlxKeyHash}";
                     queueArgs["x-dead-letter-exchange"] = _options.DlxExchangeName;
                     queueArgs["x-dead-letter-routing-key"] = dlxRoutingKey;
 

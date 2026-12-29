@@ -106,8 +106,13 @@ public class KyrolusRabbitMQConsumerBackgroundService<TConsumer, TMessage> : Bac
 
                 TMessage? message;
                 var encryptor = _serviceProvider.GetService<Abstractions.Security.IKyrolusMessageEncryptor>();
-                if (encryptor is not null && headers.ContainsKey(KyrolusRabbitMQUtils.EncryptedHeader))
+                if (encryptor is not null)
                 {
+                    if (!headers.ContainsKey(KyrolusRabbitMQUtils.EncryptedHeader))
+                    {
+                        throw new InvalidDataException("Encrypted messaging is enabled, but the incoming message is missing the required encryption header.");
+                    }
+
                     var plainBytes = await encryptor.DecryptAsync(ea.Body.ToArray(), stoppingToken).ConfigureAwait(false);
                     message = JsonSerializer.Deserialize<TMessage>(plainBytes);
                 }
