@@ -68,9 +68,11 @@ public sealed class KyrolusUserTokenService : IKyrolusUserTokenService
         return $"{payloadBase64}.{signatureBase64}";
     }
 
+    public const int MaxTokenLength = 4096;
+
     public bool ValidateToken(KyrolusAuthUser user, string purpose, string token)
     {
-        if (user is null || string.IsNullOrWhiteSpace(purpose) || string.IsNullOrWhiteSpace(token))
+        if (user is null || string.IsNullOrWhiteSpace(purpose) || string.IsNullOrWhiteSpace(token) || token.Length > MaxTokenLength)
         {
             return false;
         }

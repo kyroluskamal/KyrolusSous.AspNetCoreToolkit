@@ -19,8 +19,27 @@ public static class KyrolusClaimSanitizer
         "concurrency_stamp",
         "ConcurrencyStamp",
         "client_secret",
+        "clientsecret",
         "refresh_token",
-        "access_token"
+        "access_token",
+        "id_token",
+        "password",
+        "passwd",
+        "passphrase",
+        "pwd",
+        "secret",
+        "api_key",
+        "api-key",
+        "apikey",
+        "access_key",
+        "accesskey",
+        "private_key",
+        "private-key",
+        "privatekey",
+        "connection_string",
+        "connection-string",
+        "connectionstring",
+        "credential"
     }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     public static readonly FrozenSet<string> ReservedCoreClaimTypes = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
@@ -81,9 +100,17 @@ public static class KyrolusClaimSanitizer
         "email_verified",
         "tenant_id",
         "tenant",
+        "role",
+        "roles",
+        "scope",
+        "scp",
+        "permission",
+        "permissions",
+        "auth_method",
         ClaimTypes.NameIdentifier,
         ClaimTypes.Name,
         ClaimTypes.Email,
+        ClaimTypes.Role,
         ClaimTypes.SerialNumber
     }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
