@@ -293,9 +293,15 @@ public sealed class KyrolusS3StorageProvider : IKyrolusStorageProvider, IKyrolus
         };
     }
 
+    private const int MaxMultipartParts = 10_000;
+
     public async Task<KyrolusMultipartPartInfo> UploadPartAsync(KyrolusMultipartUploadSession session, int partNumber, Stream partStream, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(session);
+        ArgumentException.ThrowIfNullOrWhiteSpace(session.UploadId);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(partNumber);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(partNumber, MaxMultipartParts);
+        ArgumentNullException.ThrowIfNull(partStream);
         var bucket = ValidateBucket(session.ContainerName);
         ValidateKey(session.BlobName);
 
@@ -320,16 +326,48 @@ public sealed class KyrolusS3StorageProvider : IKyrolusStorageProvider, IKyrolus
     public async Task<KyrolusBlobProperties> CompleteMultipartUploadAsync(KyrolusMultipartUploadSession session, IEnumerable<KyrolusMultipartPartInfo> parts, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(session);
+        ArgumentException.ThrowIfNullOrWhiteSpace(session.UploadId);
         ArgumentNullException.ThrowIfNull(parts);
         var bucket = ValidateBucket(session.ContainerName);
         ValidateKey(session.BlobName);
+
+        var partETags = new List<PartETag>();
+        var seenPartNumbers = new HashSet<int>();
+        foreach (var part in parts)
+        {
+            if (part is null)
+            {
+                throw new ArgumentException("Multipart part entry cannot be null.", nameof(parts));
+            }
+
+            if (partETags.Count >= MaxMultipartParts)
+            {
+                throw new ArgumentException($"Multipart upload exceeds maximum part count of {MaxMultipartParts}.", nameof(parts));
+            }
+
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(part.PartNumber);
+            ArgumentException.ThrowIfNullOrWhiteSpace(part.ETag);
+            if (!seenPartNumbers.Add(part.PartNumber))
+            {
+                throw new ArgumentException($"Duplicate multipart part number '{part.PartNumber}'.", nameof(parts));
+            }
+
+            partETags.Add(new PartETag(part.PartNumber, part.ETag));
+        }
+
+        if (partETags.Count == 0)
+        {
+            throw new ArgumentException("At least one multipart part is required.", nameof(parts));
+        }
+
+        partETags.Sort(static (a, b) => a.PartNumber.CompareTo(b.PartNumber));
 
         var request = new CompleteMultipartUploadRequest
         {
             BucketName = bucket,
             Key = session.BlobName,
             UploadId = session.UploadId,
-            PartETags = parts.OrderBy(p => p.PartNumber).Select(p => new PartETag(p.PartNumber, p.ETag)).ToList()
+            PartETags = partETags
         };
 
         var response = await _s3Client.CompleteMultipartUploadAsync(request, cancellationToken).ConfigureAwait(false);
@@ -345,6 +383,7 @@ public sealed class KyrolusS3StorageProvider : IKyrolusStorageProvider, IKyrolus
     public async Task<bool> AbortMultipartUploadAsync(KyrolusMultipartUploadSession session, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(session);
+        ArgumentException.ThrowIfNullOrWhiteSpace(session.UploadId);
         var bucket = ValidateBucket(session.ContainerName);
         ValidateKey(session.BlobName);
 

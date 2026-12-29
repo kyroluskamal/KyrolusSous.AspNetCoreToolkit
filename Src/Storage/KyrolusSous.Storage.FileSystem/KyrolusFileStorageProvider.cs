@@ -281,15 +281,31 @@ public sealed class KyrolusFileStorageProvider : IKyrolusStorageProvider, IKyrol
     {
         ArgumentNullException.ThrowIfNull(session);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(partNumber);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(partNumber, _maxMultipartParts);
         ArgumentNullException.ThrowIfNull(partStream);
 
         var partsDir = GetMultipartDirectoryPath(session.UploadId);
         await EnsureSessionMatchesAsync(partsDir, session, cancellationToken).ConfigureAwait(false);
 
         var partPath = Path.Combine(partsDir, $"part_{partNumber:D6}.dat");
-        using (var fs = new FileStream(partPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true))
+        if (!File.Exists(partPath) && Directory.EnumerateFiles(partsDir, "part_*.dat").Count() >= _maxMultipartParts)
         {
-            await partStream.CopyToAsync(fs, cancellationToken).ConfigureAwait(false);
+            throw new ArgumentException($"Multipart upload exceeds maximum part count of {_maxMultipartParts}.", nameof(partNumber));
+        }
+
+        var tempPath = partPath + ".tmp." + Guid.NewGuid().ToString("N");
+        try
+        {
+            using (var fs = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true))
+            {
+                await partStream.CopyToAsync(fs, cancellationToken).ConfigureAwait(false);
+            }
+
+            File.Move(tempPath, partPath, overwrite: true);
+        }
+        finally
+        {
+            TryDeleteFile(tempPath);
         }
 
         var partInfo = new FileInfo(partPath);
@@ -309,26 +325,36 @@ public sealed class KyrolusFileStorageProvider : IKyrolusStorageProvider, IKyrol
         var partsDir = GetMultipartDirectoryPath(session.UploadId);
         await EnsureSessionMatchesAsync(partsDir, session, cancellationToken).ConfigureAwait(false);
 
-        var sortedParts = parts.OrderBy(p => p.PartNumber).ToList();
-        if (sortedParts.Count == 0)
-        {
-            throw new ArgumentException("At least one multipart part is required.", nameof(parts));
-        }
-
-        if (sortedParts.Count > _maxMultipartParts)
-        {
-            throw new ArgumentException($"Multipart upload exceeds maximum part count of {_maxMultipartParts}.", nameof(parts));
-        }
-
+        var boundedParts = new List<KyrolusMultipartPartInfo>();
         var seenPartNumbers = new HashSet<int>();
-        foreach (var part in sortedParts)
+        foreach (var part in parts)
         {
+            if (part is null)
+            {
+                throw new ArgumentException("Multipart part entry cannot be null.", nameof(parts));
+            }
+
+            if (boundedParts.Count >= _maxMultipartParts)
+            {
+                throw new ArgumentException($"Multipart upload exceeds maximum part count of {_maxMultipartParts}.", nameof(parts));
+            }
+
             ArgumentOutOfRangeException.ThrowIfNegativeOrZero(part.PartNumber);
             if (!seenPartNumbers.Add(part.PartNumber))
             {
                 throw new ArgumentException($"Duplicate multipart part number '{part.PartNumber}'.", nameof(parts));
             }
+
+            boundedParts.Add(part);
         }
+
+        if (boundedParts.Count == 0)
+        {
+            throw new ArgumentException("At least one multipart part is required.", nameof(parts));
+        }
+
+        boundedParts.Sort(static (a, b) => a.PartNumber.CompareTo(b.PartNumber));
+        var sortedParts = boundedParts;
 
         var finalPath = GetFilePath(session.ContainerName, session.BlobName);
 
