@@ -727,7 +727,11 @@ public static partial class RepositoryRuntimeDiagnostics
             "Redis cache health checks should report healthy status with latency metadata.",
             ref checks);
 
-        var busOptions = new KyrolusRedisInvalidationOptions { Channel = channel };
+        var busOptions = new KyrolusRedisInvalidationOptions
+        {
+            Channel = channel,
+            SigningKey = $"diag-bus-signing-key-{unique}"
+        };
         var receivedMessage = new TaskCompletionSource<KyrolusCacheInvalidationMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
         var subscriberBus = new KyrolusRedisInvalidationBus(secondaryConnection, busOptions);
         using (subscriberBus.Subscribe(message =>

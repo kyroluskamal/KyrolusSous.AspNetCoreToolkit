@@ -91,7 +91,7 @@ public static partial class RepositoryRuntimeDiagnostics
     {
         var checks = 0;
 
-        var coordinator = new KyrolusMartenSagaCoordinator(session);
+        var coordinator = new KyrolusMartenSagaCoordinator(session, [typeof(RuntimeSagaState)]);
         var sagaState = new RuntimeSagaState("created", 1);
         var sagaId = await coordinator.StartAsync(sagaState, cancellationToken).ConfigureAwait(false);
         if (sagaId != Guid.Empty)

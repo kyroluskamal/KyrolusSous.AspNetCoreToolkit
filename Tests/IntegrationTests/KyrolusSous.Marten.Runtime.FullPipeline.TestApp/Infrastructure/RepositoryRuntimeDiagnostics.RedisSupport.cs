@@ -132,6 +132,7 @@ public static partial class RepositoryRuntimeDiagnostics
             configureNearCache: options =>
             {
                 options.InvalidationChannel = channel;
+                options.InvalidationSigningKey = $"diag-near-signing-key-{channel}";
                 options.DefaultL1Ttl = TimeSpan.FromMinutes(1);
                 options.PublishInvalidations = true;
                 options.SubscribeInvalidations = true;
